@@ -495,7 +495,16 @@ impl DesktopHostState {
             .map(|w| w.slot)
     }
     pub(super) fn live(&mut self, input: &rqhost::LiveInput) {
-        if self.desktop_input(input) {
+        // Keyboard events require per-press ownership in keyboard().
+        if matches!(
+            input,
+            rqhost::LiveInput::KeyPressed { .. }
+                | rqhost::LiveInput::KeyReleased { .. }
+                | rqhost::LiveInput::Chars { .. }
+        ) || self.ws.discard_old_ime(input)
+            || !self.ws.active
+            || self.has_panel()
+        {
             return;
         }
         let slot = if matches!(input, rqhost::LiveInput::Wheel { .. }) {
@@ -510,6 +519,10 @@ impl DesktopHostState {
                 serde_json::json!({"ws": self.ws.current, "slot": dest})
             );
         }
+        self.forward_live(slot, input);
+    }
+
+    pub(super) fn forward_live(&mut self, slot: Option<u64>, input: &rqhost::LiveInput) {
         if let Some(c) = slot
             .and_then(|s| self.win(s))
             .and_then(|w| w.client.as_mut())

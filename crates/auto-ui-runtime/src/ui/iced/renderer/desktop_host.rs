@@ -54,6 +54,10 @@ use crate::ui::shell_projection::{
 use crate::ui::theme_policy;
 use crate::AppResult;
 
+#[path = "desktop_wallpaper.rs"]
+mod desktop_wallpaper;
+use desktop_wallpaper::WallpaperPicker;
+
 const SHELL_BAND_H: f32 = 56.0;
 const BG_WID: u64 = 1;
 const CHROME_WID: u64 = 2;
@@ -74,6 +78,10 @@ pub(super) enum DesktopHostMsg {
     Scale(f32),
     Modifiers(u8),
     Live(rqhost::LiveInput),
+    Keyboard(iced::keyboard::Event),
+    PickWallpaper(usize),
+    DismissPicker,
+    PickerInterior,
     Focus(bool),
     PointerMoved(f32, f32),
     PointerPressed(MouseButton),
@@ -87,6 +95,7 @@ pub(super) enum DesktopHostMsg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DesktopBusCmd {
     Activate(String),
+    WallpaperPick,
     FocusWid(u64),
     CloseWid(u64),
     Minimize(u64),
@@ -124,6 +133,7 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             .filter(|&n| n > 0 && s.bytes().all(|c| c.is_ascii_digit()))
     };
     match record {
+        "wallpaper_pick" => return DesktopBusCmd::WallpaperPick,
         "workspace_add" => return DesktopBusCmd::WorkspaceAdd,
         "switcher_toggle" => return DesktopBusCmd::Switcher,
         "chrome_open" => return DesktopBusCmd::Chrome(true),
@@ -427,6 +437,10 @@ pub(crate) struct DesktopHostState {
     widgets: Vec<DashboardFace>,
     /// Wallpaper image shown under the desktop face (`None` = solid colour).
     wallpaper: Option<String>,
+    picker: Option<WallpaperPicker>,
+    context_pending: bool,
+    popover_frame: Option<(u64, usize)>,
+    popover_start: Option<usize>,
     // Broker + compiled outproc shell state
     broker_pipe: String,
     broker_stop: Arc<AtomicBool>,
@@ -550,6 +564,10 @@ impl DesktopHostState {
             layout: String::new(),
             widgets,
             wallpaper,
+            picker: None,
+            context_pending: false,
+            popover_frame: None,
+            popover_start: None,
             broker_pipe,
             broker_stop: stop,
             broker_rx: rx,
@@ -587,6 +605,13 @@ impl DesktopHostState {
     fn update(&mut self, msg: DesktopHostMsg) -> Task<DesktopHostMsg> {
         if self.shutting_down {
             return Task::none();
+        }
+        #[cfg(feature = "desktop-rq-present")]
+        #[cfg(target_os = "linux")]
+        if iced_wgpu::window::compositor::desktop_output_failed() {
+            self.shutting_down = true;
+            self.cleanup_processes();
+            return iced::exit();
         }
         #[cfg(feature = "desktop-rq-present")]
         if !matches!(msg, DesktopHostMsg::Tick) {
@@ -638,12 +663,24 @@ impl DesktopHostState {
                 if !active {
                     self.cancel_capture();
                     self.modifiers = 0;
-                    self.ws.consumed.clear();
+                    self.ws.cancel_keys();
                 }
                 self.ws.active = active;
                 self.sync_shell_projection(false);
                 return self.sync_focused_ime();
             }
+            DesktopHostMsg::Keyboard(kb) => {
+                self.keyboard(&kb);
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::PickWallpaper(index) => self.apply_wallpaper(index),
+            DesktopHostMsg::DismissPicker => {
+                if self.picker.is_some() {
+                    self.dismiss_panel();
+                    return self.sync_focused_ime();
+                }
+            }
+            DesktopHostMsg::PickerInterior => {}
             DesktopHostMsg::Live(input) => {
                 self.live(&input);
                 return self.sync_focused_ime();
@@ -673,6 +710,25 @@ impl DesktopHostState {
                         self.ws.consume_release(button);
                         return self.sync_focused_ime();
                     }
+                }
+                if button == MouseButton::Right && self.desktop_menu() {
+                    self.dismiss_panel();
+                    return self.sync_focused_ime();
+                }
+                if button == MouseButton::Right
+                    && self.shell.is_some()
+                    && self.shell_child.is_some()
+                    && !self.has_panel()
+                    && self
+                        .shell_routes(self.cursor.0, self.cursor.1)
+                        .iter()
+                        .any(|r| r.0 == BG_WID)
+                {
+                    // Hold input from the press until the matching Shell response.
+                    // An immediate key must not slip through the IPC round trip.
+                    self.context_pending = true;
+                    self.ws.consume_release(button);
+                    self.sync_shell_projection(false);
                 }
                 self.send_pointer(
                     |wid, x, y| InputMsg::PointerPressed {
@@ -742,6 +798,9 @@ impl DesktopHostState {
                             "[session] shell outproc exited early ({status}) — desktop shell (icons, bar) is gone; rerun with AUTO_OUTPROC_STDERR=1 to see its stderr"
                         );
                     self.shell_child = None;
+                    self.context_pending = false;
+                    self.popover_start = None;
+                    self.popover_frame = None;
                 }
 
                 // 1. Accept outproc compiled shell when broker hands it over.
@@ -794,24 +853,36 @@ impl DesktopHostState {
         Task::none()
     }
 
-    // Observe the settings app's existing config. The desktop never writes
-    // the user's appearance or replaces a running client's own theme.
+    // Polling is read-only. Only an explicit picker selection writes a setting.
     fn poll_appearance(&mut self) -> bool {
         if self.config_poll.elapsed() < Duration::from_millis(400) {
             return false;
         }
         self.config_poll = std::time::Instant::now();
         let mtime = crate::ui::desktop_config::config_mtime();
-        if mtime.is_none() || mtime == self.config_mtime {
+        if mtime.is_none() {
+            self.config_mtime = None;
             return false;
         }
-        let next = load_desktop_config();
+        if mtime == self.config_mtime {
+            return false;
+        }
+        let Ok(next) = crate::ui::desktop_config::reload(&self.config) else {
+            self.config_mtime = None;
+            return false;
+        };
         self.config_mtime = mtime;
         let changed = next.dark_theme != self.config.dark_theme
             || next.wallpaper_path != self.config.wallpaper_path
             || next.wallpapers_dir != self.config.wallpapers_dir;
         if changed {
-            self.wallpaper = resolve_wallpaper(&next, &self.manifest_root);
+            // An empty target slot also keeps an implicit directory default.
+            if !next.wallpaper_path.is_empty()
+                || !self.config.wallpaper_path.is_empty()
+                || next.wallpapers_dir != self.config.wallpapers_dir
+            {
+                self.wallpaper = resolve_wallpaper(&next, &self.manifest_root);
+            }
             if self.trace_ux {
                 eprintln!(
                     "[ux-appearance] dark={} image={}",
@@ -819,9 +890,18 @@ impl DesktopHostState {
                     self.wallpaper.is_some()
                 );
             }
-            self.config = next;
         }
-        changed
+        let requested = !next.wallpaper_request.is_empty()
+            && next.wallpaper_request != self.config.wallpaper_request;
+        self.config = next;
+        if requested {
+            self.open_picker();
+        }
+        changed || requested
+    }
+
+    fn desktop_menu(&self) -> bool {
+        self.context_pending || self.popover_start.is_some()
     }
 
     fn focused_ime_request(&self) -> Option<crate::ui::desktop_protocol::message::ImeReq> {
@@ -906,6 +986,12 @@ impl DesktopHostState {
     /// every event before the desktop face; a visible notes or dashboard face
     /// is in front of it. Coordinates are viewport coordinates for every face.
     fn shell_routes(&self, x: f32, y: f32) -> Vec<(u64, f32, f32)> {
+        if self.picker.is_some() {
+            return Vec::new();
+        }
+        if self.desktop_menu() {
+            return vec![(BG_WID, x, y)];
+        }
         if self.ws.switcher.is_some() {
             return vec![(SWITCHER_WID, x, y)];
         }
@@ -1305,6 +1391,17 @@ impl DesktopHostState {
                         ..
                     }) => {
                         if let Some((surf_id, _)) = conn.wid_to_surface.get(&wid).copied() {
+                            if wid == BG_WID {
+                                let split = self
+                                    .popover_frame
+                                    .take()
+                                    .filter(|(id, first)| {
+                                        *id == frame_id && *first < payload.ops.len()
+                                    })
+                                    .map(|(_, first)| first);
+                                any_frame |= self.popover_start != split;
+                                self.popover_start = split;
+                            }
                             any_frame |= conn.surfaces.front(surf_id) != Some(&payload);
                             conn.surfaces.compose(surf_id, slot, payload);
                             let _ = conn.end.send(&ProtocolMsg::Frame(FrameMsg::FrameAck {
@@ -1315,7 +1412,18 @@ impl DesktopHostState {
                         }
                     }
                     ProtocolMsg::Control(ControlMsg::DesktopBus { wid, record }) => {
-                        bus_cmds.push((wid, parse_desktop_bus_cmd(&record)));
+                        if wid == BG_WID && record == "desktop_context_done" {
+                            self.context_pending = false;
+                            any_frame = true;
+                        } else if wid == BG_WID && record.starts_with("desktop_popover\t") {
+                            self.popover_frame = record["desktop_popover\t".len()..]
+                                .split_once('\t')
+                                .and_then(|(id, first)| {
+                                    Some((id.parse().ok()?, first.parse().ok()?))
+                                });
+                        } else {
+                            bus_cmds.push((wid, parse_desktop_bus_cmd(&record)));
+                        }
                     }
                     _ => {}
                 }
@@ -1401,7 +1509,8 @@ impl DesktopHostState {
                 DesktopBusCmd::Shutdown => {
                     should_shutdown = true;
                 }
-                DesktopBusCmd::Other => {}
+                DesktopBusCmd::WallpaperPick if source == BG_WID => self.open_picker(),
+                DesktopBusCmd::WallpaperPick | DesktopBusCmd::Other => {}
             }
         }
         (should_shutdown, any_frame)
@@ -1512,7 +1621,7 @@ impl DesktopHostState {
             })
             .collect::<Vec<_>>();
         let fp = format!(
-            "{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
             identities,
             self.ws.current,
             self.ws.count,
@@ -1524,7 +1633,10 @@ impl DesktopHostState {
             dock_pinned_csv,
             self.layout,
             conn_dashboard_visible(self),
-            conn_notes_visible(self)
+            conn_notes_visible(self),
+            (self.context_pending, self.popover_start.is_some()),
+            self.picker.is_some(),
+            self.ws.active
         );
         let workspaces = self.ws.entries();
         if self.trace_ux
@@ -1545,6 +1657,7 @@ impl DesktopHostState {
                 "[ux-state] {}",
                 serde_json::json!({"ws":self.ws.current, "count": self.ws.count,
                 "desktop":self.ws.show_desktop,"active":self.ws.active,"panel":self.has_panel(),"focus":focus,
+                "menu":self.popover_start.is_some(),"picker":self.picker.is_some(),
                 "switcher":self.ws.switcher.is_some(),"layout":self.layout,"windows":windows,
                 "mru":mru.iter().map(|w| &w.wid).collect::<Vec<_>>(),
                 "bar":wins.iter().map(|w| &w.wid).collect::<Vec<_>>() })
@@ -1626,9 +1739,6 @@ impl DesktopHostState {
     /// the launcher (`status`, `detail`), see `launcher_receipt`.
     fn launch_or_activate(&mut self, id: &str) -> (&'static str, String) {
         eprintln!("[session] launch_app(ace) {id}");
-        if self.ws.show_desktop {
-            self.select_workspace(self.ws.current, false);
-        }
         if let Some(existing) = self
             .spawned
             .iter_mut()
@@ -1637,6 +1747,15 @@ impl DesktopHostState {
             existing.record.activations += 1;
             let slot = existing.record.slot;
             if let Some(slot) = slot {
+                // One focus transaction, even on a different workspace.
+                if self.trace_ux && self.ws.show_desktop {
+                    eprintln!(
+                        "[ux-activation] {}",
+                        serde_json::json!({
+                            "slot": slot, "ws": existing.workspace
+                        })
+                    );
+                }
                 self.raise_slot(slot);
             }
             self.publish_ledger();
@@ -1712,6 +1831,7 @@ impl DesktopHostState {
             }
         };
         let pid = child.id();
+        self.ws.show_desktop = false;
         self.next_slot += 1;
         let slot = self.next_slot;
         let gen = self
@@ -2191,10 +2311,7 @@ fn desktop_subscription(_state: &DesktopHostState) -> iced::Subscription<Desktop
         Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) => {
             Some(DesktopHostMsg::Modifiers(rqhost::wire_modifiers(&m)))
         }
-        Event::Keyboard(kb) => rqhost::live_inputs_from_keyboard(&kb)
-            .into_iter()
-            .next()
-            .map(DesktopHostMsg::Live),
+        Event::Keyboard(kb) => Some(DesktopHostMsg::Keyboard(kb)),
         Event::InputMethod(im) => {
             rqhost::live_input_from_input_method(&im).map(DesktopHostMsg::Live)
         }
@@ -2267,7 +2384,11 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
     let over_image = state.wallpaper.is_some();
     if let Some(conn) = &state.shell {
         if let Some(bg_list) = conn.face_drawlist(BG_WID) {
-            layers.push(drawlist_element(&shell_layer(bg_list, over_image)));
+            let mut icons = shell_layer(bg_list, over_image);
+            if let Some(first) = state.popover_start {
+                icons.ops.truncate(first);
+            }
+            layers.push(drawlist_element(&icons));
         }
     }
     state.window_layers(&mut layers);
@@ -2276,6 +2397,14 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
             // Full viewport, above the windows: the bar and the popovers it
             // opens upwards. No clear — it would cover everything beneath.
             layers.push(drawlist_element(&shell_layer(chrome_list, true)));
+        }
+        if let (Some(first), Some(bg)) = (state.popover_start, conn.face_drawlist(BG_WID)) {
+            if let Some(ops) = bg.ops.get(first..) {
+                layers.push(drawlist_element(&DrawList {
+                    clear: None,
+                    ops: ops.to_vec(),
+                }));
+            }
         }
         if conn.dashboard_visible {
             if let Some(dash_list) = conn.face_drawlist(DASHBOARD_WID) {
@@ -2319,6 +2448,9 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         layers.push(rqhost::ime_listener(state.focused_ime_request()));
     }
 
+    if let Some(picker) = &state.picker {
+        layers.push(picker.view(state.wallpaper.as_deref(), state.viewport.width));
+    }
     Stack::with_children(layers)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -2356,8 +2488,15 @@ pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
     .map(|()| "Desktop closed".to_string())
     .map_err(|e| e.into());
     #[cfg(feature = "desktop-rq-present")]
+    #[cfg(target_os = "linux")]
+    let output_failed = iced_wgpu::window::compositor::desktop_output_failed();
+    #[cfg(feature = "desktop-rq-present")]
     iced_wgpu::window::compositor::desktop_end();
     host_exit_window_end();
+    #[cfg(all(target_os = "linux", feature = "desktop-rq-present"))]
+    if output_failed {
+        return Err("desktop output configuration failed".into());
+    }
     res
 }
 

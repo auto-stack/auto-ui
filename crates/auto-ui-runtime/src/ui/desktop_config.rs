@@ -23,10 +23,11 @@
 //! ```
 //!
 //! `load()` 回退链（D4）：config.at 逐字段采纳（坏值/缺席回退默认）→ 文件
-//! 缺席时旧 6 散布 storage 键迁移检查（任一存在 → 搬运 + 立即 save 一次）→
-//! 内置默认。旧键迁移后保留只读回退一个版本（本期不删，下版本退役）。
+//! 缺席时旧 8 散布 storage 键迁移检查（任一存在 → 搬运 + 立即 save 一次）→
+//! 内置默认。读盘错误不迁移。热读用 [`reload`]，失败保留上一帧，不更新保存基线。
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// 旧散布 storage 键（迁移源；迁移后仅存只读回退，下版本退役）。
 pub const LEGACY_STORAGE_KEYS: [&str; 8] = [
@@ -266,34 +267,31 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
-/// 平铺键值行读（`parse_pac_fields` 的引号感知变体）：行内 `#` 仅在引号
-/// 外视为注释起点——壁纸 `#hex` 色值含 `#`，`parse_pac_fields` 的先剥注释
-/// 会把它截断（Plan 540 T1 实测），故本模块自带此变体，不动共享读。
+/// 仅在引号外剥注释。颜色值里的 # 和路径内的 // 都保留。
+fn config_line(line: &str) -> io::Result<&str> {
+    let mut quote = None;
+    for (i, ch) in line.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '#' || line[i..].starts_with("//") => return Ok(&line[..i]),
+            None => {}
+        }
+    }
+    if quote.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unclosed config string",
+        ));
+    }
+    Ok(line)
+}
+
 fn parse_flat_fields(src: &str) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     for line in src.lines() {
-        // 剥行内注释：扫描首对成对引号外的第一个 `#`。
-        let mut code = String::new();
-        let mut in_quote: Option<char> = None;
-        for ch in line.chars() {
-            match in_quote {
-                Some(q) => {
-                    code.push(ch);
-                    if ch == q {
-                        in_quote = None;
-                    }
-                }
-                None => {
-                    if ch == '#' {
-                        break;
-                    }
-                    if ch == '"' || ch == '\'' {
-                        in_quote = Some(ch);
-                    }
-                    code.push(ch);
-                }
-            }
-        }
+        let code = config_line(line).unwrap_or(line);
         let Some((key, value)) = code.split_once(':') else {
             continue;
         };
@@ -512,37 +510,139 @@ fn apply_per_theme_wallpaper_slots(cfg: &mut DesktopConfig) {
     }
 }
 
-/// boot 装载：config.at 读（缺席 → 旧键迁移 + 立即落盘一次）。
-/// PLAN-615 T-06：`theme_source = "system"`（缺省，含存量文件缺键）时
-/// `dark_theme` 从 OS 系统主题派生（[`crate::ui::system_theme::
-/// system_prefers_dark`]，OS 读取失败回退文件值/内置 dark）；`"manual"`
-/// （用户经设置面板 set_theme 切过）以文件值为准。派生不回写文件——
-/// 每次 load 一致重推导，用户切换即置 manual 终结跟随。
-pub fn load() -> DesktopConfig {
-    let src = desktop_config_path().and_then(|p| std::fs::read_to_string(p).ok());
-    let (mut cfg, migrated) = load_from(src.as_deref(), &mut |k| {
-        auto_host_runtime::host_runtime::storage::storage_host_read(k)
-    });
-    if migrated {
-        let _ = save(&cfg);
+fn config_path() -> io::Result<PathBuf> {
+    desktop_config_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory unavailable"))
+}
+
+/// 盘上应是一份完整的 desktop 块。字段值沿用 parse_config 的宽容规则，
+/// 但不能把断写、不可读或非 UTF-8 文件当成空配置交给迁移或保存。
+struct ConfigFile {
+    text: String,
+    body: std::ops::Range<usize>,
+}
+
+impl ConfigFile {
+    fn from_text(text: String) -> io::Result<Self> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid desktop config");
+        let mut start = None;
+        let mut end = 0;
+        let mut offset = 0;
+        for line in text.split_inclusive('\n') {
+            let code = config_line(line)?.trim_end();
+            if !code.is_empty() {
+                start.get_or_insert(offset);
+                end = offset + code.len();
+            }
+            offset += line.len();
+        }
+        let body = text[start.ok_or_else(invalid)?..end]
+            .trim_start()
+            .strip_prefix("desktop")
+            .and_then(|s| s.trim_start().strip_prefix('{'))
+            .and_then(|s| s.strip_suffix('}'))
+            .ok_or_else(invalid)?;
+        for line in body.lines() {
+            let code = config_line(line)?.trim();
+            if code.is_empty() {
+                continue;
+            }
+            let (key, value) = code.split_once(':').ok_or_else(invalid)?;
+            if key.trim().is_empty() || key.contains(['{', '}']) || value.trim().is_empty() {
+                return Err(invalid());
+            }
+        }
+        let body = end - 1 - body.len()..end - 1;
+        Ok(Self { text, body })
     }
+
+    fn read(path: &Path) -> io::Result<Self> {
+        Self::from_text(std::fs::read_to_string(path)?)
+    }
+
+    fn config(&self) -> DesktopConfig {
+        parse_config(&self.text[self.body.clone()])
+    }
+}
+
+fn apply_system_theme(cfg: &mut DesktopConfig) {
     if cfg.theme_source == "system" {
         if let Some(dark) = crate::ui::system_theme::system_prefers_dark() {
             cfg.dark_theme = dark;
         }
     }
-    // PLAN-043 Phase 3：分主题壁纸——存量单值迁移 + 按生效主题取槽。
+}
+
+/// 只在真正缺席时检查旧键。锁内若已有设置面刚写好的文件，以新文件为准。
+fn boot_config() -> io::Result<DesktopConfig> {
+    let path = config_path()?;
+    match ConfigFile::read(&path) {
+        Ok(file) => return Ok(file.config()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let (cfg, migrated) = load_from(None, &mut |k| {
+        auto_host_runtime::host_runtime::storage::storage_host_read(k)
+    });
+    if !migrated {
+        return Ok(cfg);
+    }
+    with_config_lock(&path, |file| {
+        if let Some(file) = file {
+            return Ok(file.config());
+        }
+        // 只读目录仍可用旧值启动，下次启动再尝试迁移。
+        if let Err(e) = save_to(&path, &cfg) {
+            eprintln!("[desktop-config] migration failed: {e}");
+        }
+        Ok(cfg)
+    })
+}
+
+/// 冷启动才迁移、播种当前主题槽并记录首写基线。读盘错误保留已有快照。
+pub fn load() -> DesktopConfig {
+    let mut cfg = match boot_config() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("[desktop-config] load failed: {e}");
+            if let Some(last) = LAST_SNAPSHOT.lock().unwrap().clone() {
+                return last;
+            }
+            let mut cfg = DesktopConfig::default();
+            apply_system_theme(&mut cfg);
+            return cfg;
+        }
+    };
+    apply_system_theme(&mut cfg);
     apply_per_theme_wallpaper_slots(&mut cfg);
-    // PLAN-044 T-03：boot 装载即首帧快照——后续 save 的字段级 diff 基线。
     *LAST_SNAPSHOT.lock().unwrap() = Some(cfg.clone());
     cfg
 }
 
-/// 宿主上次写/装载的内存快照——[`save`] 字段级 diff 合并的基线。boot
-/// [`load`] 与每次成功 save 后刷新；外部热应用（renderer 400ms 轮询）不
-/// 刷新是**有意**的：热应用把盘上新值搬进调用方内存后，diff 会把它算成
-/// 「调用方变过的字段」，但锁内合并的 base 本就是盘上现值，同值覆盖无害
-/// （详见 save 注释）。
+/// PLAN-117：宿主和编译 Shell 的热读只采纳完整文件，既不迁移也不更新
+/// 保存基线。主题槽为空时沿用上一帧活跃值，不把借来的壁纸写入空槽。
+pub fn reload(current: &DesktopConfig) -> io::Result<DesktopConfig> {
+    let mut next = ConfigFile::read(&config_path()?)?.config();
+    apply_system_theme(&mut next);
+    let active = if next.dark_theme {
+        &next.wallpaper_path_dark
+    } else {
+        &next.wallpaper_path_light
+    };
+    if !active.is_empty() {
+        next.wallpaper_path.clone_from(active);
+    } else if !current.wallpaper_path.is_empty()
+        && (next.wallpaper_path.is_empty()
+            || !next.wallpaper_path_dark.is_empty()
+            || !next.wallpaper_path_light.is_empty())
+    {
+        // 只有旧单值（两个槽均无值）时仍接受外部更改的 wallpaper_path。
+        next.wallpaper_path.clone_from(&current.wallpaper_path);
+    }
+    Ok(next)
+}
+
+/// 宿主上次写入或启动装载的内存快照。热读和失败的写入都不得推进基线。
 static LAST_SNAPSHOT: std::sync::Mutex<Option<DesktopConfig>> = std::sync::Mutex::new(None);
 
 /// 逐字段比较（11 字段，返回发生变化的字段名）——save 合并的 delta 源。
@@ -635,52 +735,99 @@ fn apply_field(cfg: &mut DesktopConfig, name: &str, from: &DesktopConfig) {
     }
 }
 
-/// 落盘（PLAN-044 T-03 双写者护栏）：`<config.at>.lock` 互斥（os-config
-/// daemon 的 put/delete 同一把锁，锁路径约定单源 =
-/// `auto_lang::state_file` 模块头）→ 锁内重读盘上最新值做**字段级合并**
-/// （仅调用方内存相对快照变过的字段采纳调用方值，其余字段取盘上现值
-/// ——daemon 在两次轮询间刚写的字段不再被陈旧快照整体冲掉）→
-/// [`auto_host_runtime::state_file::atomic_write`] 原子替换。锁超时 best-effort 降级
-/// 放行但合并照做。无快照基线（boot 迁移首写）或盘上无文件 → 调用方
-/// 整份为准（历史行为）。
-pub fn save(cfg: &DesktopConfig) -> std::io::Result<()> {
-    let path = desktop_config_path().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "home directory unavailable")
-    })?;
-    let merged = auto_host_runtime::state_file::with_lock(
-        &path,
-        auto_host_runtime::state_file::LOCK_TIMEOUT,
-        || -> DesktopConfig {
-            let disk = std::fs::read_to_string(&path)
-                .ok()
-                .map(|src| parse_config(&src));
-            let snapshot = LAST_SNAPSHOT.lock().unwrap().clone();
-            match (disk, snapshot) {
-                (Some(base), Some(snap)) => {
-                    let mut m = base;
-                    for f in changed_fields(cfg, &snap) {
-                        apply_field(&mut m, f, cfg);
-                    }
-                    m
-                }
-                _ => cfg.clone(),
-            }
-        },
-    )
-    .into_inner();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let result =
-        auto_host_runtime::state_file::atomic_write(&path, serialize_config(&merged).as_bytes());
-    if result.is_ok() {
-        *LAST_SNAPSHOT.lock().unwrap() = Some(merged);
-    }
-    result
+/// PLAN-044：设置面和宿主共用 `<config.at>.lock`。重读、合并与原子替换
+/// 都在同一临界区内，沿用 state_file 的超时降级策略。
+fn with_config_lock<T>(
+    path: &Path,
+    update: impl FnOnce(Option<ConfigFile>) -> io::Result<T>,
+) -> io::Result<T> {
+    use auto_host_runtime::state_file::{with_lock, LOCK_TIMEOUT};
+    with_lock(path, LOCK_TIMEOUT, || {
+        let file = match ConfigFile::read(path) {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        update(file)
+    })
+    .into_inner()
 }
 
-/// 落盘到指定路径（单测隔离用；无锁无合并——隔离路径无并发写方），
-/// PLAN-044 起同为原子替换。
+/// 只改相对上次成功装载/保存有变化的字段，读取失败原样返回错误。
+pub fn save(cfg: &DesktopConfig) -> io::Result<()> {
+    let path = config_path()?;
+    with_config_lock(&path, |file| {
+        let mut snapshot = LAST_SNAPSHOT.lock().unwrap();
+        let merged = match (file, snapshot.as_ref()) {
+            (Some(file), Some(snap)) => {
+                let mut base = file.config();
+                for field in changed_fields(cfg, snap) {
+                    apply_field(&mut base, field, cfg);
+                }
+                base
+            }
+            _ => cfg.clone(),
+        };
+        save_to(&path, &merged)?;
+        *snapshot = Some(merged);
+        Ok(())
+    })
+}
+
+/// SD-05：明确点选只改活跃路径和生效主题槽。热读没有改动保存基线，
+/// 不能把热读后所有字段与启动快照的差异误当成用户本次编辑。
+pub fn save_wallpaper(current: &DesktopConfig, path: &str) -> io::Result<DesktopConfig> {
+    if path.trim().is_empty() || path.contains(['"', '\n', '\r', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid wallpaper path",
+        ));
+    }
+    let selected = path.replace('\\', "/");
+    let path = config_path()?;
+    with_config_lock(&path, |file| {
+        let file = match file {
+            Some(file) => file,
+            None => ConfigFile::from_text(serialize_config(current))?,
+        };
+        let mut next = file.config();
+        apply_system_theme(&mut next);
+        let slot = if next.dark_theme {
+            "wallpaper_path_dark"
+        } else {
+            "wallpaper_path_light"
+        };
+
+        // 保留其他字段（包括本版本宿主不认识的字段）、注释及另一主题的空槽。
+        let mut text = file.text[..file.body.start].to_string();
+        for line in file.text[file.body.clone()].split_inclusive('\n') {
+            if let Some((key, _)) = config_line(line)?.split_once(':') {
+                if key.trim() == "wallpaper_path" || key.trim() == slot {
+                    continue;
+                }
+            }
+            text.push_str(line);
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "    wallpaper_path : \"{selected}\"\n    {slot} : \"{selected}\"\n"
+        ));
+        text.push_str(&file.text[file.body.end..]);
+        auto_host_runtime::state_file::atomic_write(&path, text.as_bytes())?;
+        next.wallpaper_path.clone_from(&selected);
+        if next.dark_theme {
+            next.wallpaper_path_dark = selected;
+        } else {
+            next.wallpaper_path_light = selected;
+        }
+        *LAST_SNAPSHOT.lock().unwrap() = Some(next.clone());
+        Ok(next)
+    })
+}
+
+/// 原子写入指定路径。调用方负责持有配置锁或提供独立的测试路径。
 pub fn save_to(path: &std::path::Path, cfg: &DesktopConfig) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -688,16 +835,254 @@ pub fn save_to(path: &std::path::Path, cfg: &DesktopConfig) -> std::io::Result<(
     auto_host_runtime::state_file::atomic_write(path, serialize_config(cfg).as_bytes())
 }
 
-/// bool → "1"/"0"（.at 控件选中态判定约定）。
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     /// 进程级 env/快照状态（`AUTOOS_DESKTOP_CONFIG` + `LAST_SNAPSHOT`）的
     /// 用例互斥锁——触碰方全程持有。
     fn env_test_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 宿主和编译壳的实盘测试共用 env 锁，失败退出也恢复原路径及快照。
+    pub(crate) fn with_config_file(test: impl FnOnce(&Path)) {
+        let _guard = env_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.at");
+        let old = std::env::var_os("AUTOOS_DESKTOP_CONFIG");
+        let snapshot = LAST_SNAPSHOT.lock().unwrap().take();
+        std::env::set_var("AUTOOS_DESKTOP_CONFIG", &path);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&path)));
+        *LAST_SNAPSHOT.lock().unwrap() = snapshot;
+        match old {
+            Some(value) => std::env::set_var("AUTOOS_DESKTOP_CONFIG", value),
+            None => std::env::remove_var("AUTOOS_DESKTOP_CONFIG"),
+        }
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    const DARK: &str = r#"desktop {
+    theme_source : "manual"
+    dark_theme : true
+    wallpaper_path_dark : "moon.png"
+    wallpaper_path_light : "sun.png"
+    dock_pinned : "012-clock,014-weather"
+    notes_enabled : false
+}
+"#;
+
+    #[test]
+    fn reload_and_save_reject_damaged_config_then_recover() {
+        with_config_file(|path| {
+            std::fs::write(path, DARK).unwrap();
+            let initial = load();
+            let mut invalid_utf8 = DARK.as_bytes().to_vec();
+            invalid_utf8.extend_from_slice(b"\n// bad-utf8 \xff\n");
+            for bytes in [invalid_utf8.as_slice(), b"desktop { broken", b""] {
+                std::fs::write(path, bytes).unwrap();
+                assert_eq!(
+                    reload(&initial).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert_eq!(load(), initial);
+                assert_eq!(
+                    save(&DesktopConfig::default()).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert!(save_wallpaper(&initial, "pick.png").is_err());
+                assert_eq!(std::fs::read(path).unwrap(), bytes);
+                assert_eq!(LAST_SNAPSHOT.lock().unwrap().as_ref(), Some(&initial));
+            }
+            // 读取错误也包括非文本解码之外的 I/O 失败。
+            std::fs::remove_file(path).unwrap();
+            std::fs::create_dir(path).unwrap();
+            assert!(reload(&initial).is_err());
+            assert_eq!(load(), initial);
+            assert!(save(&initial).is_err());
+            assert!(save_wallpaper(&initial, "pick.png").is_err());
+            assert!(path.is_dir());
+            std::fs::remove_dir(path).unwrap();
+            let restored = DARK.replace("dark_theme : true", "dark_theme : false");
+            std::fs::write(path, &restored).unwrap();
+            let next = reload(&initial).unwrap();
+            assert!(!next.dark_theme);
+            assert_eq!(next.wallpaper_path, "sun.png");
+            assert_eq!(next.dock_pinned, ["012-clock", "014-weather"]);
+            assert!(!next.notes_enabled);
+            assert_eq!(std::fs::read_to_string(path).unwrap(), restored);
+            assert_eq!(LAST_SNAPSHOT.lock().unwrap().as_ref(), Some(&initial));
+            let mut edited = next;
+            edited.notes_enabled = true;
+            save(&edited).unwrap();
+            assert_eq!(load(), edited);
+        });
+    }
+
+    #[test]
+    fn legacy_migration_requires_absent_file_and_cold_start() {
+        use auto_host_runtime::host_runtime::storage::{
+            lock_storage_for_test, storage_host_publish, storage_host_read, storage_raw_remove,
+        };
+        let _storage = lock_storage_for_test();
+        with_config_file(|path| {
+            let old_storage = std::env::var_os("AUTO_VM_STORAGE_FILE");
+            std::env::set_var("AUTO_VM_STORAGE_FILE", path.with_file_name("storage.json"));
+            let key = "shell.dock.pinned";
+            let old_pin = storage_host_read(key);
+            storage_host_publish(key, "011-calculator".into());
+            let result = std::panic::catch_unwind(|| {
+                let bad = b"desktop {\n}\n// bad-utf8 \xff\n";
+                std::fs::write(path, bad).unwrap();
+                let fallback = load();
+                assert!(fallback.dock_pinned.is_empty());
+                assert!(LAST_SNAPSHOT.lock().unwrap().is_none());
+                assert_eq!(std::fs::read(path).unwrap(), bad);
+
+                std::fs::write(path, DARK).unwrap();
+                let initial = load();
+                assert_eq!(initial.wallpaper_path, "moon.png");
+                std::fs::write(path, bad).unwrap();
+                assert!(reload(&initial).is_err());
+                assert_eq!(std::fs::read(path).unwrap(), bad);
+                std::fs::remove_file(path).unwrap();
+                assert_eq!(
+                    reload(&initial).unwrap_err().kind(),
+                    io::ErrorKind::NotFound
+                );
+                assert!(!path.exists());
+                assert_eq!(LAST_SNAPSHOT.lock().unwrap().as_ref(), Some(&initial));
+
+                assert_eq!(load().dock_pinned, ["011-calculator"]);
+                let migrated = std::fs::read_to_string(path).unwrap();
+                assert_eq!(parse_config(&migrated).dock_pinned, ["011-calculator"]);
+                storage_host_publish(key, "015-notes".into());
+                assert_eq!(load().dock_pinned, ["011-calculator"]);
+                assert_eq!(std::fs::read_to_string(path).unwrap(), migrated);
+            });
+            match old_pin {
+                Some(value) => storage_host_publish(key, value),
+                None => storage_raw_remove(key),
+            }
+            match old_storage {
+                Some(value) => std::env::set_var("AUTO_VM_STORAGE_FILE", value),
+                None => std::env::remove_var("AUTO_VM_STORAGE_FILE"),
+            }
+            if let Err(payload) = result {
+                std::panic::resume_unwind(payload);
+            }
+        });
+    }
+
+    #[test]
+    fn reload_empty_slot_keeps_active_image_both_ways_without_seeding() {
+        with_config_file(|path| {
+            for (from_dark, active, empty) in [
+                (true, "moon.png", "sun.png"),
+                (false, "sun.png", "moon.png"),
+            ] {
+                let src = DARK
+                    .replace(empty, "")
+                    .replace("true", &from_dark.to_string());
+                std::fs::write(path, &src).unwrap();
+                let initial = load();
+                assert_eq!(initial.wallpaper_path, active);
+                let switched = src.replace(
+                    &format!("dark_theme : {from_dark}"),
+                    &format!("dark_theme : {}", !from_dark),
+                );
+                std::fs::write(path, &switched).unwrap();
+                let next = reload(&initial).unwrap();
+                assert_eq!(next.dark_theme, !from_dark);
+                assert_eq!(next.wallpaper_path, active);
+                assert_eq!(next.wallpaper_path_dark, initial.wallpaper_path_dark);
+                assert_eq!(next.wallpaper_path_light, initial.wallpaper_path_light);
+                assert_eq!(reload(&next).unwrap(), next);
+                assert_eq!(std::fs::read_to_string(path).unwrap(), switched);
+                assert!(load().wallpaper_path.is_empty(), "冷启动没有上一帧");
+
+                // 盘上旧单值与上一帧不同，不应抢占切入空槽时的活跃图。
+                let stale =
+                    switched.replace("desktop {", "desktop {\n    wallpaper_path : \"stale.png\"");
+                std::fs::write(path, &stale).unwrap();
+                assert_eq!(reload(&initial).unwrap().wallpaper_path, active);
+                assert_eq!(load().wallpaper_path, "stale.png");
+            }
+        });
+    }
+
+    #[test]
+    fn reload_accepts_legacy_single_value_and_two_explicit_slots() {
+        with_config_file(|path| {
+            let single =
+                "desktop {\n theme_source : \"manual\"\n wallpaper_path : \"old.png\"\n}\n";
+            std::fs::write(path, single).unwrap();
+            let initial = load();
+            assert_eq!(initial.wallpaper_path_dark, "old.png");
+            assert!(initial.wallpaper_path_light.is_empty());
+            assert_eq!(std::fs::read_to_string(path).unwrap(), single);
+            std::fs::write(path, single.replace("old.png", "new.png")).unwrap();
+            let next = reload(&initial).unwrap();
+            assert_eq!(next.wallpaper_path, "new.png");
+            std::fs::write(path, DARK.replace("true", "false")).unwrap();
+            let light = reload(&next).unwrap();
+            assert_eq!(light.wallpaper_path, "sun.png");
+            std::fs::write(path, DARK).unwrap();
+            assert_eq!(reload(&light).unwrap().wallpaper_path, "moon.png");
+        });
+    }
+
+    #[test]
+    fn wallpaper_pick_merges_only_active_slot_and_survives_restart() {
+        with_config_file(|path| {
+            std::fs::write(path, DARK).unwrap();
+            let initial = load();
+            let light = DARK.replace("true", "false").replace("sun.png", "");
+            std::fs::write(path, &light).unwrap();
+            let current = reload(&initial).unwrap();
+            assert_eq!(current.wallpaper_path, "moon.png");
+            let external = light
+                .replace("012-clock,014-weather", "015-notes")
+                .replace("moon.png", "outside.png")
+                .replace(
+                    "desktop {",
+                    "desktop {\n    custom_keep : \"unchanged\" # keep",
+                );
+            std::fs::write(path, &external).unwrap();
+            let saved = save_wallpaper(&current, r"images\morning #2.png").unwrap();
+            assert_eq!(saved.wallpaper_path, "images/morning #2.png");
+            assert_eq!(saved.wallpaper_path_light, saved.wallpaper_path);
+            assert_eq!(saved.wallpaper_path_dark, "outside.png");
+            assert_eq!(saved.dock_pinned, ["015-notes"]);
+            let disk = std::fs::read_to_string(path).unwrap();
+            assert!(disk.contains("custom_keep : \"unchanged\" # keep"));
+            assert_eq!(disk.matches("wallpaper_path_light :").count(), 1);
+            assert_eq!(parse_config(&disk), saved);
+            assert_eq!(load(), saved);
+
+            std::fs::write(
+                path,
+                disk.replace("dark_theme : false", "dark_theme : true"),
+            )
+            .unwrap();
+            let dark = save_wallpaper(&reload(&saved).unwrap(), "night.png").unwrap();
+            assert_eq!(dark.wallpaper_path, "night.png");
+            assert_eq!(dark.wallpaper_path_dark, "night.png");
+            assert_eq!(dark.wallpaper_path_light, saved.wallpaper_path_light);
+            assert_eq!(load(), dark);
+
+            std::fs::write(path, "desktop {}").unwrap();
+            let only = save_wallpaper(&dark, "picked.png").unwrap();
+            assert_eq!(only.wallpaper_path, "picked.png");
+            assert!(if only.dark_theme {
+                only.wallpaper_path_light.is_empty()
+            } else {
+                only.wallpaper_path_dark.is_empty()
+            });
+            assert_eq!(load(), only);
+        });
     }
 
     /// PLAN-601 T-05：theme_name 序列化/解析往返（None 不落盘稳定面）。

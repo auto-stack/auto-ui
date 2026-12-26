@@ -420,6 +420,8 @@ pub struct RqProjector<C: Component> {
     pointer: (f32, f32),
     /// 最近右键落点（PLAN-029 T-04：PopoverPlacement::Pointer 面板原点）。
     last_right_click: (f32, f32),
+    /// First draw op of the popovers in the last completed frame.
+    pub(super) popover_start: Option<usize>,
     /// 最近左键按下（坐标 + 时刻——on_double_click 时序臂）。
     last_left_press: Option<(f32, f32, Instant)>,
     /// 渲染期遭遇的未覆盖 kind（动态分支防线——显式留痕面，测试/e2e 断言口）。
@@ -456,6 +458,7 @@ impl<C: Component> RqProjector<C> {
             right_hits: Vec::new(),
             pointer: (0.0, 0.0),
             last_right_click: (0.0, 0.0),
+            popover_start: None,
             last_left_press: None,
             uncovered_seen: Vec::new(),
             pending_bitmaps: Vec::new(),
@@ -757,6 +760,7 @@ impl<C: Component> FrameSource for RqProjector<C> {
         // 底/边 → 面板子树 ops；命中登记序 = catcher 先、面板项后（rev 序
         // 面板项胜、主块被吞——select 互斥语义同款，开合零投影器状态）。
         let popovers = std::mem::take(&mut ctx.popover_overlays);
+        self.popover_start = (!popovers.is_empty()).then_some(ctx.ops.len());
         for po in popovers {
             if po.modal {
                 ctx.push_quad(WRect::new(0.0, 0.0, self.width, self.height), POP_SCRIM);
@@ -866,6 +870,7 @@ impl<C: Component> FrameSource for RqProjector<C> {
                 self.pointer = (*x, *y);
                 // PLAN-029 T-04：Pointer placement 面板原点跟踪。
                 self.last_right_click = (*x, *y);
+                self.last_left_press = None;
                 let hit = self
                     .right_hits
                     .iter()
@@ -1170,6 +1175,8 @@ impl<C: Component> RqProjector<C> {
             // → on_dismiss 派发 + 关闭（吞——不落穿主块，select 互斥同
             // 语义；面板项在 catcher 之前登记 = rev 序先胜不落此处）。
             Some(HitEntry::PopoverDismiss { on_dismiss, .. }) => {
+                // An outside dismiss is never half of a double click below it.
+                self.last_left_press = None;
                 if let Some(msg) = on_dismiss {
                     self.component.on(msg);
                 }

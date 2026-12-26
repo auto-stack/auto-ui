@@ -121,6 +121,9 @@ pub trait ShellSurface {
     /// 渲染一面（queue 臂 DrawList）。
     fn render_frame(&mut self) -> Option<crate::ui::desktop_protocol::message::DrawList>;
     fn revision(&self) -> u64;
+    fn popover_start(&self) -> Option<usize> {
+        None
+    }
     fn bump_revision(&mut self);
     /// 面命中区矩形快照（e2e 点击钩子消费）。
     fn hit_rects(&self) -> Vec<crate::ui::desktop_protocol::message::WRect>;
@@ -224,6 +227,10 @@ impl<C: crate::ui::component::Component + ShellStateAccess> ShellSurface for Fac
 
     fn render_frame(&mut self) -> Option<crate::ui::desktop_protocol::message::DrawList> {
         Some(self.inner.render_frame())
+    }
+
+    fn popover_start(&self) -> Option<usize> {
+        self.inner.popover_start
     }
 
     fn revision(&self) -> u64 {
@@ -482,6 +489,20 @@ impl ShellFaces {
                     return;
                 }
             }
+            // The compiled desktop root owns the left release even if the
+            // selected chip changed. Do not leave a stale drag after a click.
+            if face == shell_face::DESKTOP_SURFACE
+                && matches!(input, InputMsg::PointerReleased {
+                    button: crate::ui::desktop_protocol::message::MouseButton::Left, ..
+                })
+                && p.read_state_str("drag_id").is_some_and(|s| !s.is_empty())
+            {
+                p.on_input(&InputMsg::Action {
+                    wid: input.wid(),
+                    name: "BlankDrop".into(),
+                    arg: None,
+                });
+            }
             p.on_input(input);
         }
     }
@@ -561,17 +582,19 @@ impl ShellTheme {
         if !initial && self.mtime == mtime {
             return false;
         }
-        let cfg = match desktop_config::desktop_config_path().map(std::fs::read_to_string) {
-            Some(Ok(src)) => desktop_config::parse_config(&src),
-            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return false,
-            _ => desktop_config::DesktopConfig::default(),
+        let fallback = desktop_config::DesktopConfig::default();
+        let dark = match desktop_config::reload(&fallback) {
+            Ok(cfg) => cfg.dark_theme,
+            Err(e) if initial && e.kind() == std::io::ErrorKind::NotFound => {
+                system_theme::system_prefers_dark().unwrap_or(fallback.dark_theme)
+            }
+            Err(_) => {
+                // 保留当前颜色，恢复相同时间戳的文件也能重试。
+                self.mtime = None;
+                return false;
+            }
         };
         self.mtime = mtime;
-        let dark = if cfg.theme_source == "system" {
-            system_theme::system_prefers_dark().unwrap_or(cfg.dark_theme)
-        } else {
-            cfg.dark_theme
-        };
         if theme::dark_mode() == dark {
             return false;
         }
@@ -802,6 +825,17 @@ impl ShellPump {
                         }));
                     }
                     self.sync_frames();
+                    // End the short input barrier even when a right press missed.
+                    if face == shell_face::DESKTOP_SURFACE
+                        && matches!(input, InputMsg::PointerPressed {
+                            button: crate::ui::desktop_protocol::message::MouseButton::Right, ..
+                        })
+                    {
+                        let _ = self.end.send(&ProtocolMsg::Control(ControlMsg::DesktopBus {
+                            wid,
+                            record: "desktop_context_done".into(),
+                        }));
+                    }
                 }
                 _ => {}
             }
@@ -834,6 +868,16 @@ impl ShellPump {
                 continue;
             };
             fr.next_frame_id += 1;
+            // Associate the split with this frame, never infer it from colours,
+            // bounds or menu labels. Only the desktop is behind app windows.
+            if face == shell_face::DESKTOP_SURFACE {
+                if let Some(first) = self.faces.faces[&face].popover_start() {
+                    let _ = self.end.send(&ProtocolMsg::Control(ControlMsg::DesktopBus {
+                        wid,
+                        record: format!("desktop_popover\t{}\t{first}", fr.next_frame_id),
+                    }));
+                }
+            }
             let frame = ProtocolMsg::Frame(FrameMsg::FrameReady {
                 wid,
                 frame_id: fr.next_frame_id,
@@ -922,6 +966,30 @@ pub fn run_shell_outproc_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_theme_preserves_last_color_until_config_recovers() {
+        use crate::ui::{desktop_config, style::theme};
+        desktop_config::tests::with_config_file(|path| {
+            let mut shell = ShellTheme::default();
+            let previous = theme::dark_mode();
+            let light = "desktop {\n theme_source : \"manual\"\n dark_theme : false\n}\n";
+            std::fs::write(path, light).unwrap();
+            shell.sync(true);
+            assert!(!theme::dark_mode());
+            std::fs::remove_file(path).unwrap();
+            assert!(!shell.sync(false));
+            assert!(!theme::dark_mode());
+            assert!(!path.exists());
+            std::fs::write(path, b"desktop {\n}\n// bad-utf8 \xff\n").unwrap();
+            assert!(!shell.sync(false));
+            assert!(!theme::dark_mode());
+            std::fs::write(path, light.replace("false", "true")).unwrap();
+            assert!(shell.sync(false));
+            assert!(theme::dark_mode());
+            theme::set_dark_mode(previous);
+        });
+    }
 
     #[test]
     fn shell_geometry_roundtrip() {

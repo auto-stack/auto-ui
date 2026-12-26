@@ -2,7 +2,43 @@
 //! never recycled. The owning process and renderer stay alive while off screen.
 use super::*;
 use crate::ui::shell_projection::SwitcherSnapshot;
+use iced::keyboard::{key::Physical, Event as KeyEvent};
 use rqhost::LiveInput;
+
+// A slot lives for one child only. Keep no typed text. CharTyped has no
+// matching wire key-up, even if modifiers change while the key is held.
+#[derive(Debug, Clone, Copy)]
+struct HeldKey {
+    seq: u64,
+    workspace: usize,
+    slot: Option<u64>,
+    wire_key: Option<u32>,
+}
+
+#[derive(Debug, PartialEq)]
+enum ShellKey {
+    Consume,
+    Dismiss,
+    Switcher(ShellEvent),
+    Summon,
+    Add,
+    ToggleDesktop,
+    Neighbor { right: bool, moving: bool },
+}
+
+#[derive(Debug, PartialEq)]
+enum KeyTarget {
+    App(u64, LiveInput),
+    Shell(ShellKey),
+    Drop,
+}
+
+#[derive(Debug)]
+struct KeyRoute {
+    seq: Option<u64>,
+    phase: &'static str,
+    target: KeyTarget,
+}
 
 #[derive(Debug)]
 pub(super) struct Workspaces {
@@ -13,7 +49,8 @@ pub(super) struct Workspaces {
     pub(super) chrome_open: bool,
     pub(super) active: bool,
     owner: Option<u64>,
-    pub(super) consumed: BTreeSet<u32>,
+    held: BTreeMap<Physical, HeldKey>,
+    key_seq: u64,
     pending_releases: u8,
     // A composition is for one client only, even if the platform commits
     // after focus moved, or returns to that client before delivering it.
@@ -31,7 +68,8 @@ impl Default for Workspaces {
             chrome_open: false,
             active: true,
             owner: None,
-            consumed: BTreeSet::new(),
+            held: BTreeMap::new(),
+            key_seq: 0,
             pending_releases: 0,
             composing: false,
             cancelled: false,
@@ -55,7 +93,148 @@ impl Workspaces {
         self.cancelled |= std::mem::take(&mut self.composing);
     }
 
-    fn discard_old_ime(&mut self, input: &LiveInput) -> bool {
+    // Key-ups outside our OS window may never arrive. A fresh key-down on
+    // return must be able to start a new press, and orphan ups cannot route.
+    pub(super) fn cancel_keys(&mut self) {
+        self.held.clear();
+    }
+
+    // Keep the physical press (including shortcut suppression) until release.
+    // A round trip to the old focus must not resurrect a cancelled press.
+    fn cancel_key_owners(&mut self) {
+        for held in self.held.values_mut() {
+            held.slot = None;
+        }
+    }
+
+    fn shell_key(&self, input: &LiveInput, panel: bool, shared: bool) -> Option<ShellKey> {
+        let LiveInput::KeyPressed { key, modifiers } = *input else {
+            return panel.then_some(ShellKey::Consume);
+        };
+        if panel {
+            return Some(match (key, self.switcher.is_some()) {
+                (27, _) => ShellKey::Dismiss,
+                (9, true) if modifiers & 1 != 0 => ShellKey::Switcher(ShellEvent::Back),
+                (9 | 39 | 40, true) => ShellKey::Switcher(ShellEvent::Advance),
+                (37 | 38, true) => ShellKey::Switcher(ShellEvent::Back),
+                (13, true) => ShellKey::Switcher(ShellEvent::Pick),
+                _ => ShellKey::Consume,
+            });
+        }
+        if !shared {
+            return None;
+        }
+        match (key, modifiers) {
+            (9, 2 | 3) => Some(ShellKey::Summon),
+            (78, 6) => Some(ShellKey::Add),
+            (68, 6) => Some(ShellKey::ToggleDesktop),
+            (37 | 39, 6 | 7) => Some(ShellKey::Neighbor {
+                right: key == 39,
+                moving: modifiers == 7,
+            }),
+            _ => None,
+        }
+    }
+
+    fn route_key(
+        &mut self,
+        event: &KeyEvent,
+        slot: Option<u64>,
+        panel: bool,
+        shared: bool,
+    ) -> Option<KeyRoute> {
+        let slot = slot.filter(|_| self.active && !panel);
+        let (physical, repeat) = match event {
+            KeyEvent::KeyPressed {
+                physical_key,
+                repeat,
+                ..
+            } => (*physical_key, *repeat),
+            KeyEvent::KeyReleased {
+                physical_key,
+                modifiers,
+                ..
+            } => {
+                // Resolve the physical press before the stateless converter:
+                // Ctrl and Alt may already be up when a shortcut key goes up.
+                let held = self.held.remove(physical_key);
+                if held.is_none() && rqhost::live_inputs_from_keyboard(event).is_empty() {
+                    return None;
+                }
+                let target = match held {
+                    Some(HeldKey {
+                        workspace,
+                        slot: Some(owner),
+                        wire_key: Some(key),
+                        ..
+                    }) if workspace == self.current && slot == Some(owner) => KeyTarget::App(
+                        owner,
+                        LiveInput::KeyReleased {
+                            key,
+                            modifiers: rqhost::wire_modifiers(modifiers),
+                        },
+                    ),
+                    _ => KeyTarget::Drop,
+                };
+                return Some(KeyRoute {
+                    seq: held.map(|h| h.seq),
+                    phase: "up",
+                    target,
+                });
+            }
+            KeyEvent::ModifiersChanged(_) => return None,
+        };
+        let input = rqhost::live_inputs_from_keyboard(event).pop()?;
+        let wire_key = match input {
+            LiveInput::KeyPressed { key, .. } => Some(key),
+            _ => None,
+        };
+        let held = self.held.get(&physical);
+        if repeat || held.is_some() {
+            // Never reinterpret a held shortcut as text or vice versa. A
+            // repeat can only continue an already routed, still-owned press.
+            let owner = held
+                .filter(|h| h.workspace == self.current && h.wire_key == wire_key)
+                .and_then(|h| h.slot)
+                .filter(|s| Some(*s) == slot);
+            return Some(KeyRoute {
+                seq: held.map(|h| h.seq),
+                phase: "repeat",
+                target: owner.map_or(KeyTarget::Drop, |s| KeyTarget::App(s, input)),
+            });
+        }
+
+        let target = if !self.active {
+            KeyTarget::Drop
+        } else if let Some(action) = self.shell_key(&input, panel, shared) {
+            KeyTarget::Shell(action)
+        } else {
+            slot.map_or(KeyTarget::Drop, |s| KeyTarget::App(s, input))
+        };
+        self.key_seq += 1;
+        if self.active {
+            self.held.insert(
+                physical,
+                HeldKey {
+                    seq: self.key_seq,
+                    workspace: self.current,
+                    slot: if matches!(target, KeyTarget::App(..)) {
+                        slot
+                    } else {
+                        None
+                    },
+                    wire_key,
+                },
+            );
+        }
+        Some(KeyRoute {
+            seq: Some(self.key_seq),
+            phase: "down",
+            target,
+        })
+    }
+
+    pub(super) fn discard_old_ime(&mut self, input: &LiveInput) -> bool {
         match input {
             LiveInput::ImePreedit { text, .. } if !text.is_empty() => {
                 self.composing = true;
@@ -96,6 +275,8 @@ impl Workspaces {
 impl DesktopHostState {
     pub(super) fn has_panel(&self) -> bool {
         self.ws.switcher.is_some()
+            || self.desktop_menu()
+            || self.picker.is_some()
             || self.ws.chrome_open
             || conn_notes_visible(self)
             || conn_dashboard_visible(self)
@@ -108,6 +289,7 @@ impl DesktopHostState {
         }
         self.cancel_capture();
         self.ws.cancel_composition();
+        self.ws.cancel_key_owners();
         if let Some(c) = self
             .ws
             .owner
@@ -230,12 +412,19 @@ impl DesktopHostState {
     }
 
     pub(super) fn dismiss_panel(&mut self) {
-        if self.ws.switcher.is_some() {
+        if let Some(picker) = self.picker.take() {
+            self.ws.show_desktop = picker.was_exposed;
+        } else if self.ws.switcher.is_some() {
             self.finish_switcher(None);
-        } else if self.ws.chrome_open {
+        } else if self.ws.chrome_open || self.desktop_menu() {
+            let wid = if self.desktop_menu() {
+                BG_WID
+            } else {
+                CHROME_WID
+            };
             if let Some(c) = self.shell.as_mut() {
                 let _ = c.end.send(&ProtocolMsg::Input(InputMsg::KeyPressed {
-                    wid: CHROME_WID,
+                    wid,
                     key: 27,
                     modifiers: 0,
                 }));
@@ -251,67 +440,251 @@ impl DesktopHostState {
         self.sync_shell_projection(false);
     }
 
-    // Never forward the matching key-up to the window that just gained focus.
-    pub(super) fn desktop_input(&mut self, input: &LiveInput) -> bool {
-        if self.ws.discard_old_ime(input) || !self.ws.active {
-            return true;
-        }
-        if let LiveInput::KeyReleased { key, .. } = input {
-            if self.ws.consumed.remove(key) {
-                return true;
-            }
-        }
-        let LiveInput::KeyPressed { key, modifiers } = *input else {
-            return self.has_panel();
+    pub(super) fn keyboard(&mut self, event: &KeyEvent) {
+        let slot = self.focus_slot().filter(|s| {
+            self.win(*s)
+                .and_then(|w| w.client.as_ref())
+                .is_some_and(|c| c.inner.wid.is_some())
+        });
+        let panel = self.has_panel();
+        let Some(route) = self
+            .ws
+            .route_key(event, slot, panel, !self.opts.native_windows)
+        else {
+            return;
         };
-        if self.ws.consumed.contains(&key) && matches!(key, 68 | 78) {
-            return true;
+        if self.trace_ux {
+            let (kind, dest, paired) = match &route.target {
+                KeyTarget::App(s, input) => (
+                    "app",
+                    Some(*s),
+                    matches!(input, LiveInput::KeyPressed { .. }),
+                ),
+                KeyTarget::Shell(_) => ("shell", None, false),
+                KeyTarget::Drop => ("drop", None, false),
+            };
+            eprintln!(
+                "[ux-input] {}",
+                serde_json::json!({"ws": self.ws.current, "slot": dest, "route":kind,
+                    "phase":route.phase, "seq":route.seq, "paired":paired})
+            );
         }
-        let ctrl_tab = key == 9 && modifiers & !1 == 2;
-        if self.has_panel() {
-            if key == 27 {
-                self.dismiss_panel();
-            } else if self.ws.switcher.is_some() {
-                match key {
-                    9 if modifiers & 1 != 0 => self.switcher_event(ShellEvent::Back),
-                    9 | 39 | 40 => self.switcher_event(ShellEvent::Advance),
-                    37 | 38 => self.switcher_event(ShellEvent::Back),
-                    13 => self.switcher_event(ShellEvent::Pick),
-                    _ => {}
-                }
+        match route.target {
+            KeyTarget::App(slot, input) => self.forward_live(Some(slot), &input),
+            KeyTarget::Drop | KeyTarget::Shell(ShellKey::Consume) => {}
+            KeyTarget::Shell(ShellKey::Dismiss) => self.dismiss_panel(),
+            KeyTarget::Shell(ShellKey::Switcher(event)) => self.switcher_event(event),
+            KeyTarget::Shell(ShellKey::Summon) => self.summon_switcher(),
+            KeyTarget::Shell(ShellKey::Add) => self.add_workspace(),
+            KeyTarget::Shell(ShellKey::ToggleDesktop) => {
+                self.select_workspace(self.ws.current, !self.ws.show_desktop)
             }
-        } else if !self.opts.native_windows && ctrl_tab {
-            self.summon_switcher();
-        } else if !self.opts.native_windows && modifiers & !1 == 6 {
-            match key {
-                78 if modifiers == 6 => self.add_workspace(),
-                68 if modifiers == 6 => {
-                    self.select_workspace(self.ws.current, !self.ws.show_desktop)
-                }
-                37 | 39 => {
-                    if let Some(id) = self.ws.neighbor(key == 39) {
-                        if modifiers & 1 != 0 {
-                            if let Some(slot) = self.focus_slot() {
-                                self.move_slot(slot, id);
-                            }
-                        } else {
-                            self.select_workspace(id, false);
+            KeyTarget::Shell(ShellKey::Neighbor { right, moving }) => {
+                if let Some(id) = self.ws.neighbor(right) {
+                    if moving {
+                        if let Some(slot) = self.focus_slot() {
+                            self.move_slot(slot, id);
                         }
+                    } else {
+                        self.select_workspace(id, false);
                     }
                 }
-                _ => return false,
             }
-        } else {
-            return false;
         }
-        self.ws.consumed.insert(key);
-        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::keyboard::{key::Code, key::Named, Key, Location, Modifiers};
+
+    fn key_cycle(code: Code, key: Key, modifiers: Modifiers, released: Modifiers) -> [KeyEvent; 3] {
+        let physical_key = Physical::Code(code);
+        let location = Location::Standard;
+        let press = |repeat| KeyEvent::KeyPressed {
+            key: key.clone(),
+            modified_key: key.clone(),
+            physical_key,
+            location,
+            modifiers,
+            text: match &key {
+                Key::Character(text) => Some(text.clone()),
+                _ => None,
+            },
+            repeat,
+        };
+        [
+            press(false),
+            press(true),
+            KeyEvent::KeyReleased {
+                key: key.clone(),
+                modified_key: key,
+                physical_key,
+                location,
+                modifiers: released,
+            },
+        ]
+    }
+
+    #[test]
+    fn key_press_owns_repeats_and_release_across_switch_empty_and_close() {
+        let none = Modifiers::empty();
+        // F6 from Notes, BackSpace from an empty desk, then close/reopen on
+        // the same desk with a new slot. No event may reach the new owner.
+        for (code, name, from, slot) in [
+            (Code::F6, Named::F6, 1, Some(1)),
+            (Code::Backspace, Named::Backspace, 3, None),
+            (Code::F6, Named::F6, 2, Some(2)),
+            (Code::F6, Named::F6, 1, Some(3)), // same child, different workspace
+        ] {
+            let mut ws = Workspaces {
+                current: from,
+                ..Workspaces::default()
+            };
+            let [down, repeat, up] = key_cycle(code, name.into(), none, none);
+            let original = ws.route_key(&down, slot, false, true).unwrap();
+            match slot {
+                Some(s) => assert!(matches!(original.target, KeyTarget::App(id, _) if id == s)),
+                None => assert_eq!(original.target, KeyTarget::Drop),
+            }
+            ws.current = 2;
+            for event in [&repeat, &up] {
+                let route = ws.route_key(event, Some(3), false, true).unwrap();
+                assert_eq!(route.seq, original.seq);
+                assert_eq!(route.target, KeyTarget::Drop);
+            }
+            // A fresh press, normal repeat and matching key-up still reach 3.
+            for (phase, event) in [("down", &down), ("repeat", &repeat), ("up", &up)] {
+                let route = ws.route_key(event, Some(3), false, true).unwrap();
+                assert_eq!(route.phase, phase);
+                assert_eq!(route.seq, Some(2));
+                let KeyTarget::App(3, input) = route.target else {
+                    panic!("lost {phase}")
+                };
+                let wire = rqhost::live_input_msgs(23, &input);
+                let key = rqhost::named_key_vk(&name).unwrap();
+                let expected = if phase == "up" {
+                    InputMsg::KeyReleased {
+                        wid: 23,
+                        key,
+                        modifiers: 0,
+                    }
+                } else {
+                    InputMsg::KeyPressed {
+                        wid: 23,
+                        key,
+                        modifiers: 0,
+                    }
+                };
+                assert_eq!(wire, [expected]);
+            }
+        }
+    }
+
+    #[test]
+    fn key_ownership_does_not_revive_after_focus_or_panel_round_trip() {
+        let mut ws = Workspaces::default();
+        let none = Modifiers::empty();
+        let [down, repeat, up] = key_cycle(Code::F6, Named::F6.into(), none, none);
+        let route = |ws: &mut Workspaces, event: &KeyEvent, panel| {
+            ws.route_key(event, Some(1), panel, true).unwrap().target
+        };
+        assert!(matches!(route(&mut ws, &down, false), KeyTarget::App(1, _)));
+        ws.cancel_key_owners();
+        assert_eq!(route(&mut ws, &repeat, false), KeyTarget::Drop);
+        assert_eq!(route(&mut ws, &up, false), KeyTarget::Drop);
+        assert_eq!(
+            route(&mut ws, &down, true),
+            KeyTarget::Shell(ShellKey::Consume)
+        );
+        assert_eq!(route(&mut ws, &up, false), KeyTarget::Drop);
+        assert!(matches!(route(&mut ws, &down, false), KeyTarget::App(1, _)));
+        ws.active = false;
+        ws.cancel_keys();
+        assert_eq!(route(&mut ws, &down, false), KeyTarget::Drop);
+        ws.active = true;
+        assert_eq!(route(&mut ws, &repeat, false), KeyTarget::Drop);
+        assert_eq!(route(&mut ws, &up, false), KeyTarget::Drop);
+    }
+
+    #[test]
+    fn desktop_shortcuts_rearm_in_either_release_order_without_repeating() {
+        let chord = Modifiers::CTRL | Modifiers::ALT;
+        for (code, letter, action) in [
+            (Code::KeyD, "d", ShellKey::ToggleDesktop),
+            (Code::KeyN, "n", ShellKey::Add),
+        ] {
+            let expected = KeyTarget::Shell(action);
+            for released in [Modifiers::empty(), chord] {
+                let [down, repeat, up] =
+                    key_cycle(code, Key::Character(letter.into()), chord, released);
+                let mut ws = Workspaces::default();
+                let route = |ws: &mut Workspaces, event: &KeyEvent| {
+                    ws.route_key(event, Some(1), false, true).unwrap()
+                };
+                for seq in 1..=2 {
+                    let start = route(&mut ws, &down);
+                    assert_eq!(start.target, expected);
+                    assert_eq!(start.seq, Some(seq));
+                    assert_eq!(route(&mut ws, &repeat).target, KeyTarget::Drop);
+                    if released.is_empty() {
+                        // Holding the letter after releasing modifiers cannot type text.
+                        let [_, plain_repeat, _] =
+                            key_cycle(code, Key::Character(letter.into()), released, released);
+                        assert_eq!(route(&mut ws, &plain_repeat).target, KeyTarget::Drop);
+                    }
+                    let end = route(&mut ws, &up);
+                    assert_eq!(end.seq, start.seq);
+                    assert_eq!(end.target, KeyTarget::Drop);
+                }
+                assert_eq!(route(&mut ws, &down).target, expected);
+                ws.cancel_keys(); // user releases the chord outside the host window
+                assert_eq!(route(&mut ws, &down).target, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn plain_text_and_modified_keys_keep_their_original_wire_channel() {
+        let mut ws = Workspaces::default();
+        let none = Modifiers::empty();
+        let key = Key::Character("c".into());
+        let [down, repeat, up] = key_cycle(Code::KeyC, key.clone(), none, none);
+        let route = |ws: &mut Workspaces, event: &KeyEvent| {
+            ws.route_key(event, Some(1), false, true).unwrap().target
+        };
+        assert!(rqhost::live_inputs_from_keyboard(&up).is_empty());
+        for event in [&down, &repeat] {
+            assert_eq!(
+                route(&mut ws, event),
+                KeyTarget::App(1, LiveInput::Chars { text: "c".into() })
+            );
+        }
+        assert_eq!(route(&mut ws, &up), KeyTarget::Drop);
+        let [down, _, up] = key_cycle(Code::KeyC, key, Modifiers::CTRL, none);
+        assert_eq!(
+            route(&mut ws, &down),
+            KeyTarget::App(
+                1,
+                LiveInput::KeyPressed {
+                    key: 67,
+                    modifiers: 2
+                }
+            )
+        );
+        assert_eq!(route(&mut ws, &repeat), KeyTarget::Drop);
+        assert_eq!(
+            route(&mut ws, &up),
+            KeyTarget::App(
+                1,
+                LiveInput::KeyReleased {
+                    key: 67,
+                    modifiers: 0
+                }
+            )
+        );
+    }
 
     #[test]
     fn workspace_records_are_exact_and_slots_are_not_app_ids() {
