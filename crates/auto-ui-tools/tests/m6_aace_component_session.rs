@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use auto_host_runtime::service_authority::{
-    HostAuthorityRegistry, PermitGrantRequest, PermitOperation,
+    HostAuthorityRegistry, PermitGrantRequest, PermitOperation, PermitVerifyTarget,
 };
 use auto_host_runtime::service_diagnostic::ServiceTerminalKind;
 use auto_host_runtime::service_session::{
@@ -1398,5 +1398,300 @@ fn v04_default_race_byte_identical_zero_tools_and_fail_closed_config() {
     eprintln!(
         "v04-default-and-fail-closed PASS ({:.3}s): default RACE byte-identical, 0 tools invoked",
         started.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn v03_f01_target_binding_blocks_foreign_session_and_mismatched_snapshot() {
+    let Some((env, scratch)) =
+        setup("v03_f01_target_binding_blocks_foreign_session_and_mismatched_snapshot")
+    else {
+        return;
+    };
+    let started = Instant::now();
+    let authority = Arc::new(HostAuthorityRegistry::new());
+    let mut host = M6ComponentHost::spawn(&env, Arc::clone(&authority), scratch.path()).unwrap();
+    let mut session_a = host.open_session("ui296-f01-a").unwrap();
+    let mut session_b = host.open_session("ui296-f01-b").unwrap();
+    let sess_a_id = session_a.identity();
+    let sess_b_id = session_b.identity();
+
+    // Publish Gen 1 baseline under session_a.
+    let req_g1 = make_req(
+        "f01-g1",
+        "app",
+        1,
+        1,
+        WIDGET_G1_GOOD,
+        DRIVER_STEPS_G1,
+        false,
+    );
+    let ProjectCheckStep::Clean {
+        published: pub_g1,
+        hold: hold_g1,
+    } = host.check_project(&mut session_a, &req_g1).unwrap()
+    else {
+        panic!("Gen 1 check must be clean");
+    };
+    let cand_g1 = host
+        .generate_candidate_from_checked(&session_a, &pub_g1, hold_g1.clone(), &req_g1)
+        .unwrap();
+    let g1_target = cand_g1.verify_target(&sess_a_id);
+    let g1_permit = authority
+        .grant(cand_g1.permit_grant_request(&sess_a_id))
+        .unwrap();
+    host.verify_and_publish_candidate(cand_g1, &session_a, &g1_permit, &g1_target)
+        .unwrap();
+    let g1_snap = snapshot_published_dir(host.published_dir()).unwrap();
+    let base_runs = host.metrics().verifications_executed;
+    let base_pubs = host.metrics().atomic_publications;
+
+    // F-01 Case 1: Cross-session candidate handoff (staged under session_a, submitted with session_b).
+    let cand_cross = host
+        .generate_candidate_from_checked(&session_a, &pub_g1, hold_g1.clone(), &req_g1)
+        .unwrap();
+    let cross_target = cand_cross.verify_target(&sess_a_id);
+    let cross_permit = authority
+        .grant(cand_cross.permit_grant_request(&sess_a_id))
+        .unwrap();
+    let err = host
+        .verify_and_publish_candidate(cand_cross, &session_b, &cross_permit, &cross_target)
+        .expect_err("candidate from session_a must be rejected when submitted with session_b");
+    assert_eq!(err.code(), "session.cross-owner");
+    assert_eq!(host.metrics().verifications_executed, base_runs);
+    assert_eq!(host.metrics().atomic_publications, base_pubs);
+    assert_eq!(host.active_staging_dirs(), 0);
+
+    // F-01 Case 2: Foreign-session (permit, target) matching candidate_artifact_digest.
+    let cand_foreign = host
+        .generate_candidate_from_checked(&session_a, &pub_g1, hold_g1.clone(), &req_g1)
+        .unwrap();
+    let foreign_req = PermitGrantRequest::for_session(
+        &sess_b_id,
+        PermitOperation::ComponentVerifyProduct,
+        cand_foreign.manifest.open_gen,
+        cand_foreign.manifest.instance_id.clone(),
+        cand_foreign.source_snapshot_hash().to_string(),
+        cand_foreign.result_gen(),
+    )
+    .with_candidate_artifact_digest(cand_foreign.candidate_artifact_digest().to_string());
+    let foreign_target = PermitVerifyTarget::from_scope(&foreign_req.scope);
+    let foreign_permit = authority.grant(foreign_req).unwrap();
+    let err = host
+        .verify_and_publish_candidate(cand_foreign, &session_a, &foreign_permit, &foreign_target)
+        .expect_err("foreign-session (permit, target) must be rejected despite matching digest");
+    assert_eq!(err.code(), "authority.holder-mismatch");
+    assert_eq!(host.metrics().verifications_executed, base_runs);
+    assert_eq!(host.metrics().atomic_publications, base_pubs);
+    assert_eq!(host.active_staging_dirs(), 0);
+
+    // F-01 Case 3: Mismatched-snapshot (permit, target) matching candidate_artifact_digest.
+    let cand_snap = host
+        .generate_candidate_from_checked(&session_a, &pub_g1, hold_g1.clone(), &req_g1)
+        .unwrap();
+    let bad_snap_req = PermitGrantRequest::for_session(
+        &sess_a_id,
+        PermitOperation::ComponentVerifyProduct,
+        cand_snap.manifest.open_gen,
+        cand_snap.manifest.instance_id.clone(),
+        "9".repeat(64),
+        cand_snap.result_gen(),
+    )
+    .with_candidate_artifact_digest(cand_snap.candidate_artifact_digest().to_string());
+    let bad_snap_target = PermitVerifyTarget::from_scope(&bad_snap_req.scope);
+    let bad_snap_permit = authority.grant(bad_snap_req).unwrap();
+    let err = host
+        .verify_and_publish_candidate(cand_snap, &session_a, &bad_snap_permit, &bad_snap_target)
+        .expect_err(
+            "mismatched-snapshot (permit, target) must be rejected despite matching digest",
+        );
+    assert_eq!(err.code(), "authority.snapshot-mismatch");
+    assert_eq!(host.metrics().verifications_executed, base_runs);
+    assert_eq!(host.metrics().atomic_publications, base_pubs);
+    assert_eq!(host.active_staging_dirs(), 0);
+
+    // F-01 Case 4: PublishedArtifact::run_authorized rejects foreign-session & mismatched-snapshot.
+    let reopened = PublishedArtifact::reopen(host.published_dir()).unwrap();
+    let reopened_foreign_req = PermitGrantRequest::for_session(
+        &sess_b_id,
+        PermitOperation::ComponentVerifyProduct,
+        reopened.manifest.open_gen,
+        reopened.manifest.instance_id.clone(),
+        reopened.manifest.source_snapshot_hash.clone(),
+        reopened.manifest.result_gen,
+    )
+    .with_candidate_artifact_digest(reopened.candidate_artifact_digest().to_string());
+    let reopened_foreign_target = PermitVerifyTarget::from_scope(&reopened_foreign_req.scope);
+    let reopened_foreign_permit = authority.grant(reopened_foreign_req).unwrap();
+    let err = reopened
+        .run_authorized(
+            &authority,
+            &reopened_foreign_permit,
+            &reopened_foreign_target,
+        )
+        .expect_err("reopened run_authorized must reject foreign-session (permit, target)");
+    assert_eq!(err.code(), "authority.holder-mismatch");
+
+    let reopened_snap_req = PermitGrantRequest::for_session(
+        &sess_a_id,
+        PermitOperation::ComponentVerifyProduct,
+        reopened.manifest.open_gen,
+        reopened.manifest.instance_id.clone(),
+        "8".repeat(64),
+        reopened.manifest.result_gen,
+    )
+    .with_candidate_artifact_digest(reopened.candidate_artifact_digest().to_string());
+    let reopened_snap_target = PermitVerifyTarget::from_scope(&reopened_snap_req.scope);
+    let reopened_snap_permit = authority.grant(reopened_snap_req).unwrap();
+    let err = reopened
+        .run_authorized(&authority, &reopened_snap_permit, &reopened_snap_target)
+        .expect_err("reopened run_authorized must reject mismatched-snapshot (permit, target)");
+    assert_eq!(err.code(), "authority.snapshot-mismatch");
+    assert_eq!(
+        snapshot_published_dir(host.published_dir()).unwrap(),
+        g1_snap
+    );
+
+    assert!(matches!(
+        hold_g1.release().unwrap(),
+        ReleaseOutcome::RemoteReleased { .. }
+    ));
+    host.close_session(&mut session_b).unwrap();
+    eprintln!(
+        "v03-f01 PASS ({:.3}s): full PermitVerifyTarget binding verified on publish and reopen",
+        started.elapsed().as_secs_f64()
+    );
+    assert_clean_teardown(host, session_a);
+    assert!(
+        started.elapsed().as_secs_f64() <= 10.0,
+        "v03-f01 exceeded 10s: {:.3?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn v03_f02_closed_session_revokes_pre_exec_and_mid_flight_publish() {
+    let Some((env, scratch)) =
+        setup("v03_f02_closed_session_revokes_pre_exec_and_mid_flight_publish")
+    else {
+        return;
+    };
+    let started = Instant::now();
+    let authority = Arc::new(HostAuthorityRegistry::new());
+    let mut host = M6ComponentHost::spawn(&env, Arc::clone(&authority), scratch.path()).unwrap();
+    let mut session_a = host.open_session("ui296-f02-a").unwrap();
+    let sess_a_id = session_a.identity();
+
+    // Publish Gen 1 baseline under session_a.
+    let req_g1 = make_req(
+        "f02-g1",
+        "app",
+        1,
+        1,
+        WIDGET_G1_GOOD,
+        DRIVER_STEPS_G1,
+        false,
+    );
+    let cand_g1 = match host.prepare_candidate(&mut session_a, &req_g1).unwrap() {
+        PrepareOutcome::Candidate(c) => c,
+        PrepareOutcome::DiagnosticsOnly { .. } => panic!("Gen 1 check must be clean"),
+    };
+    let g1_target = cand_g1.verify_target(&sess_a_id);
+    let g1_permit = authority
+        .grant(cand_g1.permit_grant_request(&sess_a_id))
+        .unwrap();
+    host.verify_and_publish_candidate(cand_g1, &session_a, &g1_permit, &g1_target)
+        .unwrap();
+    let g1_snap = snapshot_published_dir(host.published_dir()).unwrap();
+    let base_runs = host.metrics().verifications_executed;
+    let base_pubs = host.metrics().atomic_publications;
+
+    // F-02 Case 1: Closing session AFTER prepare_candidate / BEFORE verify_and_publish.
+    let mut session_c = host.open_session("ui296-f02-c").unwrap();
+    let sess_c_id = session_c.identity();
+    let req_c = make_req(
+        "f02-pre-close",
+        "app",
+        2,
+        2,
+        WIDGET_G3_REPAIRED,
+        DRIVER_STEPS_G3,
+        false,
+    );
+    let cand_c = match host.prepare_candidate(&mut session_c, &req_c).unwrap() {
+        PrepareOutcome::Candidate(c) => c,
+        PrepareOutcome::DiagnosticsOnly { .. } => panic!("Gen 2 repaired must be clean"),
+    };
+    let target_c = cand_c.verify_target(&sess_c_id);
+    let permit_c = authority
+        .grant(cand_c.permit_grant_request(&sess_c_id))
+        .unwrap();
+    // Close session_c while its permit is still unrevoked and connection is still live.
+    host.close_session(&mut session_c).unwrap();
+    let err = host
+        .verify_and_publish_candidate(cand_c, &session_c, &permit_c, &target_c)
+        .expect_err("closed session must not execute or publish staged candidate");
+    assert_eq!(err.code(), "m6.session-closed");
+    assert_eq!(host.metrics().verifications_executed, base_runs);
+    assert_eq!(host.metrics().atomic_publications, base_pubs);
+    assert_eq!(host.active_staging_dirs(), 0);
+    assert_eq!(host.disk_staging_entries(), 0);
+    assert_eq!(
+        snapshot_published_dir(host.published_dir()).unwrap(),
+        g1_snap
+    );
+
+    // F-02 Case 2: Closing session mid-flight inside before_publish_hook.
+    let mut session_d = host.open_session("ui296-f02-d").unwrap();
+    let sess_d_id = session_d.identity();
+    let req_d = make_req(
+        "f02-mid-close",
+        "app",
+        3,
+        3,
+        WIDGET_G3_REPAIRED,
+        DRIVER_STEPS_G3,
+        false,
+    );
+    let cand_d = match host.prepare_candidate(&mut session_d, &req_d).unwrap() {
+        PrepareOutcome::Candidate(c) => c,
+        PrepareOutcome::DiagnosticsOnly { .. } => panic!("Gen 3 repaired must be clean"),
+    };
+    let target_d = cand_d.verify_target(&sess_d_id);
+    let permit_d = authority
+        .grant(cand_d.permit_grant_request(&sess_d_id))
+        .unwrap();
+    let sess_d_for_hook = sess_d_id.clone();
+    let err = host
+        .verify_and_publish_candidate_with_hook(
+            cand_d,
+            &session_d,
+            &permit_d,
+            &target_d,
+            Some(Box::new(move |h| {
+                h.close_session_by_identity(&sess_d_for_hook);
+            })),
+        )
+        .expect_err("mid-flight session close must block atomic publication");
+    assert_eq!(err.code(), "m6.session-closed-before-publish");
+    assert_eq!(host.metrics().atomic_publications, base_pubs);
+    assert_eq!(
+        snapshot_published_dir(host.published_dir()).unwrap(),
+        g1_snap,
+        "mid-flight session close must preserve Gen 1 byte-for-byte"
+    );
+    assert_eq!(host.active_staging_dirs(), 0);
+    assert_eq!(host.disk_staging_entries(), 0);
+
+    host.close_session(&mut session_d).unwrap();
+    eprintln!(
+        "v03-f02 PASS ({:.3}s): pre-exec and mid-flight closed-session revocation verified",
+        started.elapsed().as_secs_f64()
+    );
+    assert_clean_teardown(host, session_a);
+    assert!(
+        started.elapsed().as_secs_f64() <= 10.0,
+        "v03-f02 exceeded 10s: {:.3?}",
+        started.elapsed()
     );
 }

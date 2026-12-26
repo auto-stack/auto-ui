@@ -438,40 +438,23 @@ impl PublishedArtifact {
     }
 
     /// Re-run the published good artifact under an active PLAN-1478
-    /// `ComponentVerifyProduct` permit bound to this exact artifact digest.
+    /// `ComponentVerifyProduct` permit bound to this exact artifact manifest.
     pub fn run_authorized(
         &self,
         authority: &HostAuthorityRegistry,
         permit: &ServiceExecPermit,
         target: &PermitVerifyTarget,
     ) -> Result<(ComponentRunOutput, PermitVerificationReceipt), ComponentSessionError> {
-        // Re-verify files on disk before authorizing execution so tampered
-        // artifacts can never run under an old permit.
+        // Re-verify full manifest and files on disk before authorizing execution
+        // so tampered or superseded artifacts can never run under an old permit.
         let fresh = snapshot_published_dir(&self.dir)?;
-        if fresh.manifest.candidate_artifact_digest != self.manifest.candidate_artifact_digest {
+        if fresh.manifest != self.manifest {
             return Err(ComponentSessionError::Identity {
                 code: "m6.artifact-changed",
-                message: "published artifact digest changed since reopen".into(),
+                message: "published artifact manifest changed since reopen".into(),
             });
         }
-        if target.operation != PermitOperation::ComponentVerifyProduct {
-            return Err(ComponentSessionError::Authority(
-                AuthorityError::OperationMismatch {
-                    expected: PermitOperation::ComponentVerifyProduct,
-                    actual: target.operation,
-                },
-            ));
-        }
-        if target.candidate_artifact_digest.as_deref()
-            != Some(self.manifest.candidate_artifact_digest.as_str())
-        {
-            return Err(ComponentSessionError::Authority(
-                AuthorityError::CandidateArtifactMismatch {
-                    expected: Some(self.manifest.candidate_artifact_digest.clone()),
-                    actual: target.candidate_artifact_digest.clone(),
-                },
-            ));
-        }
+        validate_target_against_manifest(target, &self.manifest, None, None)?;
         let receipt = authority.consume(permit, target)?;
         let out = run_compiled_binary(&self.executable_path())?;
         if out.exit_code != 0 {
@@ -483,6 +466,97 @@ impl PublishedArtifact {
         }
         Ok((out, receipt))
     }
+}
+
+fn validate_target_against_manifest(
+    target: &PermitVerifyTarget,
+    manifest: &PublishedManifest,
+    expected_impl: Option<AceImplChoice>,
+    expected_holder: Option<&str>,
+) -> Result<(), ComponentSessionError> {
+    if target.operation != PermitOperation::ComponentVerifyProduct {
+        return Err(ComponentSessionError::Authority(
+            AuthorityError::OperationMismatch {
+                expected: PermitOperation::ComponentVerifyProduct,
+                actual: target.operation,
+            },
+        ));
+    }
+    let want_holder =
+        expected_holder.or_else(|| manifest.session_id.rsplit_once(':').map(|(owner, _)| owner));
+    if let Some(holder) = want_holder {
+        if target.holder != holder {
+            return Err(ComponentSessionError::Authority(
+                AuthorityError::HolderMismatch {
+                    expected: holder.to_string(),
+                    actual: target.holder.clone(),
+                },
+            ));
+        }
+    }
+    if let Some(impl_choice) = expected_impl {
+        if target.impl_choice != impl_choice {
+            return Err(ComponentSessionError::Authority(
+                AuthorityError::ImplMismatch {
+                    expected: impl_choice,
+                    actual: target.impl_choice,
+                },
+            ));
+        }
+    }
+    if target.connection_gen != manifest.connection_gen {
+        return Err(ComponentSessionError::Authority(
+            AuthorityError::ConnectionGenMismatch {
+                expected: manifest.connection_gen,
+                actual: target.connection_gen,
+            },
+        ));
+    }
+    if target.session_id != manifest.session_id || target.open_gen != manifest.open_gen {
+        return Err(ComponentSessionError::Authority(
+            AuthorityError::SessionMismatch {
+                expected_session: manifest.session_id.clone(),
+                actual_session: target.session_id.clone(),
+                expected_open_gen: manifest.open_gen,
+                actual_open_gen: target.open_gen,
+            },
+        ));
+    }
+    if target.instance_id != manifest.instance_id {
+        return Err(ComponentSessionError::Authority(
+            AuthorityError::InstanceMismatch {
+                expected: manifest.instance_id.clone(),
+                actual: target.instance_id.clone(),
+            },
+        ));
+    }
+    if target.source_snapshot_hash != manifest.source_snapshot_hash {
+        return Err(ComponentSessionError::Authority(
+            AuthorityError::SnapshotMismatch {
+                expected: manifest.source_snapshot_hash.clone(),
+                actual: target.source_snapshot_hash.clone(),
+            },
+        ));
+    }
+    if target.published_result_gen != manifest.result_gen {
+        return Err(ComponentSessionError::Authority(
+            AuthorityError::PublishedGenMismatch {
+                expected: manifest.result_gen,
+                actual: target.published_result_gen,
+            },
+        ));
+    }
+    if target.candidate_artifact_digest.as_deref()
+        != Some(manifest.candidate_artifact_digest.as_str())
+    {
+        return Err(ComponentSessionError::Authority(
+            AuthorityError::CandidateArtifactMismatch {
+                expected: Some(manifest.candidate_artifact_digest.clone()),
+                actual: target.candidate_artifact_digest.clone(),
+            },
+        ));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -789,7 +863,9 @@ pub struct M6ComponentHost {
     published_diagnostics: BTreeMap<String, Vec<PublishedDiag>>,
     published_artifact: Option<PublishedArtifact>,
     latest_published_generation: i64,
+    latest_published_result_gen: u64,
     cancelled_requests: BTreeSet<String>,
+    closed_sessions: BTreeSet<String>,
     metrics: HostMetrics,
 }
 
@@ -833,7 +909,9 @@ impl M6ComponentHost {
             published_diagnostics: BTreeMap::new(),
             published_artifact: None,
             latest_published_generation: 0,
+            latest_published_result_gen: 0,
             cancelled_requests: BTreeSet::new(),
+            closed_sessions: BTreeSet::new(),
             metrics: HostMetrics::default(),
         })
     }
@@ -892,8 +970,18 @@ impl M6ComponentHost {
         &mut self,
         session: &mut SessionHandle,
     ) -> Result<(), ComponentSessionError> {
+        let sess_id = session.identity();
+        self.closed_sessions
+            .insert(format!("{}:{}", sess_id.owner, sess_id.wire_token));
         let _ = self.session_client.close_session(session)?;
         Ok(())
+    }
+
+    /// Record a session identity as closed so any in-flight verification or
+    /// publication for that session is immediately revoked before atomic swap.
+    pub fn close_session_by_identity(&mut self, sess_id: &SessionIdentity) {
+        self.closed_sessions
+            .insert(format!("{}:{}", sess_id.owner, sess_id.wire_token));
     }
 
     pub fn read_hold(
@@ -914,6 +1002,7 @@ impl M6ComponentHost {
         let id = self.session_client.reconnect()?;
         self.checked_cache
             .retain(|k, _| k.connection_gen == id.connection_gen);
+        self.closed_sessions.clear();
         Ok(id)
     }
 
@@ -1124,7 +1213,12 @@ impl M6ComponentHost {
                 },
             ));
         }
-        if session.is_closed() || session.is_desynced() {
+        let sess_id = session.identity();
+        let active_session_id = format!("{}:{}", sess_id.owner, sess_id.wire_token);
+        if session.is_closed()
+            || session.is_desynced()
+            || self.closed_sessions.contains(&active_session_id)
+        {
             return Err(ComponentSessionError::Identity {
                 code: "m6.session-state",
                 message: "session is closed or desynced".into(),
@@ -1143,10 +1237,13 @@ impl M6ComponentHost {
                 code: "m6.missing-hold",
                 message: "result hold missing".into(),
             })?;
-        if hold.connection_gen() != conn.connection_gen || hold.owner() != session.owner() {
+        if hold.connection_gen() != conn.connection_gen
+            || hold.owner() != session.owner()
+            || hold.request() != &pub_check.request
+        {
             return Err(ComponentSessionError::Identity {
                 code: "m6.hold-mismatch",
-                message: "result hold disagrees with session/connection".into(),
+                message: "result hold disagrees with session/connection/request".into(),
             });
         }
         if hold.result_ref() != pub_check.result_ref {
@@ -1600,7 +1697,9 @@ impl M6ComponentHost {
             before_publish_hook,
         );
         if res.is_err() {
-            self.metrics.preserved_on_failure += 1;
+            if !candidate.promoted {
+                self.metrics.preserved_on_failure += 1;
+            }
             if let Some(hold) = candidate.result_hold.take() {
                 let _ = hold.release();
             }
@@ -1641,6 +1740,31 @@ impl M6ComponentHost {
                 },
             ));
         }
+        let sess_id = session.identity();
+        let active_session_id = format!("{}:{}", sess_id.owner, sess_id.wire_token);
+        if candidate.manifest.session_id != active_session_id {
+            return Err(ComponentSessionError::Session(
+                ServiceSessionError::CrossOwnerHandle {
+                    expected_owner: active_session_id,
+                    actual_owner: candidate.manifest.session_id.clone(),
+                    kind: "StagedCandidate",
+                },
+            ));
+        }
+        if session.is_closed()
+            || session.is_desynced()
+            || self
+                .closed_sessions
+                .contains(&candidate.manifest.session_id)
+        {
+            return Err(ComponentSessionError::CancelledOrStale {
+                code: "m6.session-closed",
+                message: format!(
+                    "session `{}` is closed or desynced; verification execution refused",
+                    candidate.manifest.session_id
+                ),
+            });
+        }
         if self
             .cancelled_requests
             .contains(&candidate.manifest.request_id)
@@ -1653,46 +1777,48 @@ impl M6ComponentHost {
                 ),
             });
         }
-        if candidate.manifest.module_generation < self.latest_published_generation {
+        if candidate.manifest.module_generation < self.latest_published_generation
+            || (candidate.manifest.module_generation == self.latest_published_generation
+                && candidate.manifest.result_gen < self.latest_published_result_gen)
+        {
             return Err(ComponentSessionError::CancelledOrStale {
                 code: "m6.stale-candidate",
                 message: format!(
-                    "candidate generation {} is older than published generation {}",
-                    candidate.manifest.module_generation, self.latest_published_generation
+                    "candidate (gen={}, result_gen={}) is older than published (gen={}, result_gen={})",
+                    candidate.manifest.module_generation,
+                    candidate.manifest.result_gen,
+                    self.latest_published_generation,
+                    self.latest_published_result_gen
                 ),
             });
         }
-        // Re-verify staged files on disk before authorizing execution.
+        // Re-verify full staged manifest and files on disk before authorizing execution.
         let staged_snap = snapshot_published_dir(&candidate.staging_dir)?;
-        if staged_snap.manifest.candidate_artifact_digest
-            != candidate.manifest.candidate_artifact_digest
-        {
+        if staged_snap.manifest != candidate.manifest {
             return Err(ComponentSessionError::Identity {
                 code: "m6.candidate-tampered",
-                message: "staged candidate artifact changed on disk before verification".into(),
+                message: "staged candidate manifest changed on disk before verification".into(),
             });
         }
-        if target.operation != PermitOperation::ComponentVerifyProduct {
-            return Err(ComponentSessionError::Authority(
-                AuthorityError::OperationMismatch {
-                    expected: PermitOperation::ComponentVerifyProduct,
-                    actual: target.operation,
-                },
-            ));
-        }
-        if target.candidate_artifact_digest.as_deref()
-            != Some(candidate.manifest.candidate_artifact_digest.as_str())
-        {
-            return Err(ComponentSessionError::Authority(
-                AuthorityError::CandidateArtifactMismatch {
-                    expected: Some(candidate.manifest.candidate_artifact_digest.clone()),
-                    actual: target.candidate_artifact_digest.clone(),
-                },
-            ));
+        // Derive the exact expected PLAN-1478 target from the staged candidate
+        // and active session, validating EVERY axis of caller-supplied `target`.
+        let expected_target = candidate.verify_target(&sess_id);
+        validate_target_against_manifest(
+            target,
+            &candidate.manifest,
+            Some(expected_target.impl_choice),
+            Some(&expected_target.holder),
+        )?;
+        if target != &expected_target {
+            return Err(ComponentSessionError::Identity {
+                code: "m6.target-mismatch",
+                message: "caller-supplied PermitVerifyTarget differs from candidate-derived target"
+                    .into(),
+            });
         }
 
         // Pre-execution PLAN-1478 permit consumption (denial => ZERO execution!).
-        let consume_receipt = self.authority.consume(permit, target)?;
+        let consume_receipt = self.authority.consume(permit, &expected_target)?;
 
         // Execute the compiled headless candidate binary.
         let bin = candidate.staging_dir.join("component");
@@ -1706,7 +1832,7 @@ impl M6ComponentHost {
             });
         }
 
-        // Optional hook to simulate mid-flight cancellation/revocation/disconnect
+        // Optional hook to simulate mid-flight cancellation/revocation/close/disconnect
         // after execution finishes and before atomic publication.
         if let Some(hook) = before_publish_hook {
             hook(self);
@@ -1725,6 +1851,20 @@ impl M6ComponentHost {
                 },
             ));
         }
+        if session.is_closed()
+            || session.is_desynced()
+            || self
+                .closed_sessions
+                .contains(&candidate.manifest.session_id)
+        {
+            return Err(ComponentSessionError::CancelledOrStale {
+                code: "m6.session-closed-before-publish",
+                message: format!(
+                    "session `{}` closed before atomic publication",
+                    candidate.manifest.session_id
+                ),
+            });
+        }
         if self
             .cancelled_requests
             .contains(&candidate.manifest.request_id)
@@ -1737,16 +1877,24 @@ impl M6ComponentHost {
                 ),
             });
         }
-        if candidate.manifest.module_generation < self.latest_published_generation {
+        if candidate.manifest.module_generation < self.latest_published_generation
+            || (candidate.manifest.module_generation == self.latest_published_generation
+                && candidate.manifest.result_gen < self.latest_published_result_gen)
+        {
             return Err(ComponentSessionError::CancelledOrStale {
                 code: "m6.stale-before-publish",
                 message: format!(
-                    "candidate generation {} superseded by generation {} before publish",
-                    candidate.manifest.module_generation, self.latest_published_generation
+                    "candidate (gen={}, result_gen={}) superseded by (gen={}, result_gen={}) before publish",
+                    candidate.manifest.module_generation,
+                    candidate.manifest.result_gen,
+                    self.latest_published_generation,
+                    self.latest_published_result_gen
                 ),
             });
         }
-        let publish_receipt = self.authority.verify_for_publish(permit, target)?;
+        let publish_receipt = self
+            .authority
+            .verify_for_publish(permit, &expected_target)?;
 
         // Atomic directory publication (never overwrites published output in place).
         atomic_replace_dir(&candidate.staging_dir, &self.published_dir)?;
@@ -1754,13 +1902,14 @@ impl M6ComponentHost {
         if let Ok(mut g) = candidate.owned_staging_dirs.lock() {
             g.remove(&candidate.staging_dir);
         }
+        let artifact = PublishedArtifact::reopen(&self.published_dir)?;
+        self.latest_published_generation = artifact.manifest.module_generation;
+        self.latest_published_result_gen = artifact.manifest.result_gen;
+        self.published_artifact = Some(artifact.clone());
+        self.metrics.atomic_publications += 1;
         if let Some(hold) = candidate.result_hold.take() {
             let _ = hold.release()?;
         }
-        let artifact = PublishedArtifact::reopen(&self.published_dir)?;
-        self.latest_published_generation = artifact.manifest.module_generation;
-        self.published_artifact = Some(artifact.clone());
-        self.metrics.atomic_publications += 1;
 
         Ok(PublishedVerification {
             artifact,
