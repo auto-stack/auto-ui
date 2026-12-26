@@ -1,5 +1,9 @@
 # auto-ui设计索引
 
+## M6 B6 · Spark（2026-12-26 草案）
+
+[三类宿主的会话、许可与交付边界](autoui/m3-linux-runtime-and-delivery.md#m6-ui) · [UI-294～296 排期](../plans/README.md#m6-ui)
+
 ## M5 第三批 · Spark（2026-12-25）
 
 [LSP 组件事件诊断设计和迁移](autoui/m3-linux-runtime-and-delivery.md#m5-lsp) · [UI-292 与实施顺序](../plans/README.md#m5-ui)

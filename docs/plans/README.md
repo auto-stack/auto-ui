@@ -4,13 +4,25 @@
 
 [UI-293 · 普通显示文字默认可选](293-default-display-text-selection.md) · [设计](../design/autoui/display-text-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#default)。承接 AutoOS ACS-20A，优先处理旧选区内容替换、非原点命中与默认选择。执行进度见计划。
 
+<a id="m6-ui"></a>
+
+## 联合 M6 · B6 待确认
+
+2026-12-26 · [UI 设计](../design/autoui/m3-linux-runtime-and-delivery.md#m6-ui) · [语言仓依赖与顺序](../../../auto-lang/docs/design/strategy/v06-m6-delivery-roadmap.md#services)。Spark Linux ARM64，按 UI `master` 取号，三案均为 drafting r1、0/6。确认且前置交付后分别建专树。共享锁按实际合入顺序单写。
+
+| 计划 | 前置交付 | 实际验收 |
+|---|---|---|
+| [UI-294 · LSP 长驻诊断](294-m6-aace-lsp-session.md) | UI-289/292、语言仓 1470/1475 | 连续编辑、旧持有、取消、断线恢复 |
+| [UI-295 · AGE 已发布 ABC](295-m6-aace-age-session.md) | UI-290、语言仓 1475/1478/1476 | 同源执行、实例隔离、换代与撤权 |
+| [UI-296 · 组件跨代生成](296-m6-aace-component-session.md) | UI-291、语言仓 1475/1478 | 实参绑定、缓存重验、坏版保旧与修复运行 |
+
 <a id="m5-ui"></a>
 
 ## 联合 M5 · 第三批
 
 2026-12-25 · [UI-292 · LSP 组件事件诊断常驻回归](archive/292-m5-aace-lsp-component-diagnostics.md) · **P1 · 已归档 6/6**（实现 `a7d27487`，[复审](../reviews/plan-292.md)，[报告](../reports/plan-292.md)）。[设计与顺序](../design/autoui/m3-linux-runtime-and-delivery.md#m5-lsp) · [三仓排期](../../../auto-lang/docs/design/strategy/v06-m5-delivery-roadmap.md#third)。
 
-已完成真实 `auto-lsp`（`M4PC/1`）组件事件诊断 7/7 常驻回归及 `m4_aace_diagnostics` 10/10 保持验证，以主线 `auto-lang@7f98e9c2a6` 两度独立复建前端包身份与 C4 逐字节一致，无 SD 项与默认 RACE 零改动。已合回 UI `master`，交 [1462](../../../auto-lang/docs/plans/1462-m5-aace-host-session-integration.md) 补单次 LSP 对照；`M5PS/1` 持有会话与三类宿主仍归 1462。
+已完成真实 `auto-lsp`（`M4PC/1`）组件事件诊断 7/7 常驻回归及 `m4_aace_diagnostics` 10/10 保持验证，以主线 `auto-lang@7f98e9c2a6` 两度独立复建前端包身份与 C4 逐字节一致，无 SD 项与默认 RACE 零改动。已合回 UI `master`，[1462](../../../auto-lang/docs/reports/plan-1462.md) 已在语言仓补完对照与三类宿主样例。UI 实际采用见 [B6](#m6-ui)。
 
 <a id="m4-ui"></a>
 
