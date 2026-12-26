@@ -14,7 +14,7 @@ keywords = ["ui", "runtime", "renderer", "desktop"]
 default = ["ui-iced"]
 # PLAN-263 (S2a): explicit Spark Linux X11 development backend opt-in. Release
 # defaults (and Aunix COSMIC/Wayland builds) keep pure Wayland without x11.
-linux-x11 = ["iced/x11", "iced_tiny_skia/x11"]
+linux-x11 = ["iced/x11", "iced_tiny_skia/x11", "dep:iced_winit", "dep:libloading"]
 # Enabled only by the single-output desktop with its workspace iced patch.
 desktop-rq-present = ["dep:iced_wgpu"]
 age-renderqueue = ["dep:agp", "dep:autographics-auto-driver", "dep:glam", "dep:winit", "dep:iced_wgpu"]
@@ -98,6 +98,7 @@ doc-surface = ["dep:wry"]
 [dependencies]
 # PLAN-1320 Wave 2B: cut over from legacy auto-lang-core / auto-parser-api to neutral crates + auto-ui-dialect.
 auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
+auto-atom = { path = "../../../auto-lang/crates/auto-atom" }
 auto-api-contract = { path = "../../../auto-lang/crates/auto-api-contract" }
 auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
@@ -203,6 +204,7 @@ glam = { version = "0.34", optional = true }
 winit = { version = "0.30.13", optional = true }
 libloading = { version = "0.8", optional = true }
 iced_runtime = { version = "0.14" }
+iced_winit = { version = "0.14", default-features = false, optional = true }
 iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayland"] }
 arboard = { version = "3" }
 rfd = { version = "0.15" }

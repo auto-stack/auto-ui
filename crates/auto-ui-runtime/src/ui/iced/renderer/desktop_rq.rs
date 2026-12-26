@@ -24,10 +24,12 @@ pub(super) struct VirtualWindow {
     bm_realloc_gen: u32,
 }
 
-fn workspace(view: Size) -> Rectangle {
+fn workspace(view: Size, bar: Option<Rectangle>) -> Rectangle {
+    // Keep a titlebar and one content pixel even on very small viewports.
+    let bottom = bar.map_or(view.height - SHELL_BAND_H, |r| r.y);
     Rectangle::new(
         Point::ORIGIN,
-        Size::new(view.width, (view.height - SHELL_BAND_H).max(BAR + 1.)),
+        Size::new(view.width, bottom.min(view.height).max(BAR + 1.)),
     )
 }
 
@@ -55,7 +57,7 @@ impl Drop for VirtualWindow {
 }
 
 impl VirtualWindow {
-    pub(super) fn new(slot: u64, view: Size, app: &str) -> Self {
+    pub(super) fn new(slot: u64, view: Size, area: Rectangle, app: &str) -> Self {
         let (w, h) = match app {
             "011-calculator" => (392., 498.),
             "012-clock" => (510., 590.),
@@ -82,20 +84,20 @@ impl VirtualWindow {
             last_scale_sent: None,
             bm_realloc_gen: 0,
         };
-        win.fit(view);
+        win.fit(area);
         win
     }
 
-    pub(super) fn place_beside(&mut self, front: &Self, view: Size) {
+    pub(super) fn place_beside(&mut self, front: &Self, area: Rectangle) {
         let left = front.rect.x + front.rect.width + 20.;
-        if left + self.rect.width <= view.width - 12. {
+        if left + self.rect.width <= area.width - 12. {
             self.rect.x = left;
             self.rect.y = front.rect.y;
         } else if front.rect.x >= self.rect.width + 32. {
             self.rect.x = front.rect.x - self.rect.width - 20.;
             self.rect.y = front.rect.y;
         }
-        self.fit(view);
+        self.fit(area);
     }
 
     pub(super) fn prepare(
@@ -115,16 +117,15 @@ impl VirtualWindow {
             );
     }
 
-    pub(super) fn fit(&mut self, view: Size) {
-        self.fit_with_scale(view, self.last_scale_sent.unwrap_or(1.0));
+    fn fit(&mut self, area: Rectangle) {
+        self.fit_with_scale(area, self.last_scale_sent.unwrap_or(1.0));
     }
 
     pub(super) fn content_origin(&self) -> (f32, f32) {
         (self.rect.x, self.rect.y + BAR)
     }
 
-    pub(super) fn fit_with_scale(&mut self, view: Size, scale: f32) {
-        let area = workspace(view);
+    pub(super) fn fit_with_scale(&mut self, area: Rectangle, scale: f32) {
         let r = &mut self.rect;
         if self.restore.is_some() {
             *r = area;
@@ -481,9 +482,13 @@ impl DesktopHostState {
         }
         self.sync_shell_projection(false);
     }
+    pub(super) fn window_area(&self) -> Rectangle {
+        workspace(self.viewport, self.taskbar())
+    }
+
     fn hit_window(&self) -> Option<u64> {
         let (x, y) = self.cursor;
-        if self.has_panel() || !self.ws.active {
+        if self.has_panel() || !self.ws.active || self.on_taskbar(x, y) {
             return None;
         }
         self.spawned
@@ -552,17 +557,18 @@ impl DesktopHostState {
             if self.ws.take_release(button) && !pressed {
                 return true;
             }
-            // The projector acts on press. Once the panel is gone the
-            // matching release must not reach a newly uncovered client.
-            if pressed && self.has_panel() {
+            // The projector acts on press. A panel dismissal or a taskbar
+            // activation can expose a new client before the matching release.
+            if pressed && (self.has_panel() || self.on_taskbar(self.cursor.0, self.cursor.1)) {
                 self.ws.consume_release(button);
+                return false;
             }
         }
         if self.has_panel() {
             return false;
         }
         let (px, py) = self.cursor;
-        let view = self.viewport;
+        let area = self.window_area();
         let modifiers = self.modifiers;
         let capture = self.capture;
         if matches!(event, Some((_, false))) {
@@ -573,15 +579,15 @@ impl DesktopHostState {
                 if let Some(w) = self.win(slot) {
                     w.rect.x = px - dx;
                     w.rect.y = py - dy;
-                    w.fit(view);
+                    w.fit(area);
                 }
                 return true;
             }
             Some(Capture::Resize(slot, dx, dy)) => {
                 if let Some(w) = self.win(slot) {
-                    w.rect.width = (px + dx - w.rect.x).min(view.width - w.rect.x);
-                    w.rect.height = (py + dy - w.rect.y).min(workspace(view).height - w.rect.y);
-                    w.fit(view);
+                    w.rect.width = (px + dx - w.rect.x).min(area.width - w.rect.x);
+                    w.rect.height = (py + dy - w.rect.y).min(area.height - w.rect.y);
+                    w.fit(area);
                 }
                 return true;
             }
@@ -610,7 +616,7 @@ impl DesktopHostState {
                     } else {
                         w.restore = Some(r);
                     }
-                    w.fit(view);
+                    w.fit(area);
                 } else if right <= 3. * CONTROL {
                     self.minimize_slot(slot);
                 } else if w.restore.is_none() {
@@ -1045,11 +1051,11 @@ mod tests {
     #[test]
     fn stale_routes_never_bind_to_a_reopened_window() {
         let view = Size::new(1200., 800.);
-        let mut old = VirtualWindow::new(6, view, "012-clock");
+        let mut old = VirtualWindow::new(6, view, workspace(view, None), "012-clock");
         assert!(old.accepts_route(6));
         old.close();
         assert!(!old.accepts_route(6));
-        let mut next = VirtualWindow::new(7, view, "012-clock");
+        let mut next = VirtualWindow::new(7, view, workspace(view, None), "012-clock");
         assert!(!next.accepts_route(6));
         assert!(next.accepts_route(7));
         let (_tx, rx) = mpsc::channel();
@@ -1060,13 +1066,158 @@ mod tests {
     #[test]
     fn resize_keeps_titlebar_and_controls_in_workspace() {
         let view = Size::new(640., 460.);
-        let mut win = VirtualWindow::new(7, view, "011-calculator");
+        let mut win = VirtualWindow::new(7, view, workspace(view, None), "011-calculator");
         win.rect.x = 2000.;
         win.rect.y = -800.;
-        win.fit(view);
+        win.fit(workspace(view, None));
         assert_eq!(win.rect.x + win.rect.width, view.width);
         assert_eq!(win.rect.y, 0.);
         assert!(win.rect.height <= view.height - SHELL_BAND_H);
+    }
+
+    // Feed a real FrameReady through the host pump, and record only the
+    // pointer traffic it returns to the Shell. An open menu paints above
+    // the plate and must never enlarge the workspace reservation.
+    fn present_bar(host: &mut DesktopHostState, plate: WRect) -> mpsc::Receiver<InputMsg> {
+        use crate::ui::desktop_protocol::{
+            message::{DrawOp, Rgba8},
+            CodecError, TransportError,
+        };
+        struct Wire(Option<ProtocolMsg>, mpsc::Sender<InputMsg>);
+        impl Transport for Wire {
+            fn try_recv(&mut self) -> Option<Result<ProtocolMsg, CodecError>> {
+                self.0.take().map(Ok)
+            }
+            fn pending(&self) -> usize {
+                usize::from(self.0.is_some())
+            }
+            fn send(&mut self, msg: &ProtocolMsg) -> Result<(), TransportError> {
+                if let ProtocolMsg::Input(input) = msg {
+                    self.1.send(input.clone()).unwrap();
+                }
+                Ok(())
+            }
+        }
+        let quad = |rect| DrawOp::Quad {
+            rect,
+            color: Rgba8::new(10, 20, 30, 255),
+        };
+        let frame = FrameMsg::FrameReady {
+            wid: CHROME_WID,
+            frame_id: 1,
+            slot: 1,
+            damage: None,
+            revision: 1,
+            payload: DrawList {
+                clear: None,
+                ops: vec![quad(plate), quad(WRect::new(220., 500., 180., 60.))],
+            },
+        };
+        let (tx, rx) = mpsc::channel();
+        let end = Box::new(Wire(Some(ProtocolMsg::Frame(frame)), tx));
+        if let Some(conn) = &mut host.shell {
+            conn.end = end;
+        } else {
+            let mut surfaces = SurfaceStore::new();
+            let id = surfaces.alloc(host.viewport.width, host.viewport.height);
+            host.shell = Some(ShellConn {
+                end,
+                surfaces,
+                wid_to_surface: BTreeMap::from([(CHROME_WID, (id, shell_face::SHELL))]),
+                dashboard_visible: false,
+                notes_visible: false,
+                last_proj_fp: None,
+                last_clock_min: None,
+            });
+        }
+        assert!(host.pump_shell().1);
+        rx
+    }
+
+    #[test]
+    fn taskbar_edges_block_covered_clients_and_own_both_button_releases() {
+        let mut host = DesktopHostState::test_host();
+        host.test_app(2, "011-calculator");
+        let old = Rectangle::new(Point::new(90., 214.), Size::new(392., 530.));
+        host.win(2).unwrap().rect = old;
+        assert!(host.taskbar().is_none());
+        let inputs = present_bar(&mut host, WRect::new(10., 727., 1260., 55.));
+        let fitted = host.win(2).unwrap().rect;
+        assert_eq!(fitted.y + fitted.height, 727.);
+        // Keep the review's overflowing window as a second line of defence:
+        // an old application rectangle must not win over current chrome.
+        host.win(2).unwrap().rect = old;
+        for button in [MouseButton::Left, MouseButton::Right] {
+            for (x, y) in [
+                (268., 727.),
+                (268., 737.),
+                (320., 737.),
+                (320., 750.),
+                (268., 781.),
+            ] {
+                host.cursor = (x, y);
+                assert_eq!(host.hit_window(), None);
+                let _ = host.update(DesktopHostMsg::PointerPressed(button));
+                assert!(host.capture.is_none() && !host.context_pending);
+                host.cursor = (850., 260.);
+                let _ = host.update(DesktopHostMsg::PointerReleased(button));
+                assert_eq!(
+                    inputs.try_iter().collect::<Vec<_>>(),
+                    [InputMsg::PointerPressed {
+                        wid: CHROME_WID,
+                        x,
+                        y,
+                        button,
+                        modifiers: 0,
+                    }]
+                );
+                assert!(!host.ws.take_release(button));
+            }
+            host.cursor = (268., 726.);
+            assert_eq!(host.hit_window(), Some(2));
+            assert!(host.pointer(Some((button, true))));
+            assert!(matches!(host.capture, Some(Capture::Content(2, b)) if b == button));
+            assert!(host.pointer(Some((button, false))));
+        }
+    }
+
+    #[test]
+    fn taskbar_follows_front_frame_across_resize_scale_and_overlays() {
+        let mut host = DesktopHostState::test_host();
+        let _ = present_bar(&mut host, WRect::new(10., 727., 1260., 55.));
+        let _ = host.update(DesktopHostMsg::Scale(1.25));
+        let _ = host.update(DesktopHostMsg::Resized(1360., 880.));
+        assert!(host.on_taskbar(320., 737.)); // old front still on screen
+        let inputs = present_bar(&mut host, WRect::new(10., 807., 1340., 55.));
+        assert_eq!(host.window_area().height, 807.);
+        let x = 400. / host.scale;
+        let y = 1020. / host.scale;
+        for (px, py) in [(x, 737.), (x, 806.4), (x, 862.4), (9.6, y), (1350.4, y)] {
+            assert_eq!(host.shell_routes(px, py), [(BG_WID, px, py)]);
+        }
+        assert_eq!(host.shell_routes(x, y), [(CHROME_WID, x, y)]);
+        host.shell.as_mut().unwrap().notes_visible = true;
+        assert_eq!(host.shell_routes(x, y), [(NOTES_WID, x, y)]);
+        host.shell.as_mut().unwrap().notes_visible = false;
+        host.ws.chrome_open = true;
+        assert_eq!(host.shell_routes(320., 520.), [(CHROME_WID, 320., 520.)]);
+        host.ws.chrome_open = false;
+        host.popover_start = Some(1);
+        assert_eq!(host.shell_routes(x, y), [(BG_WID, x, y)]);
+        host.popover_start = None;
+        // Enable the real background-menu handshake on an empty workspace.
+        host.shell_child = Some(DesktopHostState::test_child());
+        for (py, target) in [(y, CHROME_WID), (862.4, BG_WID)] {
+            host.cursor = (x, py);
+            let _ = host.update(DesktopHostMsg::PointerPressed(MouseButton::Right));
+            let _ = host.update(DesktopHostMsg::PointerReleased(MouseButton::Right));
+            assert_eq!(host.context_pending, target == BG_WID);
+            assert!(matches!(
+                inputs.try_recv(),
+                Ok(InputMsg::PointerPressed { wid, .. }) if wid == target
+            ));
+            assert!(inputs.try_recv().is_err());
+        }
     }
 
     #[test]

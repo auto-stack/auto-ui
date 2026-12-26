@@ -11,7 +11,19 @@ pub(super) struct WallpaperPicker {
 
 impl DesktopHostState {
     pub(super) fn open_picker(&mut self) {
+        self.picker_pending = false;
         if self.opts.native_windows || self.picker.is_some() {
+            return;
+        }
+        // Settings can request this modal while Ctrl+Tab is previewing a
+        // different window. Cancel that preview without raising it or
+        // publishing a momentary return of keyboard focus. Late switcher
+        // replies are ignored by finish_switcher once the snapshot is gone.
+        self.ws.switcher = None;
+        if self.has_panel() {
+            // A Shell-owned popover can outlive its WallpaperPick command.
+            // Wait for its closing frame, including for external requests.
+            self.picker_pending = true;
             return;
         }
         self.cancel_capture();
@@ -145,6 +157,62 @@ impl WallpaperPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_picker_retires_switcher_before_routing_enter_or_late_selection() {
+        let mut host = DesktopHostState::test_host();
+        use iced::keyboard::{
+            key::Code, key::Named, key::Physical, Event, Key, Location, Modifiers,
+        };
+        host.test_app(1, "015-notes");
+        host.test_app(2, "011-calculator");
+        let before = host.window_mru();
+        assert_eq!(host.focus_slot(), Some(2));
+        host.ws.switcher = Some(crate::ui::shell_projection::SwitcherSnapshot {
+            visible: true,
+            hosted: true,
+            mru_wids: vec!["2".into(), "1".into()],
+            ..Default::default()
+        });
+        host.open_picker();
+        assert!(host.picker.is_some() && host.ws.show_desktop);
+        assert!(host.ws.switcher.is_none());
+        assert_eq!(host.focus_slot(), None);
+        host.keyboard(&Event::KeyPressed {
+            key: Key::Named(Named::Enter),
+            modified_key: Key::Named(Named::Enter),
+            physical_key: Physical::Code(Code::Enter),
+            location: Location::Standard,
+            modifiers: Modifiers::default(),
+            text: None,
+            repeat: false,
+        });
+        host.finish_switcher(Some(1));
+        assert!(host.picker.is_some() && host.ws.show_desktop);
+        host.dismiss_panel();
+        assert!(!host.has_panel() && !host.ws.show_desktop);
+        assert_eq!(host.focus_slot(), Some(2));
+        assert_eq!(host.window_mru(), before);
+    }
+
+    #[test]
+    fn settings_picker_waits_for_shell_menu_and_keeps_exposed_origin() {
+        let mut host = DesktopHostState::test_host();
+        host.ws.show_desktop = true;
+        host.context_pending = true;
+        host.open_picker();
+        assert!(host.picker_pending && host.picker.is_none());
+        host.context_pending = false;
+        host.popover_start = Some(1);
+        host.open_picker();
+        assert!(host.picker_pending && host.picker.is_none());
+        host.popover_start = None;
+        host.open_picker();
+        assert!(!host.picker_pending && host.picker.is_some());
+        host.open_picker();
+        host.dismiss_panel();
+        assert!(host.ws.show_desktop && !host.has_panel());
+    }
+
     #[test]
     fn picker_ignores_opening_release_and_requires_a_fresh_outside_click() {
         use iced_test::simulator::{click, simulator};

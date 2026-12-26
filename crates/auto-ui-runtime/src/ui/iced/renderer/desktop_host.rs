@@ -58,6 +58,7 @@ use crate::AppResult;
 mod desktop_wallpaper;
 use desktop_wallpaper::WallpaperPicker;
 
+// Shell h-14 is a startup hint only. Its projector insets the whole row.
 const SHELL_BAND_H: f32 = 56.0;
 const BG_WID: u64 = 1;
 const CHROME_WID: u64 = 2;
@@ -83,6 +84,8 @@ pub(super) enum DesktopHostMsg {
     DismissPicker,
     PickerInterior,
     Focus(bool),
+    #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+    KeysReleasedAway(u64, BTreeSet<u64>),
     PointerMoved(f32, f32),
     PointerPressed(MouseButton),
     PointerReleased(MouseButton),
@@ -438,6 +441,7 @@ pub(crate) struct DesktopHostState {
     /// Wallpaper image shown under the desktop face (`None` = solid colour).
     wallpaper: Option<String>,
     picker: Option<WallpaperPicker>,
+    picker_pending: bool,
     context_pending: bool,
     popover_frame: Option<(u64, usize)>,
     popover_start: Option<usize>,
@@ -565,6 +569,7 @@ impl DesktopHostState {
             widgets,
             wallpaper,
             picker: None,
+            picker_pending: false,
             context_pending: false,
             popover_frame: None,
             popover_start: None,
@@ -637,9 +642,7 @@ impl DesktopHostState {
                     let changed = (self.viewport.width - w).abs() > 0.5
                         || (self.viewport.height - h).abs() > 0.5;
                     self.viewport = Size::new(w, h);
-                    for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
-                        window.fit_with_scale(self.viewport, self.scale);
-                    }
+                    self.fit_windows();
                     if changed {
                         self.resize_shell();
                     }
@@ -663,11 +666,15 @@ impl DesktopHostState {
                 if !active {
                     self.cancel_capture();
                     self.modifiers = 0;
-                    self.ws.cancel_keys();
                 }
-                self.ws.active = active;
+                let keys = self.ws.set_host_focus(active, self.window_id);
                 self.sync_shell_projection(false);
-                return self.sync_focused_ime();
+                return Task::batch([keys, self.sync_focused_ime()]);
+            }
+            #[cfg(all(target_os = "linux", feature = "linux-x11"))]
+            DesktopHostMsg::KeysReleasedAway(generation, released) => {
+                self.ws.keys_released_away(generation, &released);
+                return Task::none();
             }
             DesktopHostMsg::Keyboard(kb) => {
                 self.keyboard(&kb);
@@ -842,6 +849,11 @@ impl DesktopHostState {
                     return iced::exit();
                 }
 
+                // Popover and Chrome dismissal are acknowledged by Shell frames.
+                if self.picker_pending {
+                    self.open_picker();
+                }
+
                 // 6. Push updated shell projection + clock when needed.
                 self.sync_shell_projection(changed);
                 let _redraw = self.visible_changes() || shell_changed || changed;
@@ -981,10 +993,36 @@ impl DesktopHostState {
         (left..=left + r.w).contains(&x) && (r.y..=r.y + r.h).contains(&y)
     }
 
-    /// Where a pointer event goes, front face first. The bar face covers the
-    /// whole viewport (bar plus the popovers it opens upwards), so it sees
-    /// every event before the desktop face; a visible notes or dashboard face
-    /// is in front of it. Coordinates are viewport coordinates for every face.
+    /// The compiled Shell paints its taskbar background first, then buttons
+    /// and popovers. Read the same front buffer as view_desktop (including
+    /// during a resize). Both Iced pointer events and RQ ops are logical px.
+    fn taskbar(&self) -> Option<iced::Rectangle> {
+        use crate::ui::desktop_protocol::message::DrawOp;
+        let frame = self.shell.as_ref()?.face_drawlist(CHROME_WID)?;
+        let rect = match frame.ops.first()? {
+            DrawOp::Quad { rect, .. } | DrawOp::QuadR { rect, .. } => rect,
+            _ => return None,
+        };
+        Some(iced::Rectangle::new(
+            iced::Point::new(rect.x, rect.y),
+            Size::new(rect.w, rect.h),
+        ))
+    }
+
+    fn on_taskbar(&self, x: f32, y: f32) -> bool {
+        self.taskbar()
+            .is_some_and(|r| r.contains(iced::Point::new(x, y)))
+    }
+
+    fn fit_windows(&mut self) {
+        let area = self.window_area();
+        for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
+            window.fit_with_scale(area, self.scale);
+        }
+    }
+
+    /// Only the front face receives the event. Open popovers also own
+    /// outside clicks, even when the click lands on the taskbar itself.
     fn shell_routes(&self, x: f32, y: f32) -> Vec<(u64, f32, f32)> {
         if self.picker.is_some() {
             return Vec::new();
@@ -1010,11 +1048,11 @@ impl DesktopHostState {
                 Vec::new()
             };
         }
-        let mut routes = vec![(CHROME_WID, x, y)];
-        if !self.ws.chrome_open && y < (self.viewport.height - SHELL_BAND_H).max(0.0) {
-            routes.push((BG_WID, x, y));
+        if self.ws.chrome_open || self.on_taskbar(x, y) {
+            vec![(CHROME_WID, x, y)]
+        } else {
+            vec![(BG_WID, x, y)]
         }
-        routes
     }
 
     /// Send a pointer event to the shell faces under the cursor.
@@ -1165,7 +1203,7 @@ impl DesktopHostState {
         let snap = NotesSnapshot {
             hosted: true,
             visible,
-            panel_max_h: (self.viewport.height - SHELL_BAND_H - 48.0).max(160.0) as u32,
+            panel_max_h: (self.window_area().height - 48.0).max(160.0) as u32,
             ..Default::default()
         };
         let mut buf = Vec::new();
@@ -1347,7 +1385,7 @@ impl DesktopHostState {
         let layout_key = wallpaper_layout_key_for(wallpaper);
         let positions = load_desktop_positions_for(layout_key.as_deref());
         // Rows follow the viewport height above the shell band (80 px per row).
-        let rows = (((self.viewport.height - SHELL_BAND_H) / 80.0).floor() as usize).clamp(4, 24);
+        let rows = ((self.window_area().height / 80.0).floor() as usize).clamp(4, 24);
         let (cells, cell_ids, cell_cs, cell_rs) =
             desktop_icon_cells(&order, &hidden, &self.registry, &positions, rows);
         let running_csv = self.running_csv();
@@ -1374,6 +1412,7 @@ impl DesktopHostState {
     fn pump_shell(&mut self) -> (bool, bool) {
         let mut bus_cmds = Vec::new();
         let mut any_frame = false;
+        let previous_area = self.window_area();
         {
             let Some(conn) = self.shell.as_mut() else {
                 return (false, false);
@@ -1427,6 +1466,13 @@ impl DesktopHostState {
                     }
                     _ => {}
                 }
+            }
+        }
+        if self.window_area() != previous_area {
+            self.fit_windows();
+            self.push_desktop_surface();
+            if conn_notes_visible(self) {
+                self.push_notes_surface();
             }
         }
         let mut should_shutdown = false;
@@ -1809,7 +1855,8 @@ impl DesktopHostState {
             cmd.env_remove("AUTO_OS_RQ_ENDPOINT");
             None
         } else {
-            let mut window = VirtualWindow::new(self.next_slot + 1, self.viewport, id);
+            let area = self.window_area();
+            let mut window = VirtualWindow::new(self.next_slot + 1, self.viewport, area, id);
             if let Some(front) = self
                 .spawned
                 .iter()
@@ -1817,7 +1864,7 @@ impl DesktopHostState {
                 .find(|s| s.visible(&self.ws))
                 .and_then(|s| s.window.as_ref())
             {
-                window.place_beside(front, self.viewport);
+                window.place_beside(front, area);
             }
             window.prepare(&mut cmd, &self.broker_pipe, id, &title);
             Some(window)
@@ -1891,6 +1938,7 @@ impl DesktopHostState {
         #[cfg(windows)]
         let mut idx = 0usize;
         let old_focus = self.focus_slot();
+        let area = self.window_area();
         for mut item in self.spawned.drain(..) {
             let proc_exited = matches!(item.child.try_wait(), Ok(Some(_)));
             let hwnd_gone = item
@@ -1900,7 +1948,7 @@ impl DesktopHostState {
             if !proc_exited {
                 if let Some(window) = item.window.as_mut() {
                     if window.poll(&mut item.record, &mut item.child) {
-                        window.fit_with_scale(self.viewport, self.scale);
+                        window.fit_with_scale(area, self.scale);
                         window.send_scale(self.scale);
                         if let Some(c) = &mut window.client {
                             c.forward_focus(item.record.slot == old_focus);
@@ -1933,7 +1981,7 @@ impl DesktopHostState {
                         .unwrap_or((80, 80));
                     let offset = (idx as i32) * 36;
                     let w = ((self.viewport.width * 0.6).max(360.0)) as i32;
-                    let h = ((self.viewport.height - SHELL_BAND_H) * 0.72).max(280.0) as i32;
+                    let h = (area.height * 0.72).max(280.0) as i32;
                     let _ = native_dock::win32::set_bounds(
                         hwnd,
                         DockRect::new(ox + 48 + offset, oy + 40 + offset, w, h),
@@ -2498,6 +2546,91 @@ pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
         return Err("desktop output configuration failed".into());
     }
     res
+}
+
+#[cfg(test)]
+impl DesktopHostState {
+    // Input tests must not start a broker, discover user apps, or launch Shell.
+    fn test_host() -> Self {
+        Self {
+            opts: DesktopOptions::default(),
+            ws: Workspaces::default(),
+            trace_ux: false,
+            window_id: None,
+            viewport: Size::new(1280., 800.),
+            cursor: (0., 0.),
+            capture: None,
+            scale: 1.,
+            modifiers: 0,
+            last_ime_applied: None,
+            config: DesktopConfig::default(),
+            config_mtime: None,
+            config_poll: std::time::Instant::now(),
+            apps_dir: PathBuf::new(),
+            manifest_root: PathBuf::new(),
+            registry: Vec::new(),
+            boot_launched: true,
+            visible_revisions: Vec::new(),
+            shutting_down: false,
+            next_slot: 0,
+            generations: BTreeMap::new(),
+            spawned: Vec::new(),
+            reaping_children: Vec::new(),
+            exited_records: Vec::new(),
+            dock_pinned: Vec::new(),
+            layout: String::new(),
+            widgets: Vec::new(),
+            wallpaper: None,
+            picker: None,
+            picker_pending: false,
+            context_pending: false,
+            popover_frame: None,
+            popover_start: None,
+            broker_pipe: String::new(),
+            broker_stop: Arc::new(AtomicBool::new(true)),
+            broker_rx: mpsc::channel().1,
+            shell_child: None,
+            shell: None,
+        }
+    }
+
+    // Both Shell and SpawnedApp own a Child. Reap the placeholder first
+    // so the fixture has no live process or background I/O.
+    fn test_child() -> Child {
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/D", "/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut child = Command::new("/bin/true").spawn().unwrap();
+        assert!(child.wait().unwrap().success());
+        child
+    }
+
+    fn test_app(&mut self, slot: u64, id: &str) {
+        let child = Self::test_child();
+        self.next_slot = self.next_slot.max(slot);
+        let window = VirtualWindow::new(slot, self.viewport, self.window_area(), id);
+        self.spawned.push(SpawnedApp {
+            workspace: self.ws.current,
+            window: Some(window),
+            surface: None,
+            record: AceAppRecord {
+                app: id.into(),
+                pid: child.id(),
+                slot: Some(slot),
+                hwnd: None,
+                rq_surface: Some(slot),
+                title: id.into(),
+                state: AceAppState::Docked,
+                generation: 1,
+                activations: 1,
+                daemon_url: None,
+            },
+            child,
+        });
+    }
 }
 
 #[cfg(test)]
