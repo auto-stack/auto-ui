@@ -222,6 +222,8 @@ pub struct CheckedBinding {
 pub struct CheckedArg {
     /// `expression`, `conditional` or `placeholder`.
     pub kind: String,
+    /// Producer module identity for this argument, when reported.
+    pub module: Option<String>,
     /// Author range of the argument text.
     pub range: (usize, usize),
     /// Producer type the send carries for this position.
@@ -255,6 +257,8 @@ pub struct CheckedSend {
     /// `closure-call`.
     pub kind: String,
     pub msg: String,
+    /// Producer module identity for this send, when reported.
+    pub module: Option<String>,
     /// Author range of the whole send.
     pub range: (usize, usize),
     pub slice: String,
@@ -266,6 +270,9 @@ pub struct CheckedSend {
 pub struct CheckedReport {
     pub component: String,
     pub module_generation: i64,
+    pub package: Option<String>,
+    pub entry: Option<String>,
+    pub expected_module: Option<String>,
     pub sends: Vec<CheckedSend>,
 }
 
@@ -342,6 +349,18 @@ impl CheckedReport {
         response: &serde_json::Value,
         expected: &ExpectedRequest,
     ) -> Result<Self, CheckedEventError> {
+        Self::from_response_for_package(response, expected, None, None)
+    }
+
+    /// Bind a `M4CE/1` response to the request that produced it, also verifying
+    /// package/entry identity, non-overlapping ordered author spans, and
+    /// single-file module consistency (rejecting cross-file spans).
+    pub fn from_response_for_package(
+        response: &serde_json::Value,
+        expected: &ExpectedRequest,
+        expected_package: Option<&str>,
+        expected_entry: Option<&str>,
+    ) -> Result<Self, CheckedEventError> {
         let status = str_field(response, "status")?;
         let stage = str_field(response, "stage")?;
         let message = str_field(response, "message")?;
@@ -380,6 +399,33 @@ impl CheckedReport {
         if int_field(response, "module_generation")? != expected.module_generation {
             return Err(mismatch("module_generation"));
         }
+        let resp_package = opt_str_field(response, "package");
+        if let Some(pkg) = expected_package {
+            if resp_package.as_deref() != Some(pkg) {
+                return Err(mismatch("package"));
+            }
+        }
+        let resp_entry = opt_str_field(response, "entry");
+        if let Some(entry) = expected_entry {
+            let want_stem = entry.strip_suffix(".at").unwrap_or(entry);
+            let got_stem = resp_entry
+                .as_deref()
+                .map(|e| e.strip_suffix(".at").unwrap_or(e));
+            if got_stem != Some(want_stem) {
+                return Err(mismatch("entry"));
+            }
+        }
+        let expected_module = match (&resp_package, &resp_entry) {
+            (Some(pkg), Some(entry)) => {
+                let stem = entry.strip_suffix(".at").unwrap_or(entry);
+                if let Some((owner, module)) = stem.split_once('/') {
+                    Some(format!("{owner}.{module}"))
+                } else {
+                    Some(format!("{pkg}.{stem}"))
+                }
+            }
+            _ => None,
+        };
         let files = response
             .get("files")
             .and_then(|f| f.as_array())
@@ -416,18 +462,74 @@ impl CheckedReport {
         let result = response
             .get("result")
             .ok_or_else(|| CheckedEventError::host("transport", "ok response has no result"))?;
+        let check_module = |actual: Option<&str>,
+                            want: Option<&str>,
+                            range: (usize, usize),
+                            what: &str|
+         -> Result<(), CheckedEventError> {
+            if let (Some(a), Some(w)) = (actual, want) {
+                if a != w {
+                    return Err(CheckedEventError {
+                        code: "m4.event/cross-file-span".into(),
+                        stage: "bind".into(),
+                        message: format!(
+                            "{what} belongs to module `{a}`, expected widget module `{w}`"
+                        ),
+                        range: Some(range),
+                    });
+                }
+            }
+            Ok(())
+        };
         let sends = result
             .get("sends")
             .and_then(|s| s.as_array())
             .ok_or_else(|| CheckedEventError::host("transport", "result has no sends"))?
             .iter()
             .map(|s| {
+                let send_range = range_field(s)?;
+                if send_range.0 >= send_range.1 {
+                    return Err(CheckedEventError {
+                        code: "m4.event/invalid-span".into(),
+                        stage: "bind".into(),
+                        message: format!(
+                            "empty send span {}..{} is not a valid half-open author range",
+                            send_range.0, send_range.1
+                        ),
+                        range: Some(send_range),
+                    });
+                }
+                let send_module = opt_str_field(s, "module");
+                check_module(
+                    send_module.as_deref(),
+                    expected_module.as_deref(),
+                    send_range,
+                    "send",
+                )?;
+                let effective_mod = send_module.as_deref().or(expected_module.as_deref());
                 let args = s
                     .get("args")
                     .and_then(|a| a.as_array())
                     .ok_or_else(|| CheckedEventError::host("transport", "send has no args"))?
                     .iter()
                     .map(|a| {
+                        let arg_range = range_field(a)?;
+                        if arg_range.0 >= arg_range.1
+                            || arg_range.0 < send_range.0
+                            || arg_range.1 > send_range.1
+                        {
+                            return Err(CheckedEventError {
+                                code: "m4.event/invalid-span".into(),
+                                stage: "bind".into(),
+                                message: format!(
+                                    "argument span {}..{} is outside send span {}..{}",
+                                    arg_range.0, arg_range.1, send_range.0, send_range.1
+                                ),
+                                range: Some(arg_range),
+                            });
+                        }
+                        let arg_module = opt_str_field(a, "module");
+                        check_module(arg_module.as_deref(), effective_mod, arg_range, "argument")?;
                         let bindings = a
                             .get("bindings")
                             .and_then(|b| b.as_array())
@@ -436,9 +538,16 @@ impl CheckedReport {
                             })?
                             .iter()
                             .map(|b| {
+                                let b_range = range_field(b)?;
+                                check_module(
+                                    opt_str_field(b, "module").as_deref(),
+                                    effective_mod,
+                                    b_range,
+                                    "binding",
+                                )?;
                                 Ok(CheckedBinding {
                                     name: str_field(b, "name")?,
-                                    range: range_field(b)?,
+                                    range: b_range,
                                     target_kind: str_field(b, "target_kind")?,
                                     ty: str_field(b, "type")?,
                                     shadowed: b
@@ -455,8 +564,15 @@ impl CheckedReport {
                             .collect::<Result<Vec<_>, CheckedEventError>>()?;
                         let mut steps: Vec<(usize, CheckedStep)> = list_field(a, "fields")?
                             .map(|e| {
+                                let f_range = range_field(e)?;
+                                check_module(
+                                    opt_str_field(e, "module").as_deref(),
+                                    effective_mod,
+                                    f_range,
+                                    "field step",
+                                )?;
                                 Ok((
-                                    range_field(e)?.0,
+                                    f_range.0,
                                     CheckedStep::Field(
                                         str_field(e, "name")?,
                                         str_field(e, "receiver")?,
@@ -468,8 +584,15 @@ impl CheckedReport {
                         steps.extend(
                             list_field(a, "indices")?
                                 .map(|e| {
+                                    let i_range = range_field(e)?;
+                                    check_module(
+                                        opt_str_field(e, "module").as_deref(),
+                                        effective_mod,
+                                        i_range,
+                                        "index step",
+                                    )?;
                                     Ok((
-                                        range_field(e)?.0,
+                                        i_range.0,
                                         CheckedStep::Index(
                                             str_field(e, "slice")?,
                                             str_field(e, "type")?,
@@ -487,9 +610,16 @@ impl CheckedReport {
                             })?
                             .iter()
                             .map(|b| {
+                                let br_range = range_field(b)?;
+                                check_module(
+                                    opt_str_field(b, "module").as_deref(),
+                                    effective_mod,
+                                    br_range,
+                                    "branch",
+                                )?;
                                 Ok((
                                     str_field(b, "which")?,
-                                    range_field(b)?,
+                                    br_range,
                                     str_field(b, "slice")?,
                                     str_field(b, "type")?,
                                 ))
@@ -497,13 +627,22 @@ impl CheckedReport {
                             .collect::<Result<Vec<_>, CheckedEventError>>()?;
                         let placeholder = match a.get("placeholder") {
                             Some(p) if !p.is_null() => {
+                                if let Some(p_mod) = opt_str_field(p, "module") {
+                                    check_module(
+                                        Some(p_mod.as_str()),
+                                        effective_mod,
+                                        arg_range,
+                                        "placeholder",
+                                    )?;
+                                }
                                 Some((str_field(p, "name")?, str_field(p, "type")?))
                             }
                             _ => None,
                         };
                         Ok(CheckedArg {
                             kind: str_field(a, "kind")?,
-                            range: range_field(a)?,
+                            module: arg_module,
+                            range: arg_range,
                             ty: str_field(a, "type")?,
                             slice: str_field(a, "slice")?,
                             bindings,
@@ -513,32 +652,46 @@ impl CheckedReport {
                         })
                     })
                     .collect::<Result<Vec<_>, CheckedEventError>>()?;
+                validate_ordered_arg_spans(&args)?;
                 Ok(CheckedSend {
                     kind: str_field(s, "kind")?,
                     msg: str_field(s, "msg")?,
-                    range: range_field(s)?,
+                    module: send_module,
+                    range: send_range,
                     slice: str_field(s, "slice")?,
                     args,
                 })
             })
             .collect::<Result<Vec<_>, CheckedEventError>>()?;
+        validate_non_overlapping_sends(&sends)?;
         Ok(Self {
             component: str_field(result, "component")?,
             module_generation: int_field(response, "module_generation")?,
+            package: resp_package,
+            entry: resp_entry,
+            expected_module,
             sends,
         })
     }
 
     /// The checked send whose author range is exactly `span`, after proving
-    /// that the producer's text is the UI's text.
+    /// that the producer's text is the UI's text and spans are disjoint and
+    /// single-file.
     pub fn bind(
         &self,
         span: &EventSourceSpan,
         source: &str,
     ) -> Result<&CheckedSend, CheckedEventError> {
+        if span.start >= span.end {
+            return Err(CheckedEventError::host(
+                "source",
+                "event range is empty or inverted",
+            ));
+        }
         let text = source.get(span.start..span.end).ok_or_else(|| {
             CheckedEventError::host("source", "event range is not on the widget source")
         })?;
+        validate_non_overlapping_sends(&self.sends)?;
         let refuse = |what: &str| CheckedEventError {
             code: "m4.event/source-identity".into(),
             stage: "bind".into(),
@@ -560,9 +713,20 @@ impl CheckedReport {
                 "ambiguous send range"
             }));
         };
+        if let (Some(exp), Some(actual)) = (&self.expected_module, &send.module) {
+            if exp != actual {
+                return Err(CheckedEventError {
+                    code: "m4.event/cross-file-span".into(),
+                    stage: "bind".into(),
+                    message: format!("send belongs to module `{actual}`, expected `{exp}`"),
+                    range: Some(send.range),
+                });
+            }
+        }
         if send.slice != text {
             return Err(refuse("producer text differs from the widget source"));
         }
+        validate_ordered_arg_spans(&send.args)?;
         if send.args.len() != span.args.len() {
             return Err(refuse("argument count differs from the parsed event"));
         }
@@ -590,6 +754,76 @@ pub struct CheckedSession {
     pub probe: Option<String>,
     /// Sends emitted from the checked result, in emission order.
     pub receipts: std::cell::RefCell<Vec<crate::ui_gen::rust::CheckedSendReceipt>>,
+}
+
+fn opt_str_field(v: &serde_json::Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn validate_non_overlapping_sends(sends: &[CheckedSend]) -> Result<(), CheckedEventError> {
+    let mut ranges: Vec<(usize, usize)> = sends.iter().map(|s| s.range).collect();
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.1 > b.0 {
+            return Err(CheckedEventError {
+                code: "m4.event/overlapping-span".into(),
+                stage: "bind".into(),
+                message: format!(
+                    "checked send spans {}..{} and {}..{} overlap",
+                    a.0, a.1, b.0, b.1
+                ),
+                range: Some(b),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_ordered_arg_spans(args: &[CheckedArg]) -> Result<(), CheckedEventError> {
+    let mut prev: Option<(usize, usize)> = None;
+    for arg in args {
+        if arg.range.0 >= arg.range.1 {
+            return Err(CheckedEventError {
+                code: "m4.event/invalid-span".into(),
+                stage: "bind".into(),
+                message: format!(
+                    "empty argument span {}..{} is not a valid half-open author range",
+                    arg.range.0, arg.range.1
+                ),
+                range: Some(arg.range),
+            });
+        }
+        if let Some((ps, pe)) = prev {
+            if arg.range.0 < ps {
+                return Err(CheckedEventError {
+                    code: "m4.event/out-of-order-span".into(),
+                    stage: "bind".into(),
+                    message: format!(
+                        "argument span {}..{} precedes earlier argument span {}..{}",
+                        arg.range.0, arg.range.1, ps, pe
+                    ),
+                    range: Some(arg.range),
+                });
+            }
+            if arg.range.0 < pe {
+                return Err(CheckedEventError {
+                    code: "m4.event/overlapping-span".into(),
+                    stage: "bind".into(),
+                    message: format!(
+                        "argument span {}..{} overlaps earlier argument span {}..{}",
+                        arg.range.0, arg.range.1, ps, pe
+                    ),
+                    range: Some(arg.range),
+                });
+            }
+        }
+        prev = Some(arg.range);
+    }
+    Ok(())
 }
 
 fn str_field(v: &serde_json::Value, key: &str) -> Result<String, CheckedEventError> {
@@ -801,5 +1035,100 @@ mod bind_tests {
         let mut other = send.clone();
         other["args"][1]["slice"] = json!(".idy");
         assert!(report(other).bind(&span, source).is_err());
+    }
+
+    #[test]
+    fn overlapping_out_of_order_and_cross_file_spans_are_refused() {
+        let source = ".SelectDay(.selected, .idx)";
+        let span = split_send_at_start(source, 0).unwrap();
+        let make_send = |args: serde_json::Value, module: &str| {
+            json!({
+                "kind": "event-call", "msg": "SelectDay", "module": module,
+                "range": [span.start, span.end], "slice": span.slice(source),
+                "args": args
+            })
+        };
+        let a0 = span.args[0];
+        let a1 = span.args[1];
+        let good_args = json!([
+            {
+                "kind": "expression", "module": "app.main",
+                "range": [a0.0, a0.1], "type": "str", "slice": &source[a0.0..a0.1],
+                "bindings": [], "fields": [], "indices": [], "branches": [], "placeholder": null
+            },
+            {
+                "kind": "expression", "module": "app.main",
+                "range": [a1.0, a1.1], "type": "int", "slice": &source[a1.0..a1.1],
+                "bindings": [], "fields": [], "indices": [], "branches": [], "placeholder": null
+            }
+        ]);
+
+        // 1) Cross-file send module rejected.
+        let mut resp = ok_response();
+        resp["package"] = json!("app");
+        resp["entry"] = json!("main");
+        resp["result"]["sends"] = json!([make_send(good_args.clone(), "app.other")]);
+        let err =
+            CheckedReport::from_response_for_package(&resp, &expected(), Some("app"), Some("main"))
+                .unwrap_err();
+        assert_eq!(err.code, "m4.event/cross-file-span");
+
+        // 2) Cross-file argument module rejected.
+        let mut cross_arg = good_args.clone();
+        cross_arg[1]["module"] = json!("app.other");
+        let mut resp = ok_response();
+        resp["package"] = json!("app");
+        resp["entry"] = json!("main");
+        resp["result"]["sends"] = json!([make_send(cross_arg, "app.main")]);
+        let err =
+            CheckedReport::from_response_for_package(&resp, &expected(), Some("app"), Some("main"))
+                .unwrap_err();
+        assert_eq!(err.code, "m4.event/cross-file-span");
+
+        // 3) Out-of-order argument spans rejected.
+        let swapped_args = json!([good_args[1].clone(), good_args[0].clone()]);
+        let mut resp = ok_response();
+        resp["package"] = json!("app");
+        resp["entry"] = json!("main");
+        resp["result"]["sends"] = json!([make_send(swapped_args, "app.main")]);
+        let err =
+            CheckedReport::from_response_for_package(&resp, &expected(), Some("app"), Some("main"))
+                .unwrap_err();
+        assert_eq!(err.code, "m4.event/out-of-order-span");
+
+        // 4) Overlapping argument spans rejected.
+        let mut overlap_args = good_args.clone();
+        overlap_args[1]["range"] = json!([a0.1 - 1, a1.1]);
+        let mut resp = ok_response();
+        resp["package"] = json!("app");
+        resp["entry"] = json!("main");
+        resp["result"]["sends"] = json!([make_send(overlap_args, "app.main")]);
+        let err =
+            CheckedReport::from_response_for_package(&resp, &expected(), Some("app"), Some("main"))
+                .unwrap_err();
+        assert_eq!(err.code, "m4.event/overlapping-span");
+
+        // 5) Overlapping sends rejected.
+        let s1 = make_send(good_args.clone(), "app.main");
+        let mut s2 = make_send(json!([]), "app.main");
+        s2["range"] = json!([span.start + 1, span.end]);
+        let mut resp = ok_response();
+        resp["package"] = json!("app");
+        resp["entry"] = json!("main");
+        resp["result"]["sends"] = json!([s1, s2]);
+        let err =
+            CheckedReport::from_response_for_package(&resp, &expected(), Some("app"), Some("main"))
+                .unwrap_err();
+        assert_eq!(err.code, "m4.event/overlapping-span");
+
+        // 6) Package mismatch rejected.
+        let mut resp = ok_response();
+        resp["package"] = json!("other_pkg");
+        resp["entry"] = json!("main");
+        resp["result"]["sends"] = json!([make_send(good_args, "other_pkg.main")]);
+        let err =
+            CheckedReport::from_response_for_package(&resp, &expected(), Some("app"), Some("main"))
+                .unwrap_err();
+        assert_eq!(err.code, "m4.event/identity");
     }
 }
