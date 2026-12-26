@@ -51,16 +51,137 @@ impl Selection {
         self.head = r.end;
     }
 
+    /// 全选当前文字块。
+    pub fn select_all(&mut self, text: &str) {
+        self.anchor = 0;
+        self.head = text.len();
+    }
+
+    /// 键盘扩选：向左移动一个字素簇边界（不拆分组合音标或 ZWJ emoji）。
+    pub fn extend_prev(&mut self, text: &str) {
+        self.head = prev_grapheme_boundary(text, self.head);
+    }
+
+    /// 键盘扩选：向右移动一个字素簇边界。
+    pub fn extend_next(&mut self, text: &str) {
+        self.head = next_grapheme_boundary(text, self.head);
+    }
+
+    /// 键盘扩选到块首。
+    pub fn extend_home(&mut self) {
+        self.head = 0;
+    }
+
+    /// 键盘扩选到块尾。
+    pub fn extend_end(&mut self, text: &str) {
+        self.head = text.len();
+    }
+
     /// 清空选区（Esc / 单击）。
     pub fn clear(&mut self) {
         self.head = self.anchor;
     }
 
-    /// 选中文本切片（空选区返回空串）。
-    pub fn selected_text<'a>(&self, text: &'a str) -> &'a str {
+    /// 防御性读取选中文本：校验非空、区间合法且两端落在 UTF-8 char 边界。
+    /// 内容缩短或过期时返回 `None`，永不 panic（PLAN-293 V-03）。
+    pub fn selected_text_checked<'a>(&self, text: &'a str) -> Option<&'a str> {
         let r = self.range();
-        &text[r]
+        if r.start >= r.end
+            || r.end > text.len()
+            || !text.is_char_boundary(r.start)
+            || !text.is_char_boundary(r.end)
+        {
+            return None;
+        }
+        text.get(r)
     }
+
+    /// 选中文本切片（空选区或越界时返回空串，永不 panic）。
+    pub fn selected_text<'a>(&self, text: &'a str) -> &'a str {
+        self.selected_text_checked(text).unwrap_or("")
+    }
+}
+
+fn is_combining_or_extend(c: char) -> bool {
+    let cp = c as u32;
+    matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+            | 0xFE00..=0xFE0F
+            | 0xE0100..=0xE01EF
+            | 0x1F3FB..=0x1F3FF
+    )
+}
+
+/// 吸附到不大于 `pos` 的最近 UTF-8 char 边界。
+pub fn floor_char_boundary(text: &str, pos: usize) -> usize {
+    let mut p = pos.min(text.len());
+    while p > 0 && !text.is_char_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
+/// 向前步进一个用户可见字素簇边界（不拆组合音标/变体选择符/ZWJ 序列）。
+pub fn prev_grapheme_boundary(text: &str, pos: usize) -> usize {
+    let mut i = floor_char_boundary(text, pos);
+    if i == 0 {
+        return 0;
+    }
+    loop {
+        i = prev_char_start(text, i);
+        let ch = match text[i..].chars().next() {
+            Some(c) => c,
+            None => return 0,
+        };
+        if i == 0 {
+            return 0;
+        }
+        if is_combining_or_extend(ch) {
+            continue;
+        }
+        // Check if preceded by ZWJ (U+200D) — if so, stay joined to prior emoji base.
+        let before = prev_char_start(text, i);
+        if text[before..].chars().next() == Some('\u{200D}') {
+            i = before;
+            continue;
+        }
+        return i;
+    }
+}
+
+/// 向后步进一个用户可见字素簇边界（不拆组合音标/变体选择符/ZWJ 序列）。
+pub fn next_grapheme_boundary(text: &str, pos: usize) -> usize {
+    let len = text.len();
+    let mut i = floor_char_boundary(text, pos);
+    if i >= len {
+        return len;
+    }
+    // Consume base char.
+    if let Some(c) = text[i..].chars().next() {
+        i += c.len_utf8();
+    }
+    // Consume trailing combining marks, variation selectors, skin-tone modifiers, and ZWJ chains.
+    while i < len {
+        let Some(c) = text[i..].chars().next() else {
+            break;
+        };
+        if is_combining_or_extend(c) {
+            i += c.len_utf8();
+        } else if c == '\u{200D}' {
+            i += c.len_utf8();
+            if let Some(next_base) = text[i..].chars().next() {
+                i += next_base.len_utf8();
+            }
+        } else {
+            break;
+        }
+    }
+    i
 }
 
 /// 字符类别（词段切分粒度）。
@@ -77,7 +198,7 @@ enum CharClass {
 }
 
 fn char_class(c: char) -> CharClass {
-    if c.is_ascii_alphanumeric() || c == '_' {
+    if c.is_ascii_alphanumeric() || c == '_' || is_combining_or_extend(c) {
         CharClass::Alnum
     } else if is_cjk(c) {
         CharClass::Cjk
@@ -284,5 +405,42 @@ mod tests {
             head: 13,
         };
         assert_eq!(sel.selected_text(text), "张三");
+    }
+
+    #[test]
+    fn t11_selected_text_checked_never_panics_on_short_or_mid_utf8() {
+        let sel = Selection { anchor: 0, head: 5 };
+        // Short ASCII text ("a") -> None, zero panic.
+        assert_eq!(sel.selected_text_checked("a"), None);
+        assert_eq!(sel.selected_text("a"), "");
+        // Mid-UTF-8 byte offset ("中文" has char boundaries at 0, 3, 6; byte 5 is invalid).
+        assert_eq!(sel.selected_text_checked("中文"), None);
+        assert_eq!(sel.selected_text("中文"), "");
+        // Empty selection -> None.
+        assert_eq!(Selection { anchor: 2, head: 2 }.selected_text_checked("hello"), None);
+    }
+
+    #[test]
+    fn t12_select_all_and_grapheme_extend_cjk_combining_emoji() {
+        let combining = "cafe\u{0301}!";
+        let mut sel = Selection::new();
+        sel.select_all(combining);
+        assert_eq!(sel.selected_text_checked(combining), Some(combining));
+
+        // Shift+Right over "e\u{0301}" must consume the full combining cluster as one step.
+        let mut s2 = Selection { anchor: 3, head: 3 };
+        s2.extend_next(combining);
+        assert_eq!(s2.selected_text_checked(combining), Some("e\u{0301}"));
+        s2.extend_prev(combining);
+        assert!(s2.is_empty());
+
+        // ZWJ emoji cluster stays intact.
+        let emoji = "hi 👩\u{200D}🚀!";
+        let start = "hi ".len();
+        let mut s3 = Selection { anchor: start, head: start };
+        s3.extend_next(emoji);
+        assert_eq!(s3.selected_text_checked(emoji), Some("👩\u{200D}🚀"));
+        s3.extend_prev(emoji);
+        assert!(s3.is_empty());
     }
 }

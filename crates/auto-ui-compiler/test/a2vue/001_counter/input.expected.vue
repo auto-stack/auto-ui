@@ -24,7 +24,7 @@ function Inc(): void {
 
 <template>
     <div class="flex flex-col gap-4 p-4">
-      <span class="text-muted-foreground leading-7">Count: {{ count }}</span>
+      <span class="text-muted-foreground leading-7" style="user-select: text">Count: {{ count }}</span>
       <button class="px-4 py-2 rounded" @click="Inc">+</button>
     </div>
 

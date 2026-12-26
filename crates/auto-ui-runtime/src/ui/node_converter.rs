@@ -284,15 +284,25 @@ fn convert_text(node: &Node) -> ConversionResult<View<String>> {
     let content = extract_main_arg_str(node).unwrap_or_default();
 
     let style = extract_style(node)?;
+    let selectable = match node.get_prop("selectable") {
+        Value::Bool(b) => b,
+        Value::Str(s) if s.as_str() == "false" => false,
+        Value::String(s) if s.as_str() == "false" => false,
+        _ => true,
+    };
 
     if let Some(style) = style {
         Ok(View::Text {
             content,
             style: Some(style),
-            selectable: false,
+            selectable,
         })
     } else {
-        Ok(View::text(content))
+        Ok(View::Text {
+            content,
+            style: None,
+            selectable,
+        })
     }
 }
 

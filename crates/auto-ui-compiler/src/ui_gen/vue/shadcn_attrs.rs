@@ -1019,14 +1019,15 @@ impl VueGenerator {
                 // `:class` exprs and conditional ternaries (Batch A gap 20).
                 // Without this the shadcn path silently dropped `class:`.
                 self.push_native_classes(&mut attrs, tag, props);
-                // Plan 481: selectable: true → 显式 user-select: text(防应用级
-                // none 吞掉;浏览器默认可选是 vue 现状,prop 双端语义声明 +
-                // a2vue 金样锚点)。静态 style 与 :style 绑定 Vue 合并,不冲突。
-                if let Some(value) = props.get("selectable") {
-                    if self.extract_bool_value(value) {
-                        attrs.push("style=\"user-select: text\"".to_string());
-                    }
+                if props.contains_key("for") {
+                    attrs.push(
+                        "@click=\"if (window.getSelection && !window.getSelection()?.isCollapsed) $event.preventDefault()\""
+                            .to_string(),
+                    );
                 }
+                // PLAN-293: ordinary display text defaults to selectable unless inside a
+                // button or an explicit `selectable: false` subtree.
+                self.push_selectable_style(&mut attrs, props);
                 // PLAN-130: 显式字体族 → :style（真实字体预览面）
                 self.push_font_family(&mut attrs, props);
             }
@@ -1035,13 +1036,8 @@ impl VueGenerator {
             "text" | "Text" | "span" | "Span" | "p" | "P" => {
                 // Extract class/style for Tailwind
                 self.push_style_class(&mut attrs, props);
-                // Plan 481: selectable: true → 显式 user-select: text
-                // (同 label 臂;缺省零改动)。
-                if let Some(value) = props.get("selectable") {
-                    if self.extract_bool_value(value) {
-                        attrs.push("style=\"user-select: text\"".to_string());
-                    }
-                }
+                // PLAN-293: ordinary display text defaults to selectable; explicit false opts out.
+                self.push_selectable_style(&mut attrs, props);
                 // PLAN-130: 显式字体族 → :style（真实字体预览面；原生侧同
                 // prop 合成 StyleClass::FontFamily）。
                 self.push_font_family(&mut attrs, props);
@@ -1055,6 +1051,7 @@ impl VueGenerator {
             "h1" | "H1" | "h2" | "H2" | "h3" | "H3" | "h4" | "H4" | "h5" | "H5" | "h6" | "H6" => {
                 // Extract class/style for Tailwind
                 self.push_style_class(&mut attrs, props);
+                self.push_selectable_style(&mut attrs, props);
                 // Text content becomes slot content
                 if let Some(value) = props.get("text") {
                     slot_content = self.prop_to_text_content(value).ok();

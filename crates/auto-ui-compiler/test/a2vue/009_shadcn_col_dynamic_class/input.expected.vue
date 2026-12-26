@@ -11,7 +11,7 @@ const rowClass = computed<any>(() => (isActive.value ? 'row-active' : 'row-idle'
 
 <template>
     <div :class="rowClass" class="flex flex-col">
-      <span>test</span>
+      <span style="user-select: text">test</span>
     </div>
 
 </template>

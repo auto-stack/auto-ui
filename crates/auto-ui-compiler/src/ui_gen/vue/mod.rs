@@ -421,6 +421,11 @@ pub struct VueGenerator {
     /// （`auto run` 经 AUTOUI_SELECT_MARKERS=1）开启；产物构建保持输出
     /// 逐字节不变（既有快照测试锚定精确 HTML，恒定注入会大面积破坏）。
     select_markers: bool,
+    /// PLAN-293: nesting depth inside button-like interactive controls so inner
+    /// display text does not receive `user-select: text` and steal button clicks.
+    in_button_depth: usize,
+    /// PLAN-293: nesting depth inside an element with explicit `selectable: false`.
+    in_unselectable_depth: usize,
     /// PLAN-646: 本生成器实例对应的 .at 源文件 stem（data-auto-src 注入，
     /// overlay 据此在 AUTO_SOURCES 中选对源文——子件 span 归各自 .at）。
     source_stem: String,
@@ -970,6 +975,8 @@ impl VueGenerator {
     pub fn new() -> Self {
         Self {
             select_markers: std::env::var("AUTOUI_SELECT_MARKERS").as_deref() == Ok("1"),
+            in_button_depth: 0,
+            in_unselectable_depth: 0,
             source_stem: "app".to_string(),
             current_widget: None,
             design_entries: Vec::new(),
@@ -2342,8 +2349,11 @@ widget LoginPage {
     /// through (`$event.line, $event.column` / `$event.x, $event.y`); a
     /// single declared param receives the whole `$event`; a param-less
     /// handler stays a plain reference.
-    /// Plan 481:text/label 声明 selectable: true → vue 输出显式
-    /// `style="user-select: text"`(防应用级 none 吞掉);缺省零改动。
+    /// PLAN-293: ordinary display text (`text`, `label`, `span`, `p`, `h1`..`h6`)
+    /// defaults to `style="user-select: text"` (overriding decorative `select-none`
+    /// ancestors), preserves explicit `selectable: false` as `style="user-select: none"`,
+    /// supports dynamic bindings, and never turns on selection inside buttons or
+    /// `selectable: false` subtrees.
     #[test]
     fn test_text_selectable_emits_user_select() {
         let sfc = gen_sfc_from_widget_src_shadcn(
@@ -2353,7 +2363,11 @@ widget SelText {
         col {
             text "pick me" { selectable: true }
             text "plain" {}
+            text "locked" { selectable: false }
             label "form label" { selectable: true }
+            button "Submit" {
+                text "inside button" {}
+            }
         }
     }
 }
@@ -2361,17 +2375,23 @@ widget SelText {
         );
         assert!(
             sfc.contains("user-select: text"),
-            "selectable: true must emit explicit user-select style:
-{sfc}"
+            "display text must emit explicit user-select: text:\n{sfc}"
         );
-        // 两个声明位(text+label)都带显式化 → 出现 2 次。
+        assert!(
+            sfc.contains("user-select: none"),
+            "explicit selectable: false must emit user-select: none:\n{sfc}"
+        );
+        // pick me + plain + form label => 3 times (locked is none; button inner text is excluded)
         assert_eq!(
             sfc.matches("user-select: text").count(),
-            2,
-            "text and label each emit once:
-{sfc}"
+            3,
+            "ordinary display text defaults to selectable while false & button children do not:\n{sfc}"
         );
-        // plain text 不声明 → 不出现额外 user-select(仅 2 次)已由上式锁定。
+        assert_eq!(
+            sfc.matches("user-select: none").count(),
+            1,
+            "explicit selectable: false emits user-select: none once:\n{sfc}"
+        );
     }
 
     /// PLAN-493 T5: mentions textarea 发射——backdrop+透明 textarea 兄弟对
@@ -10612,7 +10632,7 @@ widget App {
 "#,
         );
         assert!(
-            sfc.contains(r#"<span :key="name" v-for="name in names">"#),
+            sfc.contains(r#"<span :key="name" style="user-select: text" v-for="name in names">"#),
             "explicit key on plain element:\n{}",
             sfc
         );
@@ -13011,7 +13031,7 @@ widget LabelProbe {
 "#,
         );
         assert!(
-            sfc.contains("<label class=\"slider-row\">"),
+            sfc.contains("<label class=\"slider-row\" style=\"user-select: text\">"),
             "label must keep its static class on the shadcn path (native <label>):\n{sfc}"
         );
     }

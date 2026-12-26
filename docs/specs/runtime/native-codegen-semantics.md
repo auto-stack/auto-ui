@@ -140,3 +140,11 @@ character-offset compatibility adapter is retired with the updated SDK.
 - **条件与求值**：条件实参发射为 Rust `if`，条件须为单个已绑定名，仅选中分支求值；实参按位置从左到右各求值一次（Rust 语义）。可用 `CheckedEventInput::eval_probe` 注入计数探针以观测求值次数，产品路径不设。
 - **具名输入 `$event`**：`$event` 仅在输入/文本域事件上成立，其实值由运行时注入（变更先写当前输入文本再派发 `on_change` 所挂消息，处理器臂以 `last_input_text()` 读取），受检路径按声明的槽类型发射类型一致的占位常量，不再固定为空串；其他事件槽上的 `$event` 拒绝（`m4.event/unrepresentable`）。
 - **失败即拒绝**：受检生成中任何带实参的发送未绑定受检结果（`m4.event/unchecked-send`）、无法表示（运算、调用、非字面量索引、非 `bool` 条件、未支持的类型或绑定种类）或生产方拒绝时，`generate_rust` 返回错误并携带代码、阶段与作者区间，不返回部分代码，调用方不得写出或覆盖上次有效产物，也不回退到字符串路径。视图层 `for` 循环变量在事件实参中由生产方报 `bind.unresolved` 拒绝，属已知边界。
+
+### 原生 A2R 普通显示文字默认可选与显式禁选保留（PLAN-293，SD-03）
+
+依据 [text-selection.md](../ui/text-selection.md)（ACS-20A）。
+
+- **默认与快速/通用双路径一致**：`View::text`、`View::text_styled` 与 `ViewBuilderKind::Text` 默认生成 `selectable: true`；A2R 快速路径（`tag == "text"`）与非按钮叶节点（`text`/`label`/`span`/`p`/`h1`..`h6`）的带样式与无样式路径在省略 `selectable` 或显式 `selectable: true` 时保持干净输出，不额外包裹冗余调用。
+- **显式 `false` 与动态绑定保留**：`RustGenerator::selectable_suffix` 对显式字面量 `selectable: false` 追加 `.with_selectable(false)`，对动态表达式（如 `selectable: .can_select`）追加 `.with_selectable(<expr>)`。`add_prop_to_builder` 接纳 `selectable` 属性并在 `.build()` 后附着 `selectable_suffix`，通过 `View::with_selectable` 递归作用于容器包装子树（如 `label (selectable: false) { text "..." }`），不丢失禁选语义且不触发未知属性拒绝门。
+- **交互消息与按钮隔离不变**：带点击/事件回调的节点保留原有消息派发；`View::Button { content: Some(..), .. }` 在 Iced 投影阶段经 `disable_text_selection` 递归关闭按钮内部文本选择，防止抢占按钮点击。

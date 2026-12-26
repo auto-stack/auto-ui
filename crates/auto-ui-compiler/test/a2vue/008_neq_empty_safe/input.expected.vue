@@ -12,7 +12,7 @@ const emptyX = computed<boolean>(() => !(x.value))
 
 <template>
     <div class="flex flex-col gap-4">
-      <span class="text-muted-foreground leading-7">test</span>
+      <span class="text-muted-foreground leading-7" style="user-select: text">test</span>
     </div>
 
 </template>

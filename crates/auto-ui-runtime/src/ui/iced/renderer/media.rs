@@ -753,6 +753,42 @@ pub(super) fn inherit_text_color<M: Clone + Debug>(view: &mut AbstractView<M>, c
     }
 }
 
+/// PLAN-293 §5.1: Interactive controls (buttons, links-as-buttons) keep click
+/// ownership — default-selectable inner `View::Text` nodes inside button
+/// content subtrees must not steal pointer clicks from the button.
+pub(super) fn disable_text_selection<M: Clone + Debug>(view: &mut AbstractView<M>) {
+    match view {
+        AbstractView::Text { selectable, .. } => {
+            *selectable = false;
+        }
+        AbstractView::Button { content, .. } => {
+            if let Some(c) = content {
+                disable_text_selection(c);
+            }
+        }
+        AbstractView::Row { children, .. }
+        | AbstractView::Column { children, .. }
+        | AbstractView::List {
+            items: children, ..
+        } => {
+            for child in children {
+                disable_text_selection(child);
+            }
+        }
+        AbstractView::Grid { cells, .. } => {
+            for cell in cells {
+                disable_text_selection(cell);
+            }
+        }
+        AbstractView::Container { child, .. }
+        | AbstractView::Scrollable { child, .. }
+        | AbstractView::FocusTarget { child, .. } => {
+            disable_text_selection(child);
+        }
+        _ => {}
+    }
+}
+
 /// Plan 408: Return a complete SVG string for a lucide icon name.
 /// The SVG uses 16x16 viewport (scaled from lucide's 24x24), stroke-based
 /// rendering matching lucide's visual style.

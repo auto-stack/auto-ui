@@ -3,7 +3,10 @@ mod rich;
 
 pub use crate::core::text::{Fragment, Highlighter, IntoFragment, Span};
 pub use crate::core::widget::text::*;
-pub use rich::Rich;
+pub use rich::{
+    allocate_display_text_owner, claim_display_text_owner, clear_active_display_text_selection,
+    is_active_display_text_owner, release_display_text_owner, Rich,
+};
 
 /// A bunch of text.
 ///

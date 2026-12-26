@@ -266,7 +266,7 @@ where
                     .iter()
                     .map(|sp| sp.content.clone())
                     .collect::<String>(),
-                selectable: false,
+                selectable: true,
             },
         ),
         View::Text {

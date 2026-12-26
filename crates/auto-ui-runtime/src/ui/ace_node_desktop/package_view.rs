@@ -594,7 +594,7 @@ impl FrameView<'_> {
                 View::Text {
                     content: text,
                     style: style.map(text_style_without_margins),
-                    selectable: false,
+                    selectable: selectable_prop(element, click.is_none()),
                 }
             } else {
                 View::col().with_style(style.unwrap_or_default()).children(children).build()
@@ -890,14 +890,18 @@ impl FrameView<'_> {
                 View::Text {
                     content: label.unwrap_or_default().to_owned(),
                     style: style.map(text_style_without_margins),
-                    selectable: false,
+                    selectable: selectable_prop(element, true),
                 }
             }
             // PLAN-132（AC-08）：代码块是带圆角边框与 muted 底的容器，正文等宽。
             "codeblock" if children.is_empty() => {
                 let code = prop(element, "code").unwrap_or_default().to_owned();
                 let text_style = Style::parse("text-sm font-mono text-foreground").ok();
-                let body = View::Text { content: code, style: text_style, selectable: true };
+                let body = View::Text {
+                    content: code,
+                    style: text_style,
+                    selectable: selectable_prop(element, true),
+                };
                 // 写了 `lang` 时带一行头部（语言标签 + Copy），与组件面、Vue 通道一致。
                 let block = match prop(element, "lang") {
                     Some(lang) if !lang.is_empty() => {
@@ -916,14 +920,19 @@ impl FrameView<'_> {
             "th" | "td" | "table-head" | "table-cell" if children.is_empty() => {
                 let text = label.unwrap_or_default().to_owned();
                 let text_style = Style::parse("text-sm text-foreground").ok();
-                View::container(View::Text { content: text, style: text_style, selectable: false })
+                View::container(View::Text {
+                    content: text,
+                    style: text_style,
+                    selectable: selectable_prop(element, true),
+                })
                     .with_style(style.unwrap_or_default())
                     .build()
             }
             // PLAN-132：badge/label 按内容取宽，不被所在列拉伸。
             "badge" | "label" if children.is_empty() => {
                 let text = label.or_else(|| prop(element, "text")).unwrap_or_default().to_owned();
-                View::row().child(View::container(View::text(text)).with_style(style.unwrap_or_default()).build()).build()
+                let text_view = View::text(text).with_selectable(selectable_prop(element, true));
+                View::row().child(View::container(text_view).with_style(style.unwrap_or_default()).build()).build()
             }
             // PLAN-132：滑块（包面此前无分支，退回空列）。
             "slider" => {
@@ -950,6 +959,12 @@ impl FrameView<'_> {
             tag => {
                 if let Some(label) = label {
                     children.insert(0, View::text(label.to_owned()));
+                }
+                if prop(element, "selectable") == Some("false") {
+                    children = children
+                        .into_iter()
+                        .map(|child| child.with_selectable(false))
+                        .collect();
                 }
                 let layout = rederive_layout(style.as_ref()).unwrap_or(match tag {
                     "row" | "tr" | "table-row" | "mouse-area" | "alert-dialog-footer" | "dialog-footer" => RederivedLayout::Row,
@@ -1809,6 +1824,14 @@ fn prop<'a>(element: &'a WidgetElement, key: &str) -> Option<&'a str> {
         .iter()
         .rev()
         .find_map(|(name, value)| (name == key).then_some(value.as_str()))
+}
+
+fn selectable_prop(element: &WidgetElement, default: bool) -> bool {
+    match prop(element, "selectable") {
+        Some("false") => false,
+        Some("true") => true,
+        _ => default,
+    }
 }
 
 fn menu_label(element: &WidgetElement) -> &str {

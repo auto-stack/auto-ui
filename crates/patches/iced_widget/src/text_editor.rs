@@ -632,6 +632,7 @@ impl<Highlighter: text::Highlighter> operation::Focusable
     }
 
     fn focus(&mut self) {
+        crate::text::clear_active_display_text_selection();
         self.focus = Some(Focus::now());
     }
 
@@ -840,6 +841,7 @@ where
                         mouse::click::Kind::Triple => Action::SelectLine,
                     };
 
+                    crate::text::clear_active_display_text_selection();
                     state.focus = Some(Focus::now());
                     state.last_click = Some(click);
                     state.drag_click = Some(click.kind());

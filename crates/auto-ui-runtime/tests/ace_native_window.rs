@@ -153,11 +153,12 @@ fn p980_native_window_state_write_and_close_reopen() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// 复核反例（B-NATIVE-R）：多文本叶的属性对齐——带属性体叶与裸叶混排时
-/// style/selectable 逐叶对齐（zip 顺序错位即红）；无 selectable 的叶默认 false。
+/// 复核反例（B-NATIVE-R & PLAN-293 V-01）：多文本叶的属性对齐——带属性体叶与裸叶混排时
+/// style/selectable 逐叶对齐（zip 顺序错位即红）；无 selectable 的普通文本默认 true，
+/// 显式 `selectable: false` 保留关闭。
 #[test]
 fn p980_native_multi_leaf_props_align_by_declaration_order() {
-    const TWO: &str = concat!(
+    const THREE: &str = concat!(
         "node T {
 ",
         "    model {
@@ -172,17 +173,22 @@ fn p980_native_multi_leaf_props_align_by_declaration_order() {
 ",
         "        text \"fancy\" { style: \"text-2xl\", selectable: true }
 ",
+        "        text \"locked\" { selectable: false }
+",
         "    }
 ",
         "}
 ",
     );
-    let s = AceNativeSession::load(TWO, "two.at").expect("two-leaf source loads");
-    assert_eq!(s.snapshot.texts.len(), 2);
+    let s = AceNativeSession::load(THREE, "three.at").expect("three-leaf source loads");
+    assert_eq!(s.snapshot.texts.len(), 3);
     assert_eq!(s.snapshot.texts[0].value, "plain");
-    assert_eq!(s.snapshot.texts[0].selectable, false);
+    assert_eq!(s.snapshot.texts[0].selectable, true);
     assert_eq!(s.snapshot.texts[0].style, None);
     assert_eq!(s.snapshot.texts[1].value, "fancy");
     assert_eq!(s.snapshot.texts[1].selectable, true);
     assert_eq!(s.snapshot.texts[1].style.as_deref(), Some("text-2xl"));
+    assert_eq!(s.snapshot.texts[2].value, "locked");
+    assert_eq!(s.snapshot.texts[2].selectable, false);
+    assert_eq!(s.snapshot.texts[2].style, None);
 }

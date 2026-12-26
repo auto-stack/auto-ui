@@ -7180,27 +7180,43 @@ fn collect_local_elems(
 
                 // For text elements with a "text" prop and no extra styling/events,
                 // emit View::text("content") or View::text(format!(...)) directly.
+                // PLAN-293: preserve explicit `selectable: false` and dynamic bindings
+                // via `.with_selectable(...)` while keeping omitted/true clean (default true).
+                let selectable_suffix = self.selectable_suffix(props);
                 let literal_text_style = props.get("style").or_else(|| props.get("class"))
                     .map_or(true, |style| matches!(style, AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(_))));
                 if tag == "text" && children.is_empty() && events.is_empty() && literal_text_style {
-                    let style_count = props.keys().filter(|k| *k != "text").count();
+                    let style_count = props
+                        .keys()
+                        .filter(|k| *k != "text" && *k != "selectable")
+                        .count();
                     if style_count == 0 {
                         if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
                             props.get("text")
                         {
                             if s.contains("${") {
-                                return format!("View::text({})", self.interpolate_str(s));
+                                return format!(
+                                    "View::text({}){}",
+                                    self.interpolate_str(s),
+                                    selectable_suffix
+                                );
                             }
-                            return format!("View::text(\"{}\".to_string())", s);
+                            return format!("View::text(\"{}\".to_string()){}", s, selectable_suffix);
                         }
                         if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) =
                             props.get("text")
                         {
                             let name_str = name.as_str();
                             if self.is_loop_var(name_str) {
-                                return format!("View::text(format!(\"{{}}\", {}))", name_str);
+                                return format!(
+                                    "View::text(format!(\"{{}}\", {})){}",
+                                    name_str, selectable_suffix
+                                );
                             }
-                            return format!("View::text(format!(\"{{}}\", self.{}))", name_str);
+                            return format!(
+                                "View::text(format!(\"{{}}\", self.{})){}",
+                                name_str, selectable_suffix
+                            );
                         }
                     } else {
                         // Text with styling — collect classes and use View::text_styled
@@ -7221,13 +7237,13 @@ fn collect_local_elems(
                             let name_str = name.as_str();
                             if self.is_loop_var(name_str) {
                                 return format!(
-                                    "View::text_styled(format!(\"{{}}\", {}), \"{}\")",
-                                    name_str, class_str
+                                    "View::text_styled(format!(\"{{}}\", {}), \"{}\"){}",
+                                    name_str, class_str, selectable_suffix
                                 );
                             }
                             return format!(
-                                "View::text_styled(format!(\"{{}}\", self.{}), \"{}\")",
-                                name_str, class_str
+                                "View::text_styled(format!(\"{{}}\", self.{}), \"{}\"){}",
+                                name_str, class_str, selectable_suffix
                             );
                         }
                         if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
@@ -7235,14 +7251,15 @@ fn collect_local_elems(
                         {
                             if s.contains("${") {
                                 return format!(
-                                    "View::text_styled({}, \"{}\")",
+                                    "View::text_styled({}, \"{}\"){}",
                                     self.interpolate_str(s),
-                                    class_str
+                                    class_str,
+                                    selectable_suffix
                                 );
                             }
                             return format!(
-                                "View::text_styled(\"{}\".to_string(), \"{}\")",
-                                s, class_str
+                                "View::text_styled(\"{}\".to_string(), \"{}\"){}",
+                                s, class_str, selectable_suffix
                             );
                         }
                     }
@@ -9358,7 +9375,9 @@ fn collect_local_elems(
                                     Some(default) => format!("format!(\"{default} {{}}\", {user_style})"),
                                     None => user_style,
                                 };
-                                return format!("View::text_styled({content}, ({classes}).as_str())");
+                                return format!(
+                                    "View::text_styled({content}, ({classes}).as_str()){selectable_suffix}"
+                                );
                             }
                         }
                     }
@@ -9386,27 +9405,28 @@ fn collect_local_elems(
                     if let Some(ref name) = text_state_ref {
                         if self.is_loop_var(name) {
                             return format!(
-                                "View::text_styled(format!(\"{{}}\", {}), \"{}\")",
-                                name, style_str
+                                "View::text_styled(format!(\"{{}}\", {}), \"{}\"){}",
+                                name, style_str, selectable_suffix
                             );
                         }
                         return format!(
-                            "View::text_styled(format!(\"{{}}\", self.{}), \"{}\")",
-                            name, style_str
+                            "View::text_styled(format!(\"{{}}\", self.{}), \"{}\"){}",
+                            name, style_str, selectable_suffix
                         );
                     }
                     if let Some(label) = &text_prop {
                         // Check if text contains interpolation like ${.field}
                         if label.contains("${") {
                             return format!(
-                                "View::text_styled({}, \"{}\")",
+                                "View::text_styled({}, \"{}\"){}",
                                 self.interpolate_str(label),
-                                style_str
+                                style_str,
+                                selectable_suffix
                             );
                         }
                         return format!(
-                            "View::text_styled(\"{}\".to_string(), \"{}\")",
-                            label, style_str
+                            "View::text_styled(\"{}\".to_string(), \"{}\"){}",
+                            label, style_str, selectable_suffix
                         );
                     }
                     if let Some(ref text) = text_rust_expr {
@@ -9422,7 +9442,10 @@ fn collect_local_elems(
                         } else {
                             text.clone()
                         };
-                        return format!("View::text_styled({}, \"{}\")", text, style_str);
+                        return format!(
+                            "View::text_styled({}, \"{}\"){}",
+                            text, style_str, selectable_suffix
+                        );
                     }
                 }
 
@@ -9445,23 +9468,33 @@ fn collect_local_elems(
                     if let Some(ref name) = text_state_ref {
                         if let Some(default) = heading_default {
                             return format!(
-                                "View::text_styled(format!(\"{{}}\", self.{}), \"{}\")",
-                                name, default
+                                "View::text_styled(format!(\"{{}}\", self.{}), \"{}\"){}",
+                                name, default, selectable_suffix
                             );
                         }
-                        return format!("View::text(format!(\"{{}}\", self.{}))", name);
+                        return format!(
+                            "View::text(format!(\"{{}}\", self.{})){}",
+                            name, selectable_suffix
+                        );
                     }
                     if let Some(label) = &text_prop {
                         if let Some(default) = heading_default {
                             return format!(
-                                "View::text_styled(\"{}\".to_string(), \"{}\")",
-                                label, default
+                                "View::text_styled(\"{}\".to_string(), \"{}\"){}",
+                                label, default, selectable_suffix
                             );
                         }
                         if label.contains("${") {
-                            return format!("View::text({})", self.interpolate_str(label));
+                            return format!(
+                                "View::text({}){}",
+                                self.interpolate_str(label),
+                                selectable_suffix
+                            );
                         }
-                        return format!("View::text(\"{}\".to_string())", label);
+                        return format!(
+                            "View::text(\"{}\".to_string()){}",
+                            label, selectable_suffix
+                        );
                     }
                     if let Some(ref text) = text_rust_expr {
                         // Plan 407 R2: wrap self. references to avoid String move.
@@ -9471,9 +9504,12 @@ fn collect_local_elems(
                             text.clone()
                         };
                         if let Some(default) = heading_default {
-                            return format!("View::text_styled({}, \"{}\")", text, default);
+                            return format!(
+                                "View::text_styled({}, \"{}\"){}",
+                                text, default, selectable_suffix
+                            );
                         }
-                        return format!("View::text({})", text);
+                        return format!("View::text({}){}", text, selectable_suffix);
                     }
                     // Leaf tag without text content but no styling — e.g. avatar
                     // These go through the builder path
@@ -9627,8 +9663,12 @@ fn collect_local_elems(
                     }
 
                     let built = self.wrap_button_double_click(
-                        format!("{}.build(){}", builder,
-                            if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" }),
+                        format!(
+                            "{}.build(){}{}",
+                            builder,
+                            if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" },
+                            selectable_suffix
+                        ),
                         dbl_event,
                     );
                     Self::wrap_col_focus_keys(built, &col_key_bindings, col_on_focus.as_deref())
@@ -9725,8 +9765,12 @@ fn collect_local_elems(
                     }
 
                     let built = self.wrap_button_double_click(
-                        format!("{}.build(){}", builder,
-                            if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" }),
+                        format!(
+                            "{}.build(){}{}",
+                            builder,
+                            if matches!(view_fn, "col" | "row") { ".with_overflow_scroll()" } else { "" },
+                            selectable_suffix
+                        ),
                         dbl_event,
                     );
                     Self::wrap_col_focus_keys(built, &col_key_bindings, col_on_focus.as_deref())
@@ -13012,6 +13056,23 @@ fn collect_local_elems(
     /// View IR builder 方法面）；真未知仍显式拒绝（PLAN-027 原则不
     /// 回退），拒绝文案补 `on <kind>` 上下文。复合族 props 由族降层臂
     /// 消费，不经此门。
+    /// PLAN-293: emit `.with_selectable(...)` only when `selectable` is explicitly
+    /// set to `false` or a dynamic expression; omitted/`true` rely on default `true`.
+    fn selectable_suffix(&self, props: &std::collections::HashMap<String, AuraPropValue>) -> String {
+        match props.get("selectable") {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(false))) => {
+                ".with_selectable(false)".to_string()
+            }
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true))) | None => {
+                String::new()
+            }
+            Some(AuraPropValue::Expr(expr)) => {
+                format!(".with_selectable({})", self.ast_expr_to_rust(expr))
+            }
+            Some(_) => String::new(),
+        }
+    }
+
     fn add_prop_to_builder(
         &self,
         builder: &str,
@@ -13078,6 +13139,7 @@ fn collect_local_elems(
                     }
                     "padding" => format!("{}.padding({})", builder, value_str),
                     "spacing" => format!("{}.spacing({})", builder, value_str),
+                    "selectable" => builder.to_string(),
                     // PLAN-039 T-04（台账 M7-c「缺口即发现即修」）：`key:` =
                     // Vue 轨 reconciliation 提示词（kanban/klondike for 循环
                     // 惯用）——a2r 编译轨无 diff/reconcile 面，认知且双轨

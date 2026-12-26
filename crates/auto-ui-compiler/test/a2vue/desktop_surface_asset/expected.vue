@@ -303,7 +303,7 @@ onMounted(() => {
                         </div>
                       </template>
 </div>
-                    <span :class="(__desktop_bg == '' ? 'text-xs text-white truncate w-full text-center rounded-md bg-black/30' : ((__desktop_label_dark == '1' ? 'text-xs text-white truncate w-full text-center' : 'text-xs text-foreground truncate w-full text-center')))">{{ e.label }}</span>
+                    <span :class="(__desktop_bg == '' ? 'text-xs text-white truncate w-full text-center rounded-md bg-black/30' : ((__desktop_label_dark == '1' ? 'text-xs text-white truncate w-full text-center' : 'text-xs text-foreground truncate w-full text-center')))" style="user-select: text">{{ e.label }}</span>
                     <template v-if="launching == e.id">
                       <div class="absolute top-0.5 right-1 w-1.5 h-1.5 rounded-full bg-muted-foreground" />
                     </template>
@@ -327,13 +327,13 @@ onMounted(() => {
           <div class="flex flex-col w-44 gap-1">
             <div class="flex flex-row items-center gap-2 px-2 h-8">
               <input class="w-4 h-4" type="checkbox" :checked="__wm_dashboard == '1'" @click="ToggleDashboardBlank" />
-              <span class="text-sm text-foreground">桌面小组件</span>
+              <span class="text-sm text-foreground" style="user-select: text">桌面小组件</span>
             </div>
             <Button variant="ghost" class="w-full h-8 px-2 text-sm text-left rounded-md bg-transparent text-foreground hover:bg-primary/10" @click="MenuWallpaperBlank" :key="'Button-4'">更换壁纸…</Button>
             <Button variant="ghost" class="w-full h-8 px-2 text-sm text-left rounded-md bg-transparent text-foreground hover:bg-primary/10" @click="OpenSettingsBlank" :key="'Button-5'">显示设置</Button>
             <Button variant="ghost" class="w-full h-8 px-2 text-sm text-left rounded-md bg-transparent text-foreground hover:bg-primary/10" @click="ThemeDarkBlank" :key="'Button-6'">深色主题</Button>
             <Button variant="ghost" class="w-full h-8 px-2 text-sm text-left rounded-md bg-transparent text-foreground hover:bg-primary/10" @click="ThemeLightBlank" :key="'Button-7'">浅色主题</Button>
-            <span class="text-xs text-muted-foreground px-2 pt-1">主题包（跟随/覆盖）</span>
+            <span class="text-xs text-muted-foreground px-2 pt-1" style="user-select: text">主题包（跟随/覆盖）</span>
             <div class="flex flex-row gap-1 px-1">
               <Button variant="ghost" class="h-7 px-2 text-xs rounded-md bg-transparent text-foreground hover:bg-primary/10" @click="ThemeAutoLight" :key="'Button-8'">Auto 浅</Button>
               <Button variant="ghost" class="h-7 px-2 text-xs rounded-md bg-transparent text-foreground hover:bg-primary/10" @click="ThemeAutoDark" :key="'Button-9'">Auto 深</Button>
@@ -345,10 +345,10 @@ onMounted(() => {
               <Button variant="ghost" class="h-7 px-2 text-xs rounded-md bg-transparent text-foreground hover:bg-primary/10" @click="ThemeSolarizedSystem" :key="'Button-13'">Solarized 系统</Button>
             </div>
             <template v-if="__theme_status != ''">
-              <span class="text-xs text-muted-foreground px-2 pt-1">{{ __theme_status }}</span>
+              <span class="text-xs text-muted-foreground px-2 pt-1" style="user-select: text">{{ __theme_status }}</span>
             </template>
             <template v-if="__theme_error != ''">
-              <span class="text-xs text-destructive px-2 pb-1">{{ __theme_error }}</span>
+              <span class="text-xs text-destructive px-2 pb-1" style="user-select: text">{{ __theme_error }}</span>
             </template>
             <Button variant="ghost" class="w-full h-8 px-2 text-sm text-left rounded-md bg-transparent text-muted-foreground hover:bg-primary/10" @click="ResetIconsBlank" :key="'Button-14'">恢复默认图标</Button>
           </div>
@@ -359,7 +359,7 @@ onMounted(() => {
         <template v-if="__wp_picker == '1'">
           <div class="flex flex-row w-full items-center gap-2">
             <LucideImage class="w-4 h-4 text-muted-foreground" />
-            <span class="text-xs text-muted-foreground flex-1 truncate">{{ __wp_dir }}</span>
+            <span class="text-xs text-muted-foreground flex-1 truncate" style="user-select: text">{{ __wp_dir }}</span>
             <Button variant="ghost" class="h-7 px-3 text-xs rounded-lg bg-muted text-muted-foreground hover:bg-primary/10" @click="PickerBrowse" :key="'Button-15'">浏览…</Button>
             <Button variant="ghost" class="h-7 w-7 px-0 rounded-lg text-muted-foreground hover:bg-primary/10" @click="PickerDismiss" :key="'Button-16'">
               <LucideX class="h-4 w-4" />            </Button>
@@ -375,7 +375,7 @@ onMounted(() => {
                   </div>
                 </div>
                 <div class="flex flex-row w-[120px] items-center justify-between">
-                  <span class="text-[10px] text-muted-foreground truncate">{{ e.name }}</span>
+                  <span class="text-[10px] text-muted-foreground truncate" style="user-select: text">{{ e.name }}</span>
                   <Button variant="ghost" class="h-5 px-1 text-[10px] rounded-md bg-transparent text-muted-foreground hover:bg-primary/10" @click="PickerPreview(e.path)" :key="'Button-18-' + (((e as any)?.id ?? e))">预览</Button>
                 </div>
               </div>

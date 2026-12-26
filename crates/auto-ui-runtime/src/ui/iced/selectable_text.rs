@@ -33,6 +33,14 @@ const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_milli
 /// 双击判定位移阈值(逻辑像素):超过视为重新按下。
 const DOUBLE_CLICK_SLOP: f32 = 4.0;
 
+// PLAN-293 §5.2: 与 `iced_widget::text::rich` 和 `TextInput` 共用同一份单窗口活动所有者原子，
+// 保证任意时刻全窗最多只有一个 `SelectableText` 或 `Rich` 持有活动显示文字选区，
+// 且输入框获焦时立即清空显示文字选区。
+pub use iced::widget::text::{
+    allocate_display_text_owner, claim_display_text_owner, clear_active_display_text_selection,
+    is_active_display_text_owner, release_display_text_owner,
+};
+
 /// 可选文本 widget。参数面与 `iced::widget::Text` 对齐(渲染面子集:
 /// size/font/color/width/height/align/line_height/shaping/wrapping)。
 #[derive(Debug, Clone)]
@@ -40,6 +48,10 @@ pub struct SelectableText {
     content: String,
     format: Format<Font>,
     color: Option<Color>,
+    /// PLAN-293 V-03: 可选稳定实例身份；同位置同文换实例时也作废旧选区。
+    instance_id: Option<u64>,
+    /// PLAN-293 §5.2: 保护策略（密码/受限内容），优先级高于显式 selectable: true。
+    protected: bool,
 }
 
 impl SelectableText {
@@ -48,7 +60,19 @@ impl SelectableText {
             content: content.into(),
             format: Format::default(),
             color: None,
+            instance_id: None,
+            protected: false,
         }
+    }
+
+    pub fn instance_id(mut self, id: u64) -> Self {
+        self.instance_id = Some(id);
+        self
+    }
+
+    pub fn protected(mut self, protected: bool) -> Self {
+        self.protected = protected;
+        self
     }
 
     pub fn size(mut self, size: impl Into<Pixels>) -> Self {
@@ -116,25 +140,37 @@ impl SelectableText {
         )
     }
 
-    /// 鼠标手势。`local` = 光标相对 widget 原点坐标(无可用时 None);
-    /// `anchor` = 段落绘制锚点(local - anchor = 段落局部坐标);
-    /// `bounds` = widget 界。返回是否捕获。
+    /// 鼠标手势。`cursor_pos` = 窗口坐标系下的光标位置（与 `bounds`/`anchor` 同系，
+    /// PLAN-293 V-02 修正此前在 update + handle_mouse 重复扣减 `bounds.x/y` 的缺陷）；
+    /// `anchor` = 段落绘制锚点（窗口坐标系，`cursor_pos - anchor` 即段落局部坐标）；
+    /// `bounds` = widget 界（窗口坐标系）。返回是否捕获。
     fn handle_mouse(
         &self,
         state: &mut State,
         event: &mouse::Event,
-        local: Option<Point>,
+        cursor_pos: Option<Point>,
         anchor: Point,
         bounds: Rectangle,
     ) -> bool {
+        state.sync_content(&self.content, self.instance_id, self.protected);
+        if self.protected {
+            return false;
+        }
         match event {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
-                let Some(p) = local else { return false };
+                let Some(p) = cursor_pos else {
+                    return false;
+                };
                 if !bounds.contains(p) {
+                    if state.active || !state.selection.is_empty() || state.dragging {
+                        state.invalidate_selection(true);
+                    }
                     return false;
                 }
                 let para = Point::new(p.x - anchor.x, p.y - anchor.y);
                 let g = Self::hit_at(state, para).min(self.content.len());
+                claim_display_text_owner(state.owner_id);
+                state.active = true;
                 // 双击判定:窗口内 + 近位点。
                 let now = std::time::Instant::now();
                 let is_double = state
@@ -152,20 +188,25 @@ impl SelectableText {
                     state.selection.anchor = g;
                     state.selection.head = g;
                 }
+                state.selection_rev = state.content_rev;
                 state.dragging = true;
                 state.last_click = Some((now, p));
                 true
             }
-            // CursorMoved 的事件坐标即新位置(iced 的 cursor.position() 在
+            // CursorMoved 的事件坐标即新窗口坐标(iced 的 cursor.position() 在
             // 事件分发时仍为移动前的旧值——单步跳变时选区会恒空)。
             mouse::Event::CursorMoved { position } => {
                 if !state.dragging {
                     return false;
                 }
-                let p = Point::new(position.x - bounds.x, position.y - bounds.y);
-                let para = Point::new(p.x - anchor.x, p.y - anchor.y);
+                if !state.active || !is_active_display_text_owner(state.owner_id) {
+                    state.invalidate_selection(true);
+                    return false;
+                }
+                let para = Point::new(position.x - anchor.x, position.y - anchor.y);
                 let g = Self::hit_at(state, para).min(self.content.len());
                 state.selection.extend_to(g);
+                state.selection_rev = state.content_rev;
                 true
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
@@ -180,34 +221,126 @@ impl SelectableText {
         }
     }
 
-    /// 键盘手势:Ctrl+C 复制(捕获);Esc 清选区(不捕获,不夺全局流)。
+    /// 供右键菜单与键盘快捷键共用的「全选当前块」入口（PLAN-293 §5.2）。
+    pub fn apply_context_select_all(&self, state: &mut State) -> bool {
+        state.sync_content(&self.content, self.instance_id, self.protected);
+        if self.protected || self.content.is_empty() {
+            return false;
+        }
+        claim_display_text_owner(state.owner_id);
+        state.active = true;
+        state.selection.select_all(&self.content);
+        state.selection_rev = state.content_rev;
+        true
+    }
+
+    /// 供右键菜单与 Ctrl/Cmd+C 共用的「复制当前选区」入口（PLAN-293 §5.2）。
+    /// 复制前再次核对所有权、内容修订、原文与 UTF-8 边界；任何校验失败零写入。
+    pub fn apply_context_copy(&self, state: &mut State, clipboard: &mut dyn Clipboard) -> bool {
+        state.sync_content(&self.content, self.instance_id, self.protected);
+        if self.protected
+            || !state.active
+            || !is_active_display_text_owner(state.owner_id)
+            || state.selection.is_empty()
+            || state.selection_rev != state.content_rev
+            || state.last_content != self.content
+        {
+            return false;
+        }
+        if let Some(slice) = state.selection.selected_text_checked(&self.content) {
+            clipboard.write(iced::advanced::clipboard::Kind::Standard, slice.to_owned());
+            true
+        } else {
+            state.invalidate_selection(false);
+            false
+        }
+    }
+
+    /// 键盘手势（PLAN-293 §5.2）:
+    /// - Ctrl/Cmd+A：当前块为活动目标时全选当前块（捕获）；
+    /// - Ctrl/Cmd+C：当前块有有效非空选区时写一次剪贴板（捕获）；
+    /// - Shift+方向键/Home/End：活动目标内按字素簇边界扩选（捕获）；
+    /// - Esc：有选区时首个 Esc 仅清选区并捕获；无选区时不捕获，交还弹层/全局流。
     fn handle_keyboard(
         &self,
         state: &mut State,
         event: &keyboard::Event,
         clipboard: &mut dyn Clipboard,
     ) -> bool {
+        state.sync_content(&self.content, self.instance_id, self.protected);
+        if self.protected {
+            return false;
+        }
         match event {
             keyboard::Event::KeyPressed {
                 key: Key::Character(c),
                 modifiers,
                 ..
-            } if c.as_str().eq_ignore_ascii_case("c")
-                && modifiers.control()
-                && !state.selection.is_empty() =>
+            } if c.as_str().eq_ignore_ascii_case("a")
+                && (modifiers.command() || modifiers.control())
+                && !modifiers.alt()
+                && !modifiers.shift()
+                && state.active
+                && is_active_display_text_owner(state.owner_id)
+                && !self.content.is_empty() =>
             {
-                clipboard.write(
-                    iced::advanced::clipboard::Kind::Standard,
-                    state.selection.selected_text(&self.content).to_owned(),
-                );
+                state.selection.select_all(&self.content);
+                state.selection_rev = state.content_rev;
                 true
+            }
+            keyboard::Event::KeyPressed {
+                key: Key::Character(c),
+                modifiers,
+                ..
+            } if c.as_str().eq_ignore_ascii_case("c")
+                && (modifiers.command() || modifiers.control())
+                && !modifiers.alt()
+                && !modifiers.shift() =>
+            {
+                self.apply_context_copy(state, clipboard)
             }
             keyboard::Event::KeyPressed {
                 key: Key::Named(key::Named::Escape),
                 ..
             } if !state.selection.is_empty() => {
                 state.selection.clear();
-                false
+                true
+            }
+            keyboard::Event::KeyPressed {
+                key: Key::Named(named),
+                modifiers,
+                ..
+            } if modifiers.shift()
+                && !modifiers.control()
+                && !modifiers.command()
+                && !modifiers.alt()
+                && state.active
+                && is_active_display_text_owner(state.owner_id)
+                && !self.content.is_empty() =>
+            {
+                match named {
+                    key::Named::ArrowLeft => {
+                        state.selection.extend_prev(&self.content);
+                        state.selection_rev = state.content_rev;
+                        true
+                    }
+                    key::Named::ArrowRight => {
+                        state.selection.extend_next(&self.content);
+                        state.selection_rev = state.content_rev;
+                        true
+                    }
+                    key::Named::Home => {
+                        state.selection.extend_home();
+                        state.selection_rev = state.content_rev;
+                        true
+                    }
+                    key::Named::End => {
+                        state.selection.extend_end(&self.content);
+                        state.selection_rev = state.content_rev;
+                        true
+                    }
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -217,27 +350,87 @@ impl SelectableText {
 /// Widget 本地状态(进 iced widget Tree,G2:不进桌面会话)。
 #[derive(Debug)]
 pub struct State {
+    /// 单窗口唯一活动所有者 ID（PLAN-293 §5.2）。
+    pub owner_id: u64,
+    /// 当前块是否为活动文字选择目标。
+    pub active: bool,
     /// 绘制 + 命中共用的 Plain paragraph(与 `text` widget 同型同参)。
     pub paragraph: Plain<GraphicsParagraph>,
     /// 选区状态机(全局字节偏移)。
     pub selection: Selection,
+    /// 内容修订号（原文或实例变化时递增，纯重排不变）。
+    pub content_rev: u64,
+    /// 建立当前选区时的内容修订号（与 `content_rev` 不等即视为过期）。
+    pub selection_rev: u64,
     /// 逻辑行首的字节偏移表(cosmic 按 \n/\r\n/\r 切行、行文本不含结尾符)。
     pub line_starts: Vec<usize>,
-    /// 上次 shaping 的内容(layout 时内容变化则重算 line_starts)。
+    /// 上次 shaping 的内容(layout/update 变化则清选区并重算 line_starts)。
     pub last_content: String,
+    /// 上次绑定的实例身份（同位置同文换实例时失效旧选区）。
+    pub last_instance_id: Option<u64>,
     /// 拖选中(ButtonPressed 置位、ButtonReleased 复位)。
     pub dragging: bool,
-    /// 上次单击的(时刻, widget 局部坐标)——双击判定。
+    /// 上次单击的(时刻, 窗口坐标)——双击判定。
     pub last_click: Option<(std::time::Instant, Point)>,
+}
+
+impl State {
+    /// 清理选区、拖动和双击状态；`deactivate` 为真时同步放弃活动目标。
+    pub fn invalidate_selection(&mut self, deactivate: bool) {
+        self.selection.clear();
+        self.dragging = false;
+        self.last_click = None;
+        if deactivate {
+            self.active = false;
+            release_display_text_owner(self.owner_id);
+        }
+    }
+
+    /// 同步内容与实例身份：原文改变、实例改变或开启保护策略时立即撤销旧选区与拖动态；
+    /// 若另一显示文字目标已抢占窗口唯一所有权，同步清本块选区。
+    /// 原文与实例均未变（纯重排/尺寸变化）时保留选区与修订号。
+    pub fn sync_content(&mut self, content: &str, instance_id: Option<u64>, protected: bool) {
+        let content_changed = self.last_content != content;
+        let instance_changed = self.last_instance_id != instance_id;
+        if protected {
+            if self.active || !self.selection.is_empty() || self.dragging {
+                self.invalidate_selection(true);
+            }
+            if content_changed {
+                self.line_starts = line_starts(content);
+                self.last_content.clear();
+                self.last_content.push_str(content);
+                self.content_rev = self.content_rev.wrapping_add(1);
+            }
+            self.last_instance_id = instance_id;
+            return;
+        }
+        if content_changed || instance_changed {
+            self.line_starts = line_starts(content);
+            self.last_content.clear();
+            self.last_content.push_str(content);
+            self.last_instance_id = instance_id;
+            self.content_rev = self.content_rev.wrapping_add(1);
+            self.invalidate_selection(instance_changed);
+        }
+        if self.active && !is_active_display_text_owner(self.owner_id) {
+            self.invalidate_selection(true);
+        }
+    }
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
+            owner_id: allocate_display_text_owner(),
+            active: false,
             paragraph: Plain::default(),
             selection: Selection::new(),
+            content_rev: 0,
+            selection_rev: 0,
             line_starts: vec![0],
             last_content: String::new(),
+            last_instance_id: None,
             dragging: false,
             last_click: None,
         }
@@ -256,6 +449,16 @@ where
         tree::State::new(State::default())
     }
 
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        operation.text(None, layout.bounds(), &self.content);
+    }
+
     fn size(&self) -> Size<Length> {
         Size {
             width: self.format.width,
@@ -270,10 +473,7 @@ where
         limits: &iced::advanced::layout::Limits,
     ) -> iced::advanced::layout::Node {
         let state = tree.state.downcast_mut::<State>();
-        if state.last_content != self.content {
-            state.line_starts = line_starts(&self.content);
-            state.last_content = self.content.clone();
-        }
+        state.sync_content(&self.content, self.instance_id, self.protected);
         text_widget::layout(
             &mut state.paragraph,
             renderer,
@@ -302,8 +502,15 @@ where
             paragraph.align_y(),
         );
 
-        // 1) 选区高亮(先画,文本覆盖其上)。
-        if !state.selection.is_empty() {
+        // 1) 选区高亮(先画,文本覆盖其上)——仅当所有权、修订与原文全部有效时绘制。
+        if !self.protected
+            && state.active
+            && is_active_display_text_owner(state.owner_id)
+            && !state.selection.is_empty()
+            && state.selection_rev == state.content_rev
+            && state.last_content == self.content
+            && state.last_instance_id == self.instance_id
+        {
             let color = selection_color();
             for rect in selection_rects(
                 paragraph.buffer(),
@@ -332,9 +539,9 @@ where
         );
     }
 
-    /// 步骤 5:手势集接线。鼠标事件在 widget 界内捕获(拖选/双击/单击
-    /// 清除);Ctrl+C 有选区时捕获并写剪贴板;Esc 清选区但不捕获(不夺
-    /// 全局 Esc 流,弹层/对话框语义不受影响)。
+    /// PLAN-293 手势集接线：窗口坐标系单次命中、单窗口唯一活动目标、
+    /// Ctrl/Cmd+A 限当前块、Ctrl/Cmd+C 校验修订后单次复制、首个 Esc 仅清选区并捕获、
+    /// 窗口失焦清选区。
     fn update(
         &mut self,
         tree: &mut Tree,
@@ -348,6 +555,7 @@ where
     ) {
         let bounds = layout.bounds();
         let state = tree.state.downcast_mut::<State>();
+        state.sync_content(&self.content, self.instance_id, self.protected);
 
         let anchor = {
             let paragraph = state.paragraph.raw();
@@ -360,12 +568,15 @@ where
 
         let captured = match event {
             Event::Mouse(mouse_event) => {
-                let local = cursor
-                    .position()
-                    .map(|p| Point::new(p.x - bounds.x, p.y - bounds.y));
-                self.handle_mouse(state, mouse_event, local, anchor, bounds)
+                self.handle_mouse(state, mouse_event, cursor.position(), anchor, bounds)
             }
             Event::Keyboard(kb_event) => self.handle_keyboard(state, kb_event, clipboard),
+            Event::Window(iced::window::Event::Unfocused) => {
+                if state.active || !state.selection.is_empty() || state.dragging {
+                    state.invalidate_selection(true);
+                }
+                false
+            }
             _ => false,
         };
         if captured {
@@ -381,7 +592,7 @@ where
         _viewport: &Rectangle,
         _renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
+        if !self.protected && cursor.is_over(layout.bounds()) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::default()
@@ -789,20 +1000,28 @@ mod tests {
     }
 
     #[test]
-    fn text_selection_esc_clears_non_capturing() {
+    fn text_selection_esc_first_captures_second_passes_through() {
         let w = SelectableText::new(W);
         let mut state = shaped_state(W);
         press(&w, &mut state, 40.0, 8.0);
         press(&w, &mut state, 41.0, 8.0); // 词选
         assert!(!state.selection.is_empty());
         let mut cb = TestClipboard::default();
-        let captured = w.handle_keyboard(
+        // PLAN-293 §5.2: 首个 Esc 有选区时只清选区并捕获，再按交还弹层。
+        let first = w.handle_keyboard(
             &mut state,
             &kp(Key::Named(key::Named::Escape), Default::default()),
             &mut cb,
         );
-        assert!(!captured, "Esc must NOT capture (global flows keep it)");
+        assert!(first, "first Esc with selection must capture to clear only selection");
         assert!(state.selection.is_empty(), "Esc clears selection");
+
+        let second = w.handle_keyboard(
+            &mut state,
+            &kp(Key::Named(key::Named::Escape), Default::default()),
+            &mut cb,
+        );
+        assert!(!second, "second Esc with empty selection must pass through to modal/global");
     }
 
     #[test]
@@ -955,5 +1174,310 @@ mod tests {
                 .any(|s| matches!(s, iced::event::Status::Captured)),
             "Ctrl+C with selection must be captured: {with_sel:?}"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // PLAN-293 V-02 / V-03 / V-04 / V-05 回归测试（非原点命中、换文失效、
+    // Ctrl+A 块级全选、Shift+方向键、单窗口唯一所有者、窗口失焦、保护策略）。
+    // ------------------------------------------------------------------
+
+    #[derive(Default)]
+    struct CountingClipboard {
+        writes: Vec<String>,
+    }
+    impl iced::advanced::Clipboard for CountingClipboard {
+        fn read(&self, _kind: iced::advanced::clipboard::Kind) -> Option<String> {
+            self.writes.last().cloned()
+        }
+        fn write(&mut self, _kind: iced::advanced::clipboard::Kind, contents: String) {
+            self.writes.push(contents);
+        }
+    }
+
+    #[test]
+    fn p293_v02_non_origin_offsets_select_identical_substring_forward_and_backward() {
+        let sample = "hello world hello";
+        let mut baseline_fwd: Option<String> = None;
+
+        for (ox, oy) in [(0.0f32, 0.0f32), (100.0, 80.0), (100.0, 0.0), (0.0, 80.0)] {
+            let bounds = Rectangle::new(Point::new(ox, oy), Size::new(160.0, 24.0));
+            let anchor = Point::new(ox, oy);
+
+            // Forward drag: local (10, 10) -> (68, 10)
+            let w = SelectableText::new(sample).size(16).width(160).height(24);
+            let mut st_fwd = shaped_state(sample);
+            assert!(w.handle_mouse(
+                &mut st_fwd,
+                &mouse::Event::ButtonPressed(mouse::Button::Left),
+                Some(Point::new(ox + 10.0, oy + 10.0)),
+                anchor,
+                bounds,
+            ));
+            assert!(w.handle_mouse(
+                &mut st_fwd,
+                &mouse::Event::CursorMoved {
+                    position: Point::new(ox + 68.0, oy + 10.0),
+                },
+                Some(Point::new(ox + 68.0, oy + 10.0)),
+                anchor,
+                bounds,
+            ));
+            assert!(w.handle_mouse(
+                &mut st_fwd,
+                &mouse::Event::ButtonReleased(mouse::Button::Left),
+                Some(Point::new(ox + 68.0, oy + 10.0)),
+                anchor,
+                bounds,
+            ));
+            let mut cb = CountingClipboard::default();
+            assert!(w.handle_keyboard(
+                &mut st_fwd,
+                &kp(Key::Character("c".into()), keyboard::Modifiers::CTRL),
+                &mut cb,
+            ));
+            assert_eq!(cb.writes.len(), 1, "exactly one clipboard write at ({ox},{oy})");
+            let copied = cb.writes[0].clone();
+            assert!(!copied.is_empty(), "non-empty selection at ({ox},{oy})");
+            if let Some(ref base) = baseline_fwd {
+                assert_eq!(&copied, base, "offset ({ox},{oy}) must match origin selection");
+            } else {
+                baseline_fwd = Some(copied.clone());
+            }
+
+            // Highlight rects must be anchored at (ox, oy).
+            let rects = selection_rects(
+                st_fwd.paragraph.raw().buffer(),
+                &st_fwd.selection,
+                &st_fwd.line_starts,
+                anchor,
+            );
+            assert!(!rects.is_empty());
+            assert!(
+                rects[0].x >= ox && rects[0].x <= ox + 160.0 && rects[0].y >= oy && rects[0].y <= oy + 24.0,
+                "highlight rect must track widget offset ({ox},{oy}), got {:?}",
+                rects[0]
+            );
+
+            // Backward drag: local (68, 10) -> (10, 10) must select the exact same text.
+            let mut st_bwd = shaped_state(sample);
+            assert!(w.handle_mouse(
+                &mut st_bwd,
+                &mouse::Event::ButtonPressed(mouse::Button::Left),
+                Some(Point::new(ox + 68.0, oy + 10.0)),
+                anchor,
+                bounds,
+            ));
+            assert!(w.handle_mouse(
+                &mut st_bwd,
+                &mouse::Event::CursorMoved {
+                    position: Point::new(ox + 10.0, oy + 10.0),
+                },
+                Some(Point::new(ox + 10.0, oy + 10.0)),
+                anchor,
+                bounds,
+            ));
+            assert!(w.handle_mouse(
+                &mut st_bwd,
+                &mouse::Event::ButtonReleased(mouse::Button::Left),
+                Some(Point::new(ox + 10.0, oy + 10.0)),
+                anchor,
+                bounds,
+            ));
+            let mut cb_bwd = CountingClipboard::default();
+            assert!(w.handle_keyboard(
+                &mut st_bwd,
+                &kp(Key::Character("c".into()), keyboard::Modifiers::CTRL),
+                &mut cb_bwd,
+            ));
+            assert_eq!(cb_bwd.writes, vec![copied]);
+        }
+    }
+
+    #[test]
+    fn p293_v02_simulator_padded_container_offsets_hit_and_ctrl_a_c() {
+        use iced::widget::container;
+        use iced_test::simulator;
+
+        for (ox, oy) in [(0.0f32, 0.0f32), (100.0, 80.0), (100.0, 0.0), (0.0, 80.0)] {
+            let ui: iced::Element<'static, (), iced::Theme, iced::Renderer> = container(
+                SelectableText::new("hello world hello")
+                    .size(16)
+                    .width(160)
+                    .height(24),
+            )
+            .padding(iced::Padding {
+                top: oy,
+                left: ox,
+                right: 0.0,
+                bottom: 0.0,
+            })
+            .into();
+            let mut sim = simulator(ui);
+            sim.point_at(Point::new(ox + 10.0, oy + 10.0));
+            let drag = sim.simulate([
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                iced::Event::Mouse(mouse::Event::CursorMoved {
+                    position: Point::new(ox + 68.0, oy + 10.0),
+                }),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ]);
+            assert!(
+                drag.iter().all(|s| matches!(s, iced::event::Status::Captured)),
+                "all drag events must be captured at offset ({ox},{oy}): {drag:?}"
+            );
+
+            let copy_status = sim.simulate([iced::Event::Keyboard(kp(
+                Key::Character("c".into()),
+                keyboard::Modifiers::CTRL,
+            ))]);
+            assert!(
+                matches!(copy_status.as_slice(), [iced::event::Status::Captured]),
+                "Ctrl+C must capture at offset ({ox},{oy}): {copy_status:?}"
+            );
+
+            let sel_all_status = sim.simulate([iced::Event::Keyboard(kp(
+                Key::Character("a".into()),
+                keyboard::Modifiers::CTRL,
+            ))]);
+            assert!(
+                matches!(sel_all_status.as_slice(), [iced::event::Status::Captured]),
+                "Ctrl+A must capture active block at offset ({ox},{oy}): {sel_all_status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn p293_v03_content_swap_and_instance_reuse_invalidate_without_panic_or_stale_copy() {
+        // Reproduces V-03: select "hello", then swap to "a", "中文", "other", or same-text new instance.
+        for (label, next_text, next_instance) in [
+            ("shorter_ascii", "a", Some(1u64)),
+            ("utf8_mid_byte", "中文", Some(1u64)),
+            ("equal_len_swap", "other", Some(1u64)),
+            ("same_text_new_instance", "hello", Some(2u64)),
+        ] {
+            let w1 = SelectableText::new("hello").instance_id(1);
+            let mut state = shaped_state("hello");
+            state.last_instance_id = Some(1);
+            assert!(w1.apply_context_select_all(&mut state));
+            let mut cb = CountingClipboard::default();
+            cb.writes.push("SENTINEL".to_string());
+            assert!(w1.handle_keyboard(
+                &mut state,
+                &kp(Key::Character("c".into()), keyboard::Modifiers::CTRL),
+                &mut cb,
+            ));
+            assert_eq!(cb.writes.last().map(String::as_str), Some("hello"));
+            let before_count = cb.writes.len();
+
+            // Rebuild with mutated text or new instance_id reusing the same State slot.
+            let w2 = SelectableText::new(next_text).instance_id(next_instance.unwrap());
+            let captured = w2.handle_keyboard(
+                &mut state,
+                &kp(Key::Character("c".into()), keyboard::Modifiers::CTRL),
+                &mut cb,
+            );
+            assert!(
+                !captured,
+                "{label}: stale selection must not be copied after content/instance change"
+            );
+            assert_eq!(
+                cb.writes.len(),
+                before_count,
+                "{label}: clipboard must have ZERO new writes"
+            );
+            assert!(state.selection.is_empty(), "{label}: old selection must be cleared");
+            assert!(!state.dragging, "{label}: dragging must be cleared");
+        }
+    }
+
+    #[test]
+    fn p293_v03_pure_relayout_preserves_selection_and_copy() {
+        let w = SelectableText::new("hello world").instance_id(42);
+        let mut state = shaped_state("hello world");
+        state.last_instance_id = Some(42);
+        assert!(w.apply_context_select_all(&mut state));
+        let rev_before = state.content_rev;
+        // Pure relayout (same content, same instance_id) must NOT bump rev or clear selection.
+        state.sync_content("hello world", Some(42), false);
+        assert_eq!(state.content_rev, rev_before);
+        assert!(!state.selection.is_empty());
+        let mut cb = CountingClipboard::default();
+        assert!(w.handle_keyboard(
+            &mut state,
+            &kp(Key::Character("c".into()), keyboard::Modifiers::CTRL),
+            &mut cb,
+        ));
+        assert_eq!(cb.writes, vec!["hello world"]);
+    }
+
+    #[test]
+    fn p293_v04_single_active_owner_ctrl_a_scoped_shift_arrow_and_protected_block() {
+        let w_a = SelectableText::new("alpha block");
+        let w_b = SelectableText::new("beta block");
+        let mut st_a = shaped_state("alpha block");
+        let mut st_b = shaped_state("beta block");
+
+        // Inactive block must NOT capture Ctrl+A.
+        let mut cb = CountingClipboard::default();
+        assert!(!w_a.handle_keyboard(
+            &mut st_a,
+            &kp(Key::Character("a".into()), keyboard::Modifiers::CTRL),
+            &mut cb,
+        ));
+
+        // Clicking A makes A active -> Ctrl+A selects ONLY A.
+        assert!(press(&w_a, &mut st_a, 5.0, 8.0));
+        assert!(release(&w_a, &mut st_a));
+        assert!(w_a.handle_keyboard(
+            &mut st_a,
+            &kp(Key::Character("a".into()), keyboard::Modifiers::CTRL),
+            &mut cb,
+        ));
+        assert_eq!(st_a.selection.selected_text("alpha block"), "alpha block");
+        assert!(st_b.selection.is_empty());
+
+        // Clicking B transfers single active ownership to B and invalidates A.
+        assert!(press(&w_b, &mut st_b, 5.0, 8.0));
+        assert!(release(&w_b, &mut st_b));
+        assert!(w_b.handle_keyboard(
+            &mut st_b,
+            &kp(Key::Character("a".into()), keyboard::Modifiers::CTRL),
+            &mut cb,
+        ));
+        assert!(!w_a.handle_keyboard(
+            &mut st_a,
+            &kp(Key::Character("c".into()), keyboard::Modifiers::CTRL),
+            &mut cb,
+        ));
+        assert!(st_a.selection.is_empty());
+        assert!(w_b.handle_keyboard(
+            &mut st_b,
+            &kp(Key::Character("c".into()), keyboard::Modifiers::CTRL),
+            &mut cb,
+        ));
+        assert_eq!(cb.writes, vec!["beta block"]);
+
+        // Shift+ArrowRight extends by grapheme cluster without splitting combining accent.
+        let w_c = SelectableText::new("cafe\u{0301}");
+        let mut st_c = shaped_state("cafe\u{0301}");
+        assert!(press(&w_c, &mut st_c, 0.5, 8.0));
+        assert!(release(&w_c, &mut st_c));
+        st_c.selection.anchor = 3;
+        st_c.selection.head = 3;
+        assert!(w_c.handle_keyboard(
+            &mut st_c,
+            &kp(Key::Named(key::Named::ArrowRight), keyboard::Modifiers::SHIFT),
+            &mut cb,
+        ));
+        assert_eq!(st_c.selection.selected_text_checked("cafe\u{0301}"), Some("e\u{0301}"));
+
+        // Protected block rejects all selection and copy.
+        let w_prot = SelectableText::new("secret123").protected(true);
+        let mut st_p = shaped_state("secret123");
+        assert!(!press(&w_prot, &mut st_p, 10.0, 8.0));
+        assert!(!w_prot.apply_context_select_all(&mut st_p));
+        let writes_before = cb.writes.len();
+        assert!(!w_prot.apply_context_copy(&mut st_p, &mut cb));
+        assert_eq!(cb.writes.len(), writes_before);
     }
 }

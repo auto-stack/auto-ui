@@ -818,7 +818,7 @@ element label {
     props: [
         { name: "for", type: "string", description: "Associated form control ID" }
         { name: "text", type: "string", description: "Label text" }
-        { name: "selectable", type: "bool", default: "false", description: "Opt-in selection & copy (VM: drag/double-click/Ctrl+C; Plan 481)" }
+        { name: "selectable", type: "bool", default: "true", description: "Display text selection & copy (default true, explicit false opts out; PLAN-293)" }
         { name: "class", type: "union:string,class_binding", description: "CSS class(es)" }
         { name: "fontFamily", type: "union:string,state_ref", description: "Explicit CSS font-family stack for this label; Vue emits :style, native resolves it against the font database (PLAN-130)" }
     ]
@@ -1574,7 +1574,7 @@ element text {
     vue: { component: "span" }
     props: [
         { name: "text", type: "union:string,state_ref", description: "Text content (positional `text \"...\"` lands here; PLAN-671 附b — previously S001 drift, schema declared only selectable)" }
-        { name: "selectable", type: "bool", default: "false", description: "Opt-in selection & copy (VM: drag/double-click/Ctrl+C; Plan 481)" }
+        { name: "selectable", type: "bool", default: "true", description: "Display text selection & copy (default true, explicit false opts out; PLAN-293)" }
         { name: "fontFamily", type: "union:string,state_ref", description: "Explicit CSS font-family stack for this text; Vue emits :style, native resolves it against the font database (PLAN-130)" }
     ]
     allows_children: false

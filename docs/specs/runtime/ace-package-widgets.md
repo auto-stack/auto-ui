@@ -660,3 +660,9 @@ geometry to compute the gap below the viewport. A pane must supply current
 row snapshots when sampling history, including before the next dirty read.
 AutoTerm supplies this refresh from d758db8. This contract is local to
 terminal views.
+
+## Default display text selection in ACE components and checked packages (PLAN-293, SD-02)
+
+- **Single-consumption cursor preserved**: ordinary display text (`text`, `th`/`td`, `label`, headings, `codeblock`, bare `ComponentViewItem::Text`) defaults to selectable (`selectable: true`) in `ace_native`, `ace_node_desktop/widgets.rs`, `ace_node_desktop/package_view.rs`, `ace_package_sfc.rs`, and `checked_widget_view.js`, while preserving the exact single-consumption AV text-cursor invariant (`every_provided_text_is_consumed_once_on_the_example_sources`, including skipping `el`'s text leaves on conditional style evaluation failure).
+- **Explicit `false` and interactive isolation**: `ace_widget_props::optional_flag` and `package_view::selectable_prop` distinguish omitted from explicit `false`. Explicit `selectable: false` on a leaf or wrapper (`label (selectable: false) { text ... }`) propagates `false` downward; button children (`button`, `sidebar_menu_button`, `tabs-trigger`, `alert-dialog-action`, `alert-dialog-cancel`, clickable `mouse-area`/`row`) never enable display text selection so button clicks fire once.
+- **Checked Web `label (for:)` and scoped shortcuts**: `checked_widget_view.js` maps `label` to native `<label>`, forwards `for`, guards `<label for>` click so finishing a text drag does not steal focus while a short tap still activates the associated control, and installs one idempotent per-`Document` handler (`installCheckedDisplayTextSelection`) for active-block `Ctrl/Cmd+A` and first-`Escape` selection clearing without interfering with inputs, editors, or IME composition. Full behavioral contract lives in [text-selection.md](../ui/text-selection.md).

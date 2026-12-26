@@ -1547,6 +1547,8 @@ impl<P: text::Paragraph> State<P> {
 
     /// Focuses the [`TextInput`].
     pub fn focus(&mut self) {
+        // PLAN-293 §5.2: Focusing an editable input immediately clears any active display-text selection.
+        crate::text::clear_active_display_text_selection();
         let now = Instant::now();
 
         self.is_focused = Some(Focus {

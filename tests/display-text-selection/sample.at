@@ -1,0 +1,43 @@
+// PLAN-293 (ACS-20A) verification sample: covers default display text selection,
+// explicit selectable: false opt-out, select-none ancestor override, label(for),
+// button inner text isolation, codeblock, and realistic AutoOS config field row.
+widget DisplayTextSelectionSample {
+    model {
+        var email str = "ops@autostack.dev"
+        var dynamic_selectable bool = true
+        var run_count int = 0
+    }
+
+    msg {
+        RunClicked
+    }
+
+    view {
+        col {
+            class: "select-none p-4 gap-3"
+            h1 "Settings & Diagnostics" {}
+            text "auto.os.theme.default_accent" {}
+            text "Explicit selectable text" { selectable: true }
+            text "Locked non-selectable text" { selectable: false }
+            text "Dynamic toggleable text" { selectable: .dynamic_selectable }
+            label "Email Address" { for: "email-input" }
+            input { id: "email-input", value: .email }
+            label {
+                selectable: false
+                text "Inherited locked child" {}
+            }
+            button "Run Action" {
+                onclick: .RunClicked
+                text "Inside Button Label" {}
+            }
+            codeblock {
+                lang: "auto"
+                code: "let accent = \"ocean\"\n\tprint(accent)"
+            }
+        }
+    }
+
+    on {
+        .RunClicked -> { .run_count = .run_count + 1 }
+    }
+}

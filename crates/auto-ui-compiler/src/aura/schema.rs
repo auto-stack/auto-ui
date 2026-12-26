@@ -1170,9 +1170,9 @@ impl AuraSchema {
                         name: "selectable",
                         type_: PropType::Bool,
                         required: false,
-                        default: Some("false"),
+                        default: Some("true"),
                         description:
-                            "Opt-in selection & copy (VM: drag/double-click/Ctrl+C; Plan 481)",
+                            "Display text selection & copy (default true, explicit false opts out; PLAN-293)",
                     },
                 ],
                 allows_children: false,
@@ -6340,9 +6340,9 @@ impl AuraSchema {
                         name: "selectable",
                         type_: PropType::Bool,
                         required: false,
-                        default: Some("false"),
+                        default: Some("true"),
                         description:
-                            "Opt-in selection & copy (VM: drag/double-click/Ctrl+C; Plan 481)",
+                            "Display text selection & copy (default true, explicit false opts out; PLAN-293)",
                     },
                     PropDef {
                         name: "class",

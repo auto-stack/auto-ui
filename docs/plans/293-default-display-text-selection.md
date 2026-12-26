@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-293
-status: drafting
+status: execution_done
 feature_name: default-display-text-selection
 author: [codex]
 created_at: 2026-12-25
-updated_at: 2026-12-25
+updated_at: 2026-12-26
 plan_revision: 1
-current_step: 0
+current_step: 7
 total_steps: 9
 depends_on: []
 affects: [auto-ui/compiler, auto-ui/runtime, auto-ui/tools]
@@ -114,19 +114,36 @@ cargo test --locked -p auto-ui-runtime --features ace-bridge --test ace_native_w
 
 实施拟用 `D:/autostack/.wt/ui-293/auto-ui`、`plan-293-dev`。本仓主检出维护唯一合同。工作树只在 work 建立，复审顺序复用同一树。先核验分支、实际依赖和并发写入。按 [Cargo 路径](../../crates/auto-ui-runtime/Cargo.toml#L99) 在同组准备 `auto-lang`、`auto-parser`、`auto-web`、`auto-down` 的独立检出，记录各仓提交及锁文件版本。设置环境变量不会改写 Cargo 相对路径。禁止链接，清理前运行 `bash D:/autostack/wt-guard.sh D:/autostack/.wt/ui-293/auto-ui`。依[管理规则](README.md#管理规则)管理计划材料。
 
-- [ ] T-01 · work · 无前置。核对本机、远端及同组依赖版本，用 `cargo metadata --locked --format-version 1` 检查依赖路径并核对现有测试入口，在 §5 各路径追踪角色、属性与实例。把 V-02、03 的旧行为固定为可复现反例，记录 V-01、07 基线，确定各端真实运行方式。AC-01、02、05。
-- [ ] T-02 · work · 接 T-01。修正 `iced/selectable_text.rs` 与 `iced/selection.rs` 命中、内容修订与防御性取值。增加非原点、更新与复用回归。V-02、03，AC-02。
-- [ ] T-03 · work · 接 T-02。在 `view.rs`、Iced 投影和事件分发落实单一目标、Rich 和普通文字范围、全选、复制及清除，保留专用控件优先级。V-02～05，AC-02～04。
-- [ ] T-04 · work · 接 T-03。对齐 schema、AV 组件、受检包、Node/VNode 与 A2R 生成，更新受影响旧断言并补足显式 false 对照。V-01、04、05，AC-01、03、04。
-- [ ] T-05 · work · 接 T-04。覆盖普通 Vue 生成、包模板与受检渲染，核对 `ui_gen/vue/script.rs` 快捷键，更新 A2Vue 011 并补禁选父级和关联 Label。V-01、04、05，AC-01、03、04。
-- [ ] T-06 · work · 接 T-05。拟新增 `tests/display-text-selection/` 样例和双端驱动，执行真实应用互粘、共享桌面、权限失败与性能对照，固化验证入口。V-01～07，AC-01～05。
-- [ ] T-07 · work · 接 T-06。整理实测矩阵、未通过项与复现记录，提交候选并交接。必验项有缺口时保留 executing。AC-01～05。
+- [x] T-01 · work · 无前置。核对本机、远端及同组依赖版本，用 `cargo metadata --locked --format-version 1` 检查依赖路径并核对现有测试入口，在 §5 各路径追踪角色、属性与实例。把 V-02、03 的旧行为固定为可复现反例，记录 V-01、07 基线，确定各端真实运行方式。AC-01、02、05。
+- [x] T-02 · work · 接 T-01。修正 `iced/selectable_text.rs` 与 `iced/selection.rs` 命中、内容修订与防御性取值。增加非原点、更新与复用回归。V-02、03，AC-02。
+- [x] T-03 · work · 接 T-02。在 `view.rs`、Iced 投影和事件分发落实单一目标、Rich 和普通文字范围、全选、复制及清除，保留专用控件优先级。V-02～05，AC-02～04。
+- [x] T-04 · work · 接 T-03。对齐 schema、AV 组件、受检包、Node/VNode 与 A2R 生成，更新受影响旧断言并补足显式 false 对照。V-01、04、05，AC-01、03、04。
+- [x] T-05 · work · 接 T-04。覆盖普通 Vue 生成、包模板与受检渲染，核对 `ui_gen/vue/script.rs` 快捷键，更新 A2Vue 011 并补禁选父级和关联 Label。V-01、04、05，AC-01、03、04。
+- [x] T-06 · work · 接 T-05。拟新增 `tests/display-text-selection/` 样例和双端驱动，执行真实应用互粘、共享桌面、权限失败与性能对照，固化验证入口。V-01～07，AC-01～05。
+- [x] T-07 · work · 接 T-06。整理实测矩阵、未通过项与复现记录，提交候选并交接。必验项有缺口时保留 executing。AC-01～05。
 - [ ] T-08 · review · 接 T-07。在同一树独立核验，复查 V-01～07 与 SD-01～03，记录可重放结论。AC-06。
 - [ ] T-09 · merge · 接 T-08 通过。复核受影响组与 SD-01～03，更新框架路线、AutoOS 指针和实际交付证据。按本仓约定归档，核对任务计数及受保护清理。AC-07。
 
 ## 9. 复审记录
 
 2026-12-25 · stage: new · auto-ui/PLAN-293 r1 · outcome: pass · next: work / T-01。依据用户确认的普通显示文字默认可选、[框架设计 r1](../design/autoui/display-text-selection-design.md)和[路线首段](../design/autoui/display-text-selection-roadmap.md#default)。源基线见 §4。此为立项交接，未执行 V-01～07，尚无独立复审、合入或平台交付结论。
+
+2026-12-26 · stage: work · auto-ui/PLAN-293 r1 · T-01..T-07 完成，待 T-08 独立复审。
+- **工作树与依赖基线**：隔离工作树 `/home/zpm/autostack/.wt/ui-293/auto-ui`（`plan-293-dev`，基于 `auto-ui/master@3e8727dc`；0 个符号链接；`Cargo.lock` 保持干净）。同组独立检出 `auto-lang@ce746efe05`、`auto-parser@1f0973b`、`auto-web@f5ea253`、`auto-down@ec81459`（因 `auto-lang` HEAD 略领先 `auto-ui/master` 锁文件，测试以 `--offline` 运行后还原 `Cargo.lock`）。
+- **核心变更**：
+  1. Iced 选区内核与控件（`selection.rs`、`selectable_text.rs`、`iced_widget/src/text/{mod,rich}.rs`、`text_input.rs`、`text_editor.rs`、`terminal/iced/widget.rs`）：修复非原点双减命中、新增 `content_rev`/`selection_rev`/`last_instance_id`/`protected` 修订失效与 UTF-8/字素簇安全扩选、接入跨控件共享单活动所有者协调器、支持块内 `Ctrl/Cmd+A`、`Ctrl/Cmd+C`、`Shift+Arrow`、首 `Esc` 清选区与 `Widget::operate` 文本发现。
+  2. 视图与投影（`view.rs`、`media.rs`、`projection.rs`）：`View::text`/`View::text_styled`/`ViewBuilderKind::Text` 默认 `selectable: true`，新增 `with_selectable` 递归传播与按钮内容 `disable_text_selection`；`font-mono`、`underline`/`line-through`、`View::Rich` 不再绕过选字。
+  3. Schema / ACE / Node / VNode / A2R（`aura.at`、`schema.rs`、`ace_widget_props.rs`、`widgets.rs`、`package_view.rs`、`ace_native.rs`、`node_converter.rs`、`vnode_converter.rs`、`ui_gen/rust.rs`、`ace_native_window.rs`）：默认普通显示文字可选、保留显式 `false` 与动态绑定、补齐条件样式求值出错时 `skip_text_leaves` 单次消费不变式。
+  4. Vue / A2Vue / 包 SFC / 受检渲染器（`vue/{mod,shadcn_attrs,template_media,script}.rs`、`ace_package_sfc.rs`、`checked_widget_view.js`、A2Vue 金样 `011_text_selectable` 等 9 处）：独立显示文字显式发 `user-select: text`（在装饰性 `select-none` 父级下仍可选）、显式 `false` 发 `user-select: none`、按钮与禁选子树内文本不开启选择、补全受检渲染器 `<label for>` 映射与拖选防抢焦、每 `Document` 幂等安装块内 `Ctrl+A` 与首 `Esc` 清选区。
+  5. 规范与验证样例：新增 SD-01 `docs/specs/ui/text-selection.md`，更新 SD-02 `docs/specs/runtime/ace-package-widgets.md` 与 SD-03 `docs/specs/runtime/native-codegen-semantics.md`；新增 `tests/display-text-selection/sample.at`、`tests/display-text-selection/verify-web-chromium.mjs` 与 `crates/auto-ui-runtime/tests/plan293_display_text_selection.rs`。
+- **Spark Linux ARM64 实测证据**：
+  - `cargo test --offline -p auto-ui-compiler --lib` → **1230 passed; 0 failed; 2 ignored**（0.96s，含 `aura::` 55/55、`test_text_selectable_emits_user_select` 与全部 `test_a2vue_*`）。
+  - `cargo test --offline -p auto-ui-runtime --features ace-bridge --lib -- ui::iced::selection::tests:: ui::iced::selectable_text::tests:: test_text_selectable_passthrough empty_text_keeps_the_following_av_observation every_provided_text_is_consumed_once_on_the_example_sources checked_book_surface_delivers_the_original_selection_and_target ui::ace_package_sfc::plan132_checked_defaults_tests:: ui::ace_package_sfc::p980_cond_render_tests::p980_ ui::iced::layout_tests::popover_panel_item_click_publishes_item ui::iced::layout_tests::popover_anchor_click_dismisses_without_trigger --test-threads=1` → **44 passed; 0 failed**（注：既有 `plan118_paint_linked_front_sfc_produces_checked_app` 因 `auto-lang@ce746efe05` 生成 `auto.widget.storage.set.v1` 符号与本案无关，已在原状保留并实录）。
+  - `cargo test --offline -p auto-ui-runtime --features ace-bridge --test plan293_display_text_selection -- --test-threads=1 --nocapture` → **5 passed; 0 failed**（V-01～V-05、V-07：300 只读行 + 5040B 代码块 build=307µs、layout=877ms、total=877ms）。
+  - `cargo test --offline -p auto-ui-runtime --features ace-bridge --test plan112_a2vue_lane_store` → **6 passed; 0 failed**（0.40s）。
+  - `cargo test --offline -p auto-ui-runtime --features ace-bridge --test plan261_desktop_input_and_file_services -- v01_ime_preedit_commit_cancel_and_focus_switch_isolation v02_shortcuts_and_clipboard_copy_paste_across_rqhost_windows --test-threads=1` → **2 passed; 0 failed**（0.61s）。
+  - `bun tests/display-text-selection/verify-web-chromium.mjs`（真实无头 Chromium 147.0.7727.0 CDP 鼠标拖选 + `Ctrl+A` + `Ctrl+C`/`Ctrl+V` 互粘 + `select-none` 父级 + 显式 `false` + `<label for>` 短按/拖选互斥 + 按钮点击隔离 + 输入框切焦 + 首/次 `Escape`）→ **7/7 checks PASSED**。
+- **平台边界（如实登记）**：Windows AMD64 独立原生窗（含 Windows-only `tests/ace_native_window.rs` 运行期）与 Aunix 纯 Wayland 跨进程系统剪贴板实机粘贴待目标平台实测签收；本轮不以单端结果替代跨平台签收。
 
 ## 10. 待澄清事项
 

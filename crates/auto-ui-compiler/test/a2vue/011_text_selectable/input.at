@@ -1,11 +1,12 @@
-// a2vue golden case 011 — text/label selectable 显式化 (Plan 481)。
-// 验证 `selectable: true` 往返:vue 输出携带显式 `style="user-select: text"`
-// (防应用级 none 吞掉;缺省不声明则零输出)。
+// a2vue golden case 011 — text/label selectable 默认可选与显式禁选 (PLAN-293)。
+// 验证默认可选（缺省与 selectable: true 均发 style="user-select: text"）
+// 以及显式 selectable: false 保留禁选（style="user-select: none"）。
 widget TextSelectable {
     view {
         col {
             text "pick me" { selectable: true }
             text "plain" {}
+            text "locked" { selectable: false }
             label "form label" { selectable: true }
         }
     }

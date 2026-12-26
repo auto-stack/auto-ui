@@ -2042,10 +2042,13 @@ if ((window as any).__AUTO_UI_THEME__ === 'light' || (window as any).__AUTO_UI_T
                  \x20 // IME composition (LAUNCHER-001 R-02 / 452 spike): Enter/Esc go to the IME first.\n\
                  \x20 if (e.isComposing || e.keyCode === 229) return\n\
                  \x20 const hasModifier = e.ctrlKey || e.altKey || e.metaKey\n\
-                 \x20 if (!hasModifier) {{\n\
-                 \x20   {target_cast}\
-                 if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return\n\
-                 \x20 }}\n\
+                 \x20 {target_cast}\
+                 const isEditable = !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable))\n\
+                 \x20 const sel = typeof window !== 'undefined' ? window.getSelection() : null\n\
+                 \x20 const hasDisplaySel = !isEditable && !!(sel && !sel.isCollapsed && sel.toString().length > 0)\n\
+                 \x20 if (!hasModifier && e.key === 'Escape' && hasDisplaySel) {{ if (sel) sel.removeAllRanges(); e.preventDefault(); return }}\n\
+                 \x20 if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'c' && hasDisplaySel) return\n\
+                 \x20 if (!hasModifier && isEditable) return\n\
                  \x20 let key = e.key\n\
                  \x20 if (key.length === 1) key = key.toLowerCase()\n\
                  \x20 const combo = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + key\n\
@@ -2094,10 +2097,13 @@ if ((window as any).__AUTO_UI_THEME__ === 'light' || (window as any).__AUTO_UI_T
                  \x20 if (e.isComposing || e.keyCode === 229) return\n\
                  \x20 const hasModifier = e.ctrlKey || e.altKey || e.metaKey\n\
                  \x20 let key = e.key\n\
-                 \x20 if (!hasModifier) {{\n\
-                 \x20   {target_cast}\
-                 if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) && (key.length === 1 || key === 'Backspace')) return\n\
-                 \x20 }}\n\
+                 \x20 {target_cast}\
+                 const isEditable = !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable))\n\
+                 \x20 const sel = typeof window !== 'undefined' ? window.getSelection() : null\n\
+                 \x20 const hasDisplaySel = !isEditable && !!(sel && !sel.isCollapsed && sel.toString().length > 0)\n\
+                 \x20 if (!hasModifier && key === 'Escape' && hasDisplaySel) {{ if (sel) sel.removeAllRanges(); e.preventDefault(); return }}\n\
+                 \x20 if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key.toLowerCase() === 'c' && hasDisplaySel) return\n\
+                 \x20 if (!hasModifier && isEditable && (key.length === 1 || key === 'Backspace')) return\n\
                  \x20 if (key.length === 1) key = key.toLowerCase()\n\
                  \x20 const combo = (e.ctrlKey || e.metaKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + key\n\
                  \x20 const fn = __autoBindKeymap[combo] || (!hasModifier && e.shiftKey ? __autoBindKeymap[e.key] : undefined)\n\

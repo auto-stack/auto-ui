@@ -857,6 +857,7 @@ impl<M: Clone + std::fmt::Debug + 'static> Widget<M, Theme, iced::Renderer> for 
                     crate::ui::terminal::terminal_release_focus(core);
                     return;
                 };
+                iced::widget::text::clear_active_display_text_selection();
                 state.focused = true;
                 crate::ui::terminal::terminal_claim_focus(core);
                 if std::env::var("AUTO_MA_DBG")

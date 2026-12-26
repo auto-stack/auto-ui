@@ -2157,8 +2157,77 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
         Ok(html)
     }
 
+    /// PLAN-293: emit `user-select` style for ordinary display text tags.
+    pub(super) fn push_selectable_style(
+        &self,
+        attrs: &mut Vec<String>,
+        props: &std::collections::HashMap<String, AuraPropValue>,
+    ) {
+        match props.get("selectable") {
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(false))) => {
+                attrs.push("style=\"user-select: none\"".to_string());
+            }
+            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(true))) => {
+                attrs.push("style=\"user-select: text\"".to_string());
+            }
+            Some(AuraPropValue::Expr(expr)) => {
+                if let Ok(js) = self.expr_to_vue_bound_value(expr) {
+                    attrs.push(format!(":style=\"{{ userSelect: ({js}) ? 'text' : 'none' }}\""));
+                }
+            }
+            Some(other) => {
+                if self.extract_bool_value(other) {
+                    attrs.push("style=\"user-select: text\"".to_string());
+                } else {
+                    attrs.push("style=\"user-select: none\"".to_string());
+                }
+            }
+            None => {
+                if self.in_button_depth == 0 && self.in_unselectable_depth == 0 {
+                    attrs.push("style=\"user-select: text\"".to_string());
+                }
+            }
+        }
+    }
+
     /// Convert an AuraNode to its Vue template representation.
     pub(crate) fn node_to_html(&mut self, node: &AuraNode, indent: usize) -> GenResult<String> {
+        let (enters_button, enters_unselectable) = match node {
+            AuraNode::Element { tag, props, .. } => {
+                let is_btn = matches!(
+                    tag.to_ascii_lowercase().as_str(),
+                    "button"
+                        | "sidebar_menu_button"
+                        | "sidebar_menu_sub_button"
+                        | "tabs-trigger"
+                        | "alert-dialog-action"
+                        | "alert-dialog-cancel"
+                );
+                let is_unsel = matches!(
+                    props.get("selectable"),
+                    Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(false)))
+                );
+                (is_btn, is_unsel)
+            }
+            _ => (false, false),
+        };
+        if enters_button {
+            self.in_button_depth += 1;
+        }
+        if enters_unselectable {
+            self.in_unselectable_depth += 1;
+        }
+        let result = self.node_to_html_inner(node, indent);
+        if enters_button {
+            self.in_button_depth -= 1;
+        }
+        if enters_unselectable {
+            self.in_unselectable_depth -= 1;
+        }
+        result
+    }
+
+    fn node_to_html_inner(&mut self, node: &AuraNode, indent: usize) -> GenResult<String> {
         let ind = "  ".repeat(indent);
 
         match node {
@@ -3257,11 +3326,10 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                                 text_content = Some(self.prop_to_text_content(value)?);
                                 continue;
                             }
-                            // Plan 481: selectable: true → 显式 user-select: text
-                            // (防应用级 none 吞掉;不 continue,保留下方通用
-                            // :selectable 绑定透传作 a2vue 金样锚点)。
-                            if key == "selectable" && self.extract_bool_value(value) {
-                                attrs.push("style=\"user-select: text\"".to_string());
+                            // PLAN-293: selectable explicit true/false/dynamic -> explicit user-select
+                            // style (preserving :selectable passthrough for a2vue golden anchor).
+                            if key == "selectable" {
+                                self.push_selectable_style(&mut attrs, props);
                             }
                             // Special handling for codeblock's code prop - render as content
                             if key == "code" && (tag == "codeblock" || tag == "code-block") {
@@ -3407,6 +3475,24 @@ onMounted(() => {{ nextTick(__canvasRedraw_{i}) }})
                             }
                         }
                     } // plan-015 sorted-props block
+                    if !props.contains_key("selectable")
+                        && matches!(
+                            tag.to_ascii_lowercase().as_str(),
+                            "text" | "label" | "span" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                        )
+                    {
+                        self.push_selectable_style(&mut attrs, props);
+                    }
+                    if tag.eq_ignore_ascii_case("label")
+                        && props.contains_key("for")
+                        && !events.contains_key("onclick")
+                        && !events.contains_key("onClick")
+                    {
+                        attrs.push(
+                            "@click=\"if (window.getSelection && !window.getSelection()?.isCollapsed) $event.preventDefault()\""
+                                .to_string(),
+                        );
+                    }
 
                     // Event handlers
                     let mut sorted_ev: Vec<(&String, &AuraEvent)> = events.iter().collect();

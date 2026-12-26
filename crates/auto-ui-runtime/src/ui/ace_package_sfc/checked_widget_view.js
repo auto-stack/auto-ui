@@ -1029,13 +1029,84 @@ function positionCheckedPane(el, controller, key, revision, axis) {
   el.__a2xScrollRequest = { controller, key, revision };
 }
 
-function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation, model, viewport = null) {
+const CHECKED_DISPLAY_TEXT_TAGS = new Set([
+  'text', 'span', 'p', 'label', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'th', 'td', 'table-head', 'table-cell',
+  'alert-dialog-title', 'alert-dialog-description', 'dialog-title', 'dialog-description',
+  'badge', 'codeblock', 'strong', 'em', 'small',
+]);
+
+function isEditableDomTarget(target) {
+  return !!(target && (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.isContentEditable ||
+    target.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')
+  ));
+}
+
+function hasActiveDisplayTextSelection(doc) {
+  const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+  const sel = win?.getSelection?.();
+  return !!(sel && !sel.isCollapsed && sel.toString().length > 0);
+}
+
+function installCheckedDisplayTextSelection(doc) {
+  if (!doc || doc.__a2xDisplayTextSelectionInstalled) return;
+  doc.__a2xDisplayTextSelectionInstalled = true;
+  let activeBlock = null;
+  doc.addEventListener('mousedown', event => {
+    const target = event.target instanceof Element ? event.target : event.target?.parentElement ?? null;
+    if (isEditableDomTarget(target)) {
+      activeBlock = null;
+      return;
+    }
+    const block = target?.closest?.('[data-auto-selectable="text"]') ?? null;
+    activeBlock = block;
+  }, true);
+  doc.addEventListener('focusin', event => {
+    if (isEditableDomTarget(event.target)) {
+      activeBlock = null;
+    }
+  }, true);
+  doc.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (isEditableDomTarget(event.target)) return;
+    const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    const sel = win?.getSelection?.();
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Escape') {
+      if (sel && !sel.isCollapsed && sel.toString().length > 0) {
+        sel.removeAllRanges();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
+      const target = event.target instanceof Element ? event.target : null;
+      const block = (activeBlock && doc.contains(activeBlock) ? activeBlock : null)
+        ?? target?.closest?.('[data-auto-selectable="text"]') ?? null;
+      if (block && sel) {
+        const range = doc.createRange();
+        range.selectNodeContents(block);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        event.preventDefault();
+      }
+    }
+  }, true);
+}
+
+function nativeWidgetNode(element, children, click, close, listeners, focusMarker, path, activation, model, viewport = null, selectionCtx = null) {
   const { tag, properties } = element;
   const props = { key: checkedElementKey(element) === undefined ? undefined : path };
   if (focusMarker !== null) props['data-auto-checked-focus'] = focusMarker;
   if (activation !== null) props['data-auto-route-activation'] = activation.marker;
   for (const name of ['id', 'title', 'aria-label', 'aria-expanded', 'role', 'tabindex']) {
     if (properties.has(name)) props[name] = properties.get(name);
+  }
+  if (tag === 'label' && properties.has('for')) {
+    props.for = properties.get('for');
   }
   const layout = {
     button: 'inline-flex items-center',
@@ -1126,6 +1197,27 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
   }
   if (flagged('disabled')) props.disabled = true;
   props.style = logicalBoxStyle(properties.get('coords'), props.class);
+  const rawSelectable = properties.get('selectable');
+  const explicitSelectable = rawSelectable === true || rawSelectable === 'true'
+    ? true
+    : (rawSelectable === false || rawSelectable === 'false' ? false : null);
+  const inButton = Boolean(selectionCtx?.inButton);
+  const inUnselectable = Boolean(selectionCtx?.inUnselectable);
+  const isInteractiveBtn = ['button', 'sidebar_menu_button', 'alert-dialog-cancel', 'alert-dialog-action', 'tabs-trigger'].includes(tag)
+    || ((tag === 'mouse-area' || tag === 'row') && click !== null);
+  if (explicitSelectable === false) {
+    props.style = { ...props.style, userSelect: 'none' };
+  } else if (explicitSelectable === true || (CHECKED_DISPLAY_TEXT_TAGS.has(tag) && !inButton && !inUnselectable && !isInteractiveBtn && click === null)) {
+    props.style = { ...props.style, userSelect: 'text' };
+    props['data-auto-selectable'] = 'text';
+    const prevMounted = props.onVnodeMounted;
+    props.onVnodeMounted = node => {
+      if (node?.el?.ownerDocument) installCheckedDisplayTextSelection(node.el.ownerDocument);
+      prevMounted?.(node);
+    };
+  } else if (isInteractiveBtn) {
+    props.style = { ...props.style, userSelect: 'none' };
+  }
   if (tag === 'grid') {
     const cols = Number(properties.get('cols') ?? properties.get('columns'));
     const gap = Number(properties.get('gap'));
@@ -1138,6 +1230,20 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     }
   }
   for (const [property, callbacks] of listeners) props[property] = callbacks;
+  if (tag === 'label' && properties.has('for')) {
+    const existingClick = props.onClick;
+    props.onClick = event => {
+      if (hasActiveDisplayTextSelection(event.currentTarget?.ownerDocument)) {
+        event.preventDefault();
+        return;
+      }
+      if (Array.isArray(existingClick)) {
+        for (const fn of existingClick) fn(event);
+      } else if (typeof existingClick === 'function') {
+        existingClick(event);
+      }
+    };
+  }
   const label = checkedInterpolate(properties.get('text'), model);
   if (label !== undefined && children.length === 0) children = [label];
   // 视图文本也可能以 child 字符串进入（tape 的 text cell），与 `text` 属性
@@ -1476,7 +1582,10 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
           if (!el.contains(event.target)) close?.run(event);
         };
         const onKey = event => {
-          if (event.key === 'Escape') close?.run(event);
+          if (event.key === 'Escape') {
+            if (!isEditableDomTarget(event.target) && hasActiveDisplayTextSelection(doc)) return;
+            close?.run(event);
+          }
         };
         doc.addEventListener('mousedown', onDown, true);
         doc.addEventListener('keydown', onKey, true);
@@ -1521,7 +1630,7 @@ function nativeWidgetNode(element, children, click, close, listeners, focusMarke
     // PLAN-216：`doc-surface` is the host's mount point (a plain container
     // the page's engine port fills), as in the template lane.
     'doc-surface': 'div',
-    'preview-card': 'section', text: 'span',
+    'preview-card': 'section', text: 'span', label: 'label',
     sidebar_provider: 'div', sidebar_content: 'div', sidebar_group: 'div',
     sidebar_group_label: 'div', sidebar_group_content: 'div', sidebar_menu: 'ul',
     sidebar_menu_item: 'li',
@@ -1922,7 +2031,7 @@ function createCheckedWidgetView(root, fileDirectory, fileMutation, preferences 
     return element.children.filter(child => child.tag !== 'tabs-content' || child === active);
   }
 
-function render(items, owner, parentPath, suppliedSlot) {
+function render(items, owner, parentPath, suppliedSlot, selectionCtx = { inButton: false, inUnselectable: false }) {
       const siteOccurrences = new Map();
       return items.map(element => {
         if (typeof element === 'string') return element;
@@ -1957,7 +2066,10 @@ function render(items, owner, parentPath, suppliedSlot) {
                 if (el.open && !el.contains(event.target)) el.open = false;
               };
               const closeOnEscape = event => {
-                if (event.key === 'Escape') el.open = false;
+                if (event.key === 'Escape') {
+                  if (!isEditableDomTarget(event.target) && hasActiveDisplayTextSelection(doc)) return;
+                  el.open = false;
+                }
               };
               doc.addEventListener('mousedown', closeIfOutside, true);
               doc.addEventListener('keydown', closeOnEscape, true);
@@ -2123,9 +2235,17 @@ function render(items, owner, parentPath, suppliedSlot) {
           });
           listeners.set(property, callbacks);
         }
-        return nativeWidgetNode(element, render(mountedChildren(element), owner, path, suppliedSlot), click, close, listeners,
+        const childSelectionCtx = {
+          inButton: Boolean(selectionCtx?.inButton)
+            || ['button', 'sidebar_menu_button', 'alert-dialog-cancel', 'alert-dialog-action', 'tabs-trigger'].includes(element.tag)
+            || ((element.tag === 'mouse-area' || element.tag === 'row') && click !== null),
+          inUnselectable: Boolean(selectionCtx?.inUnselectable)
+            || element.properties.get('selectable') === false
+            || element.properties.get('selectable') === 'false',
+        };
+        return nativeWidgetNode(element, render(mountedChildren(element), owner, path, suppliedSlot, childSelectionCtx), click, close, listeners,
           registerFocusTarget(frame, owner, element.properties.get('id')), path, activation, owner.model,
-              checkedViewportHooks(frame, owner, element, dispatch, () => current));
+              checkedViewportHooks(frame, owner, element, dispatch, () => current), selectionCtx);
       });
     }
 

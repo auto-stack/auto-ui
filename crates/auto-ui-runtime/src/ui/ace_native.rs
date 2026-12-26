@@ -137,7 +137,7 @@ fn observe(
         .into_iter()
         .enumerate()
     {
-        let (style, selectable) = leaf_props.get(i).cloned().unwrap_or((None, false));
+        let (style, selectable) = leaf_props.get(i).cloned().unwrap_or((None, true));
         leaves.push(NativeTextLeaf {
             value,
             style,
@@ -197,17 +197,17 @@ fn walk_text_props(
     use ace_core::source::age_component::ComponentViewItem;
     for item in items {
         match item {
-            ComponentViewItem::Text(_) => out.push((None, false)),
+            ComponentViewItem::Text(_) => out.push((None, true)),
             ComponentViewItem::Element(el) => {
                 // 带属性体的文本元素（001 形）：tag=text 时其属性行描述该叶。
                 if el.tag == "text" {
                     let mut style = None;
-                    let mut selectable = false;
+                    let mut selectable = true;
                     for sub in &el.items {
                         if let ComponentViewItem::Entry(e) = sub {
                             match e.key.as_str() {
                                 "style" => style = entry_str(e),
-                                "selectable" => selectable = entry_bool(e).unwrap_or(false),
+                                "selectable" => selectable = entry_bool(e).unwrap_or(true),
                                 _ => {}
                             }
                         }

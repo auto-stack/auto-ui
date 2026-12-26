@@ -2163,7 +2163,7 @@ impl<M: Clone + Debug> ViewBuilder<M> {
             ViewBuilderKind::Text => View::Text {
                 content: self.text_content,
                 style: self.style,
-                selectable: false,
+                selectable: true,
             },
             ViewBuilderKind::Button => {
                 let mut label = self.button_label;
@@ -2333,8 +2333,44 @@ impl<M: Clone + Debug> View<M> {
         View::Text {
             content: content.into(),
             style: Some(Style::parse(style_str).expect("Invalid style")),
+            selectable: true,
+        }
+    }
+
+    /// Create explicitly non-selectable text view (PLAN-293: preserves explicit `selectable: false`).
+    pub fn text_unselectable(content: impl Into<String>) -> Self {
+        View::Text {
+            content: content.into(),
+            style: None,
             selectable: false,
         }
+    }
+
+    /// Override `selectable` on a `View::Text` or propagate across display wrapper subtrees.
+    pub fn with_selectable(mut self, selectable_flag: bool) -> Self {
+        fn apply<M: Clone + Debug>(view: &mut View<M>, selectable_flag: bool) {
+            match view {
+                View::Text { selectable, .. } => {
+                    *selectable = selectable_flag;
+                }
+                View::Column { children, .. } | View::Row { children, .. } => {
+                    for child in children {
+                        apply(child, selectable_flag);
+                    }
+                }
+                View::Container { child, .. }
+                | View::Scrollable { child, .. }
+                | View::FocusTarget { child, .. } => {
+                    apply(child, selectable_flag);
+                }
+                View::MouseArea { content, .. } => {
+                    apply(content, selectable_flag);
+                }
+                _ => {}
+            }
+        }
+        apply(&mut self, selectable_flag);
+        self
     }
 
     /// Create image view
@@ -4687,7 +4723,7 @@ impl<M: Clone + Debug> TextArg<M> for &str {
         View::Text {
             content: self.to_string(),
             style: None,
-            selectable: false,
+            selectable: true,
         }
     }
 }
@@ -4698,7 +4734,7 @@ impl<M: Clone + Debug> TextArg<M> for String {
         View::Text {
             content: self,
             style: None,
-            selectable: false,
+            selectable: true,
         }
     }
 }

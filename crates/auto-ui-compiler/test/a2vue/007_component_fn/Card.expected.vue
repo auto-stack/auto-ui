@@ -10,7 +10,7 @@ const props = defineProps<{
 
 <template>
     <div class="flex flex-col p-2">
-      <span>{{ title }}</span>
+      <span style="user-select: text">{{ title }}</span>
     </div>
 
 </template>

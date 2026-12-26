@@ -1052,6 +1052,8 @@ struct TmplCtx<'a> {
     widget_count: usize,
     scroll_depth: usize,
     svg_depth: usize,
+    in_button_depth: usize,
+    in_unselectable_depth: usize,
     pointer_move_used: bool,
     component: Option<&'a AgePackageComponent>,
     carousel_used: bool,
@@ -1067,6 +1069,8 @@ impl<'a> TmplCtx<'a> {
             widget_count: 0,
             scroll_depth: 0,
             svg_depth: 0,
+            in_button_depth: 0,
+            in_unselectable_depth: 0,
             pointer_move_used: false,
             component: None,
             carousel_used: false,
@@ -1695,13 +1699,22 @@ fn render_items(
     for it in items {
         match it {
             ComponentViewItem::Text(leaf) => {
+                let selectable_span = ctx.svg_depth == 0
+                    && ctx.in_button_depth == 0
+                    && ctx.in_unselectable_depth == 0;
                 if ctx.svg_depth == 0 && is_format_call(&leaf.expr) {
                     let value = class_binding_expr(&leaf.expr)?;
-                    ctx.push_str(&format!("<span v-text=\"{value}\"></span>"));
+                    if selectable_span {
+                        ctx.push_str(&format!("<span style=\"user-select: text\" v-text=\"{value}\"></span>"));
+                    } else {
+                        ctx.push_str(&format!("<span v-text=\"{value}\"></span>"));
+                    }
                     continue;
                 }
                 if ctx.svg_depth > 0 {
                     ctx.push_str("<text>");
+                } else if selectable_span {
+                    ctx.push_str("<span style=\"user-select: text\">");
                 } else if ctx.scroll_depth > 0 {
                     ctx.push_str("<span>");
                 }
@@ -1713,7 +1726,7 @@ fn render_items(
                 }
                 if ctx.svg_depth > 0 {
                     ctx.push_str("</text>");
-                } else if ctx.scroll_depth > 0 {
+                } else if selectable_span || ctx.scroll_depth > 0 {
                     ctx.push_str("</span>");
                 }
             }
@@ -1881,6 +1894,19 @@ fn render_items(
                 if let Some(id) = crate::ui::ace_widget_props::literal(el, "id") {
                     ctx.push_str(&format!(" id=\"{}\"", escape_attr(id)));
                 }
+                if el.tag == "label" {
+                    if let Some(for_id) = crate::ui::ace_widget_props::literal(el, "for") {
+                        ctx.push_str(&format!(" for=\"{}\"", escape_attr(for_id)));
+                        if !events.iter().any(|(ev, _)| ev == "click") {
+                            ctx.push_str(" @click=\"if (window.getSelection && !window.getSelection()?.isCollapsed) $event.preventDefault()\"");
+                        }
+                    }
+                }
+                let explicit_selectable = crate::ui::ace_widget_props::optional_flag(el, "selectable");
+                let is_display_text = matches!(
+                    el.tag.as_str(),
+                    "text" | "span" | "p" | "label" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th" | "td" | "badge"
+                );
                 // PLAN-132（AC-03）：`disabled`/`checked` 是真布尔属性（组件面要求
                 // 写布尔字面量），此前模板通道整个丢掉——"Disabled" 按钮仍响应悬停、
                 // 仍可 Tab 聚焦，`checked: true` 的复选框渲染成未选中。
@@ -1938,6 +1964,13 @@ fn render_items(
                 }
                 if !bound_classes.is_empty() {
                     ctx.push_str(&format!(" :class=\"[{}]\"", bound_classes.join(", ")));
+                }
+                if explicit_selectable == Some(false) {
+                    ctx.push_str(" style=\"user-select: none\"");
+                } else if explicit_selectable == Some(true)
+                    || (is_display_text && ctx.in_button_depth == 0 && ctx.in_unselectable_depth == 0 && events.is_empty())
+                {
+                    ctx.push_str(" style=\"user-select: text\"");
                 }
                 for (key, binding) in accessibility {
                     let ComponentEntryValue::Expr(expr) = binding else {
@@ -2015,7 +2048,14 @@ fn render_items(
                     // span/td 消费它，h1/button/label 写 `(text: "…")` 得到空元素）。
                     ctx.push_str(&escape_html(label));
                 }
+                let enters_button = matches!(
+                    el.tag.as_str(),
+                    "button" | "switch" | "tabs-trigger" | "alert-dialog-action" | "alert-dialog-cancel"
+                );
+                let enters_unselectable = explicit_selectable == Some(false);
                 ctx.scroll_depth += usize::from(scroll);
+                ctx.in_button_depth += usize::from(enters_button);
+                ctx.in_unselectable_depth += usize::from(enters_unselectable);
                 // PLAN-136：`tabs` 只输出 `default` 命中的面板（否则第一个）——
                 // 模板通道没有页签状态，其余面板不渲染。
                 let mounted;
@@ -2044,6 +2084,8 @@ fn render_items(
                     render_items(items, ctx)
                 };
                 ctx.scroll_depth -= usize::from(scroll);
+                ctx.in_button_depth -= usize::from(enters_button);
+                ctx.in_unselectable_depth -= usize::from(enters_unselectable);
                 children?;
                 ctx.push_str(&format!("</{tag}>"));
             }
@@ -2337,7 +2379,7 @@ mod p980_cond_render_tests {
         )]);
         assert_eq!(
             out,
-            "<template v-if=\"flag\"></template><template v-else>f</template>"
+            "<template v-if=\"flag\"></template><template v-else><span style=\"user-select: text\">f</span></template>"
         );
     }
 

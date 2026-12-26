@@ -7,7 +7,8 @@
 <template>
     <div class="flex flex-col gap-4">
       <span class="text-muted-foreground leading-7" style="user-select: text" :selectable="true">pick me</span>
-      <span class="text-muted-foreground leading-7">plain</span>
+      <span class="text-muted-foreground leading-7" style="user-select: text">plain</span>
+      <span class="text-muted-foreground leading-7" style="user-select: none" :selectable="false">locked</span>
       <label style="user-select: text" :selectable="true">form label</label>
     </div>
 

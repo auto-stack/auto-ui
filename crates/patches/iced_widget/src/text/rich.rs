@@ -1,5 +1,7 @@
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use crate::core::alignment;
+use crate::core::keyboard::{self, key, Key};
 use crate::core::layout;
 use crate::core::mouse;
 use crate::core::renderer;
@@ -12,6 +14,41 @@ use crate::core::{
     self, Clipboard, Color, Element, Event, Layout, Length, Pixels, Point,
     Rectangle, Shell, Size, Vector, Widget,
 };
+
+/// PLAN-293 §5.2: Process/window-wide single active display-text selection owner
+/// shared by `Rich`, `SelectableText`, and `TextInput` focus handoff.
+static NEXT_DISPLAY_TEXT_OWNER_ID: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_DISPLAY_TEXT_OWNER: AtomicU64 = AtomicU64::new(0);
+
+/// Allocate a unique monotonic owner id for a display-text block.
+pub fn allocate_display_text_owner() -> u64 {
+    NEXT_DISPLAY_TEXT_OWNER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Claim single active display-text ownership for `owner_id`.
+pub fn claim_display_text_owner(owner_id: u64) {
+    ACTIVE_DISPLAY_TEXT_OWNER.store(owner_id, Ordering::Relaxed);
+}
+
+/// Returns true iff `owner_id` currently holds active display-text ownership.
+pub fn is_active_display_text_owner(owner_id: u64) -> bool {
+    owner_id != 0 && ACTIVE_DISPLAY_TEXT_OWNER.load(Ordering::Relaxed) == owner_id
+}
+
+/// Release active ownership only if currently held by `owner_id`.
+pub fn release_display_text_owner(owner_id: u64) {
+    let _ = ACTIVE_DISPLAY_TEXT_OWNER.compare_exchange(
+        owner_id,
+        0,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
+}
+
+/// Clear active display-text ownership (e.g., when TextInput/CodeEditor/Terminal focuses).
+pub fn clear_active_display_text_selection() {
+    ACTIVE_DISPLAY_TEXT_OWNER.store(0, Ordering::Relaxed);
+}
 
 struct Selection<'a, P, Message> {
     hit: Box<dyn Fn(&P, Point) -> usize + 'a>,
@@ -221,6 +258,8 @@ where
 }
 
 struct State<Link, P: Paragraph> {
+    owner_id: u64,
+    active: bool,
     spans: Vec<Span<'static, Link, P::Font>>,
     span_pressed: Option<usize>,
     paragraph: P,
@@ -241,6 +280,8 @@ where
 
     fn state(&self) -> tree::State {
         tree::State::new(State::<Link, _> {
+            owner_id: allocate_display_text_owner(),
+            active: false,
             spans: Vec::new(),
             span_pressed: None,
             paragraph: Renderer::Paragraph::default(),
@@ -254,6 +295,17 @@ where
             width: self.width,
             height: self.height,
         }
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn crate::core::widget::Operation,
+    ) {
+        let full_text: String = self.spans.as_ref().as_ref().iter().map(|s| s.text.as_ref()).collect();
+        operation.text(None, layout.bounds(), &full_text);
     }
 
     fn layout(
@@ -399,7 +451,10 @@ where
         }
 
         if let Some(selection) = &self.selection {
-            if !state.selection.is_empty() {
+            if state.active
+                && is_active_display_text_owner(state.owner_id)
+                && !state.selection.is_empty()
+            {
                 let bounds = layout.bounds();
                 let position = bounds.anchor(state.paragraph.min_bounds(),
                     state.paragraph.align_x(), state.paragraph.align_y());
@@ -428,26 +483,61 @@ where
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
         if let Some(selection) = &self.selection {
             let state = tree.state.downcast_mut::<State<Link, Renderer::Paragraph>>();
+            let current_spans = self.spans.as_ref().as_ref();
+            if !state
+                .spans
+                .iter()
+                .map(|span| &span.text)
+                .eq(current_spans.iter().map(|span| &span.text))
+            {
+                state.selection = 0..0;
+                state.drag_anchor = None;
+            }
+            if state.active && !is_active_display_text_owner(state.owner_id) {
+                state.active = false;
+                state.selection = 0..0;
+                state.drag_anchor = None;
+            }
             let bounds = layout.bounds();
             let origin = bounds.anchor(state.paragraph.min_bounds(),
                 state.paragraph.align_x(), state.paragraph.align_y());
             let hit = |point: Point| {
                 (selection.hit)(&state.paragraph, Point::new(point.x - origin.x, point.y - origin.y))
             };
+            // Check if a click lands on an interactive link span — preserve link clicks on non-drag tap.
+            let over_link = self.on_link_click.is_some()
+                && cursor.position_in(bounds).and_then(|pos| {
+                    state.paragraph.hit_span(pos).and_then(|idx| {
+                        current_spans.get(idx)?.link.as_ref().map(|_| idx)
+                    })
+                }).is_some();
             let handled = match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     if let Some(point) = cursor.position().filter(|point| bounds.contains(*point)) {
-                        let start = hit(point);
-                        state.drag_anchor = Some(start);
-                        state.selection = start..start;
-                        true
+                        if over_link {
+                            false
+                        } else {
+                            let start = hit(point);
+                            claim_display_text_owner(state.owner_id);
+                            state.active = true;
+                            state.drag_anchor = Some(start);
+                            state.selection = start..start;
+                            true
+                        }
                     } else {
+                        if state.active || !state.selection.is_empty() || state.drag_anchor.is_some() {
+                            state.active = false;
+                            state.selection = 0..0;
+                            state.drag_anchor = None;
+                            release_display_text_owner(state.owner_id);
+                            shell.request_redraw();
+                        }
                         false
                     }
                 }
@@ -471,6 +561,75 @@ where
                     } else {
                         false
                     }
+                }
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(c),
+                    modifiers,
+                    ..
+                }) if c.as_str().eq_ignore_ascii_case("a")
+                    && (modifiers.command() || modifiers.control())
+                    && !modifiers.alt()
+                    && !modifiers.shift()
+                    && state.active
+                    && is_active_display_text_owner(state.owner_id) =>
+                {
+                    let total_len: usize = current_spans.iter().map(|s| s.text.len()).sum();
+                    if total_len > 0 {
+                        state.selection = 0..total_len;
+                        if let Some(message) = (selection.release)(state.selection.clone()) {
+                            shell.publish(message);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(c),
+                    modifiers,
+                    ..
+                }) if c.as_str().eq_ignore_ascii_case("c")
+                    && (modifiers.command() || modifiers.control())
+                    && !modifiers.alt()
+                    && !modifiers.shift()
+                    && state.active
+                    && is_active_display_text_owner(state.owner_id)
+                    && !state.selection.is_empty() =>
+                {
+                    let full_text: String = current_spans.iter().map(|s| s.text.as_ref()).collect();
+                    let r = state.selection.clone();
+                    if r.start < r.end
+                        && r.end <= full_text.len()
+                        && full_text.is_char_boundary(r.start)
+                        && full_text.is_char_boundary(r.end)
+                    {
+                        if let Some(slice) = full_text.get(r) {
+                            clipboard.write(core::clipboard::Kind::Standard, slice.to_owned());
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        state.selection = 0..0;
+                        false
+                    }
+                }
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(key::Named::Escape),
+                    ..
+                }) if !state.selection.is_empty() => {
+                    state.selection = 0..0;
+                    true
+                }
+                Event::Window(core::window::Event::Unfocused) => {
+                    if state.active || !state.selection.is_empty() || state.drag_anchor.is_some() {
+                        state.active = false;
+                        state.selection = 0..0;
+                        state.drag_anchor = None;
+                        release_display_text_owner(state.owner_id);
+                        shell.request_redraw();
+                    }
+                    false
                 }
                 _ => false,
             };

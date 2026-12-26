@@ -454,9 +454,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     }
                     spans_vec.push(span);
                 }
-                let text = on_selection.as_ref().map(|_| {
-                    spans_vec.iter().map(|span| span.text.as_ref()).collect::<String>()
-                });
+                let text: String = spans_vec.iter().map(|span| span.text.as_ref()).collect();
                 let mut rich = iced::widget::text::Rich::<String, M>::with_spans(spans_vec);
                 if let Some(on_link) = on_link {
                     rich = rich.on_link_click(move |id: String| {
@@ -471,7 +469,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         on_link.call(metrics)
                     });
                 }
-                if let (Some(on_selection), Some(text)) = (on_selection, text) {
+                // PLAN-293 §5.2: Plain multi-span Rich paragraphs are selectable/copyable by
+                // default (Ctrl+A/Ctrl+C/Esc), while preserving Reader `on_selection` callbacks.
+                {
                     use crate::ui::iced::{selectable_text, selection::Selection};
                     let line_starts = Arc::new(selectable_text::line_starts(&text));
                     let hit_lines = Arc::clone(&line_starts);
@@ -481,9 +481,10 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             paragraph.buffer(), &Selection { anchor: range.start, head: range.end },
                             &line_starts, position),
                         move |range| {
+                            let cb = on_selection.as_ref()?;
                             let start = text.get(..range.start)?.encode_utf16().count();
                             let end = start + text.get(range)?.encode_utf16().count();
-                            on_selection.call(start, end)
+                            cb.call(start, end)
                         },
                     );
                 }
@@ -526,6 +527,29 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             family: iced::font::Family::Monospace,
                             ..iced::Font::DEFAULT
                         });
+                    // PLAN-293 §5.2: font-mono / syntax-highlighted code must NOT bypass selection.
+                    if selectable {
+                        use crate::ui::iced::{selectable_text, selection::Selection};
+                        let line_starts = Arc::new(selectable_text::line_starts(&content));
+                        let hit_lines = Arc::clone(&line_starts);
+                        rich = rich.on_selection(
+                            move |paragraph, point| {
+                                selectable_text::hit_global(paragraph.buffer(), &hit_lines, point)
+                            },
+                            move |paragraph, range, position| {
+                                selectable_text::selection_rects(
+                                    paragraph.buffer(),
+                                    &Selection {
+                                        anchor: range.start,
+                                        head: range.end,
+                                    },
+                                    &line_starts,
+                                    position,
+                                )
+                            },
+                            |_range| None,
+                        );
+                    }
                     // L0 fix(diff 视图行高抖动/auto-edit 2026-10-11):此臂此前
                     // 只应用字号——nowrap/宽度/对齐全被忽略,font-mono 长行
                     // 折行使行高翻倍(diff 行 24px→48px,左右栏折行数不同→纵
@@ -581,11 +605,96 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         let el: iced::Element<'static, M> = rich.into();
                         el
                     }
+                } else if style.as_ref().map_or(false, |s| {
+                    let is = IcedStyle::from_style(s);
+                    is.line_through || is.underline
+                }) {
+                    // PLAN-293 §5.2: Underline/strikethrough text preserves decoration AND supports
+                    // selection via `Rich::on_selection` when `selectable == true`.
+                    let iced_style = IcedStyle::from_style(style.as_ref().unwrap());
+                    let raw_content = content.clone();
+                    let mut span = iced::widget::text::Span::new(content);
+                    if iced_style.line_through {
+                        span = span.strikethrough(true);
+                    }
+                    if iced_style.underline {
+                        span = span.underline(true);
+                    }
+                    if let Some(fs) = effective_font_size(&iced_style) {
+                        span = span.size(fs);
+                    }
+                    if let Some(color) = iced_style.text_color {
+                        span = span.color(color);
+                    } else if let Some((r, g, b)) =
+                        crate::ui::style_iced_adapter::resolve_semantic_rgb(
+                            &crate::ui::style::Color::OnBackground,
+                        )
+                    {
+                        span = span.color(iced::Color::from_rgb8(r, g, b));
+                    }
+                    if let Some(ref weight) = iced_style.font_weight {
+                        span = span.font(font_weight_to_iced(weight));
+                    }
+                    if let Some(ref family) = iced_style.font_family {
+                        let fam = resolve_iced_font_family(family);
+                        let weight = iced_style
+                            .font_weight
+                            .as_ref()
+                            .map(font_weight_to_iced)
+                            .unwrap_or(iced::Font::DEFAULT);
+                        span = span.font(iced::Font {
+                            family: fam,
+                            weight: weight.weight,
+                            stretch: weight.stretch,
+                            style: weight.style,
+                        });
+                    }
+                    let mut rich = iced::widget::text::Rich::<(), M>::with_spans(vec![span]);
+                    if selectable {
+                        use crate::ui::iced::{selectable_text, selection::Selection};
+                        let line_starts = Arc::new(selectable_text::line_starts(&raw_content));
+                        let hit_lines = Arc::clone(&line_starts);
+                        rich = rich.on_selection(
+                            move |paragraph, point| {
+                                selectable_text::hit_global(paragraph.buffer(), &hit_lines, point)
+                            },
+                            move |paragraph, range, position| {
+                                selectable_text::selection_rects(
+                                    paragraph.buffer(),
+                                    &Selection {
+                                        anchor: range.start,
+                                        head: range.end,
+                                    },
+                                    &line_starts,
+                                    position,
+                                )
+                            },
+                            |_range| None,
+                        );
+                    }
+                    if let Some(ref w) = iced_style.width {
+                        rich = rich.width(iced_length(w));
+                    }
+                    if let Some(ref align) = iced_style.text_align {
+                        use crate::ui::style_iced_adapter::IcedTextAlign;
+                        if iced_style.width.is_none() {
+                            rich = rich.width(iced::Length::Fill);
+                        }
+                        match align {
+                            IcedTextAlign::Center => {
+                                rich = rich.align_x(iced::alignment::Horizontal::Center);
+                            }
+                            IcedTextAlign::Right => {
+                                rich = rich.align_x(iced::alignment::Horizontal::Right);
+                            }
+                            IcedTextAlign::Left => {}
+                        }
+                    }
+                    let el: iced::Element<'static, M> = rich.into();
+                    wrap_with_margin(el, &iced_style)
                 } else if selectable {
-                    // Plan 481: SelectableText 分流 —— 与下方 text 构造链同参
-                    // 镜像(缺省 false 路径零改动,I3 配置差异形态)。label 无
-                    // 独立 View 变体(aura_view_builder 折叠为 Text),此臂即
-                    // text/label 共用分流点。
+                    // Plan 481 / PLAN-293: SelectableText 分流 —— 默认对普通显示文字开启，
+                    // 显式 selectable: false 走下方普通 iced::widget::text 路径。
                     use crate::ui::iced::selectable_text::SelectableText;
                     let mut st = SelectableText::new(content.clone());
 
@@ -647,68 +756,6 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     } else {
                         el
                     }
-                } else if style.as_ref().map_or(false, |s| {
-                    let is = IcedStyle::from_style(s);
-                    is.line_through || is.underline
-                }) {
-                    let iced_style = IcedStyle::from_style(style.as_ref().unwrap());
-                    let mut span = iced::widget::text::Span::new(content);
-                    if iced_style.line_through {
-                        span = span.strikethrough(true);
-                    }
-                    if iced_style.underline {
-                        span = span.underline(true);
-                    }
-                    if let Some(fs) = effective_font_size(&iced_style) {
-                        span = span.size(fs);
-                    }
-                    if let Some(color) = iced_style.text_color {
-                        span = span.color(color);
-                    } else if let Some((r, g, b)) =
-                        crate::ui::style_iced_adapter::resolve_semantic_rgb(
-                            &crate::ui::style::Color::OnBackground,
-                        )
-                    {
-                        span = span.color(iced::Color::from_rgb8(r, g, b));
-                    }
-                    if let Some(ref weight) = iced_style.font_weight {
-                        span = span.font(font_weight_to_iced(weight));
-                    }
-                    if let Some(ref family) = iced_style.font_family {
-                        let fam = resolve_iced_font_family(family);
-                        let weight = iced_style
-                            .font_weight
-                            .as_ref()
-                            .map(font_weight_to_iced)
-                            .unwrap_or(iced::Font::DEFAULT);
-                        span = span.font(iced::Font {
-                            family: fam,
-                            weight: weight.weight,
-                            stretch: weight.stretch,
-                            style: weight.style,
-                        });
-                    }
-                    let mut rich = iced::widget::text::Rich::<(), M>::with_spans(vec![span]);
-                    if let Some(ref w) = iced_style.width {
-                        rich = rich.width(iced_length(w));
-                    }
-                    if let Some(ref align) = iced_style.text_align {
-                        use crate::ui::style_iced_adapter::IcedTextAlign;
-                        if iced_style.width.is_none() {
-                            rich = rich.width(iced::Length::Fill);
-                        }
-                        match align {
-                            IcedTextAlign::Center => {
-                                rich = rich.align_x(iced::alignment::Horizontal::Center);
-                            }
-                            IcedTextAlign::Right => {
-                                rich = rich.align_x(iced::alignment::Horizontal::Right);
-                            }
-                            IcedTextAlign::Left => {}
-                        }
-                    }
-                    let el: iced::Element<'static, M> = rich.into();
-                    wrap_with_margin(el, &iced_style)
                 } else {
                     let mut text_widget = text(content);
 
@@ -950,6 +997,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     if let Some(color) = inherit_color {
                         inherit_text_color(&mut content_view, color);
                     }
+                    disable_text_selection(&mut content_view);
                     (*content_view).into_iced()
                 } else if label.starts_with('\u{EE01}') {
                     let end = label.find('\u{EE02}').unwrap_or(label.len());

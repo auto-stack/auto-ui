@@ -1,7 +1,7 @@
 use super::{state_display, AceStateValue, NodeDesktopMsg};
 use crate::ui::ace_widget_props::{
-    conditional_classes, element_children, expression, flag, literal, self_field, square_style,
-    style,
+    conditional_classes, element_children, expression, flag, literal, optional_flag, self_field,
+    square_style, style,
 };
 use crate::ui::aura_layout_helpers::{
     extract_absolute_position, fold_floats, rederive_layout, RederivedLayout,
@@ -1524,6 +1524,7 @@ impl Renderer<'_> {
                         }
                     }
                     if let Err(error) = self.append_conditional_classes(el, &mut classes) {
+                        self.skip_text_leaves(std::slice::from_ref(item));
                         out.push(View::text(error));
                         continue;
                     }
@@ -1749,7 +1750,7 @@ impl Renderer<'_> {
             "text" => View::Text {
                 content: self.text(el).unwrap_or_default(),
                 style: Some(parsed),
-                selectable: flag(el, "selectable"),
+                selectable: optional_flag(el, "selectable").unwrap_or(true),
             },
             "button" => self.button_with_children(el, key, classes, None, None, None),
             "square" => {
@@ -1793,7 +1794,11 @@ impl Renderer<'_> {
             "th" | "td" => {
                 let text = self.text(el).unwrap_or_default();
                 let text_style = Style::parse("text-sm text-foreground").ok();
-                View::container(View::Text { content: text, style: text_style, selectable: false })
+                View::container(View::Text {
+                    content: text,
+                    style: text_style,
+                    selectable: optional_flag(el, "selectable").unwrap_or(true),
+                })
                     .with_style(parsed)
                     .build()
             }
@@ -1813,6 +1818,7 @@ impl Renderer<'_> {
             "a" if !self.state.button_targets.contains_key(&key) => {
                 let text = self.label(el);
                 View::text_styled(text, classes)
+                    .with_selectable(optional_flag(el, "selectable").unwrap_or(true))
             }
             "ul" | "ol" => {
                 // 默认行带 `list-disc` 时在 `li` 与文本叶前画圆点。
@@ -1889,7 +1895,18 @@ impl Renderer<'_> {
                         };
                         if heading.is_empty() { View::text(label) } else { View::text_styled(label, heading) }
                     };
+                    let label_view = if let Some(selectable) = optional_flag(el, "selectable") {
+                        label_view.with_selectable(selectable)
+                    } else {
+                        label_view
+                    };
                     children.insert(0, label_view);
+                }
+                if optional_flag(el, "selectable") == Some(false) {
+                    children = children
+                        .into_iter()
+                        .map(|child| child.with_selectable(false))
+                        .collect();
                 }
                 if let Some(axes) = scroll_axes(el, classes) {
                     let inner = if axes == ScrollAxes::X {

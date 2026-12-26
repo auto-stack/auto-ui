@@ -11,8 +11,8 @@ const count = ref<number>(0)
 
 <template>
     <div class="flex flex-col gap-4">
-      <span class="title">{{ t('nav.chat') }}</span>
-      <span class="count">{{ t('chat.msgs', {count: count}) }}</span>
+      <span class="title" style="user-select: text">{{ t('nav.chat') }}</span>
+      <span class="count" style="user-select: text">{{ t('chat.msgs', {count: count}) }}</span>
     </div>
 
 </template>

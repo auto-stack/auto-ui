@@ -21,10 +21,15 @@ pub(super) fn literal<'a>(element: &'a ComponentViewElement, name: &str) -> Opti
 }
 
 pub(super) fn flag(element: &ComponentViewElement, name: &str) -> bool {
+    optional_flag(element, name).unwrap_or(false)
+}
+
+pub(super) fn optional_flag(element: &ComponentViewElement, name: &str) -> Option<bool> {
     match expression(element, name).map(|expr| &expr.kind) {
-        Some(ExprKind::BoolLit(value)) => *value,
-        Some(ExprKind::StrLit(value)) => value == "true",
-        _ => false,
+        Some(ExprKind::BoolLit(value)) => Some(*value),
+        Some(ExprKind::StrLit(value)) if value == "true" => Some(true),
+        Some(ExprKind::StrLit(value)) if value == "false" => Some(false),
+        _ => None,
     }
 }
 
