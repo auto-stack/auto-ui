@@ -121,8 +121,11 @@ impl WallpaperPicker {
             .width(Length::Fill)
             .max_width(720)
             .style(container::rounded_box);
-        let body = mouse_area(card).on_release(DesktopHostMsg::PickerInterior);
-        mouse_area(
+        // The menu that opened this picker acts on press. Its release may
+        // arrive after the new layer is mounted. A button requires its own
+        // down and up, unlike an on_release catcher.
+        let body = mouse_area(card).on_press(DesktopHostMsg::PickerInterior);
+        button(
             container(body)
                 .padding(iced::Padding::new(8.).bottom(SHELL_BAND_H + 8.))
                 .width(Length::Fill)
@@ -130,7 +133,11 @@ impl WallpaperPicker {
                 .align_x(Alignment::Center)
                 .align_y(iced::alignment::Vertical::Bottom),
         )
-        .on_release(DesktopHostMsg::DismissPicker)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(0)
+        .style(|_, _| button::Style::default())
+        .on_press(DesktopHostMsg::DismissPicker)
         .into()
     }
 }
@@ -138,6 +145,34 @@ impl WallpaperPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn picker_ignores_opening_release_and_requires_a_fresh_outside_click() {
+        use iced_test::simulator::{click, simulator};
+        let picker = WallpaperPicker {
+            was_exposed: false,
+            paths: Vec::new(),
+            failed: false,
+        };
+        let mut ui = simulator(picker.view(None, 1024.));
+        ui.point_at(iced::Point::new(77., 202.));
+        ui.simulate(click().skip(1));
+        ui.point_at(iced::Point::new(380., 575.));
+        ui.simulate(click());
+        ui.point_at(iced::Point::new(77., 202.));
+        ui.simulate(click());
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [
+                    DesktopHostMsg::PickerInterior,
+                    DesktopHostMsg::DismissPicker,
+                ]
+            ),
+            "{messages:?}"
+        );
+    }
+
     #[test]
     fn picker_filters_unavailable_files_and_preserves_configured_order() {
         let dir = tempfile::tempdir().unwrap();
