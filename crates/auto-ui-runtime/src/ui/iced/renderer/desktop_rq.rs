@@ -10,9 +10,9 @@ const CONTROL: f32 = 38.;
 
 pub(super) struct VirtualWindow {
     slot: u64,
-    rect: Rectangle,
+    pub(super) rect: Rectangle,
     restore: Option<Rectangle>,
-    minimized: bool,
+    pub(super) minimized: bool,
     closing: Option<Instant>,
     incoming: Option<mpsc::Receiver<RqClient>>,
     pub(super) client: Option<RqClient>,
@@ -232,12 +232,13 @@ impl VirtualWindow {
             return;
         }
         if let Some(wid) = c.inner.wid {
-            let _ = c.inner.end.send(&ProtocolMsg::Control(
-                ControlMsg::Visibility {
+            let _ = c
+                .inner
+                .end
+                .send(&ProtocolMsg::Control(ControlMsg::Visibility {
                     wid: wid.0,
                     visible,
-                },
-            ));
+                }));
             self.last_visible_sent = Some(visible);
         }
     }
@@ -262,9 +263,13 @@ impl VirtualWindow {
             return;
         }
         if let Some(wid) = c.inner.wid {
-            let _ = c.inner.end.send(&ProtocolMsg::Control(
-                ControlMsg::ScaleChanged { wid: wid.0, scale },
-            ));
+            let _ = c
+                .inner
+                .end
+                .send(&ProtocolMsg::Control(ControlMsg::ScaleChanged {
+                    wid: wid.0,
+                    scale,
+                }));
             self.last_scale_sent = Some(scale);
         }
     }
@@ -364,10 +369,14 @@ impl VirtualWindow {
 }
 
 impl SpawnedApp {
-    pub(super) fn visible(&self) -> bool {
-        self.window
-            .as_ref()
-            .is_none_or(|w| !w.minimized && w.closing.is_none())
+    pub(super) fn available(&self) -> bool {
+        self.window.as_ref().is_none_or(|w| w.closing.is_none())
+    }
+
+    pub(super) fn visible(&self, ws: &Workspaces) -> bool {
+        self.window.as_ref().is_none_or(|w| {
+            self.workspace == ws.current && !ws.show_desktop && !w.minimized && w.closing.is_none()
+        })
     }
 }
 
@@ -375,7 +384,7 @@ impl SpawnedApp {
 pub(super) enum Capture {
     Drag(u64, f32, f32),
     Resize(u64, f32, f32),
-    Content(u64),
+    Content(u64, MouseButton),
     Chrome,
 }
 
@@ -410,33 +419,27 @@ impl DesktopHostState {
     }
 
     pub(super) fn focus_slot(&self) -> Option<u64> {
+        if !self.ws.active || self.has_panel() {
+            return None;
+        }
         self.spawned
             .iter()
             .rev()
-            .find(|s| s.visible())
+            .find(|s| s.visible(&self.ws))
             .and_then(|s| s.record.slot)
     }
-    fn win(&mut self, slot: u64) -> Option<&mut VirtualWindow> {
+    pub(super) fn win(&mut self, slot: u64) -> Option<&mut VirtualWindow> {
         self.spawned
             .iter_mut()
             .find(|s| s.record.slot == Some(slot))?
             .window
             .as_mut()
     }
-    pub(super) fn notify_focus(&mut self, focus: bool) {
-        if let Some(c) = self
-            .focus_slot()
-            .and_then(|s| self.win(s))
-            .and_then(|w| w.client.as_mut())
-        {
-            c.forward_focus(focus);
-        }
-    }
     pub(super) fn raise_slot(&mut self, slot: u64) {
         let Some(i) = self
             .spawned
             .iter()
-            .position(|s| s.record.slot == Some(slot))
+            .position(|s| s.record.slot == Some(slot) && s.available())
         else {
             return;
         };
@@ -444,30 +447,25 @@ impl DesktopHostState {
             native_dock::win32::focus_window(NativeHwnd(h));
             return;
         }
-        if self.focus_slot() == Some(slot) {
-            return;
+        if self.focus_slot() != Some(slot) {
+            let mut app = self.spawned.remove(i);
+            self.ws.current = app.workspace;
+            self.ws.show_desktop = false;
+            if let Some(w) = &mut app.window {
+                w.minimized = false;
+            }
+            self.spawned.push(app);
         }
-        self.notify_focus(false);
-        let mut app = self.spawned.remove(i);
-        if let Some(w) = &mut app.window {
-            w.minimized = false;
-        }
-        self.spawned.push(app);
-        if let Some(w) = self.win(slot) {
-            w.send_visibility(true);
-        }
-        self.notify_focus(true);
-        self.sync_shell_projection(true);
+        self.sync_shell_projection(false);
     }
+
     pub(super) fn minimize_slot(&mut self, slot: u64) {
         let Some(w) = self.win(slot) else { return };
-        if let Some(c) = &mut w.client {
-            c.forward_focus(false);
+        if w.closing.is_some() || w.minimized {
+            return;
         }
-        w.send_visibility(false);
         w.minimized = true;
-        self.notify_focus(true);
-        self.sync_shell_projection(true);
+        self.sync_shell_projection(false);
     }
     pub(super) fn close_slot(&mut self, slot: u64) {
         if let Some(item) = self
@@ -481,31 +479,37 @@ impl DesktopHostState {
                 let _ = native_dock::win32::request_close(NativeHwnd(h));
             }
         }
-        self.notify_focus(true);
-        self.sync_shell_projection(true);
+        self.sync_shell_projection(false);
     }
     fn hit_window(&self) -> Option<u64> {
         let (x, y) = self.cursor;
-        if self.shell.as_ref().is_some_and(|s| {
-            s.notes_visible
-                || (s.dashboard_visible && y < 204. && (x - self.viewport.width / 2.).abs() < 360.)
-        }) {
+        if self.has_panel() || !self.ws.active {
             return None;
         }
         self.spawned
             .iter()
             .rev()
-            .filter(|s| s.visible())
+            .filter(|s| s.visible(&self.ws))
             .filter_map(|s| s.window.as_ref())
             .find(|w| w.rect.contains(Point::new(x, y)))
             .map(|w| w.slot)
     }
     pub(super) fn live(&mut self, input: &rqhost::LiveInput) {
+        if self.desktop_input(input) {
+            return;
+        }
         let slot = if matches!(input, rqhost::LiveInput::Wheel { .. }) {
             self.hit_window()
         } else {
             self.focus_slot()
         };
+        if self.trace_ux && !matches!(input, rqhost::LiveInput::Wheel { .. }) {
+            let dest = slot.filter(|s| self.win(*s).is_some_and(|w| w.client.is_some()));
+            eprintln!(
+                "[ux-input] {}",
+                serde_json::json!({"ws": self.ws.current, "slot": dest})
+            );
+        }
         if let Some(c) = slot
             .and_then(|s| self.win(s))
             .and_then(|w| w.client.as_mut())
@@ -531,6 +535,19 @@ impl DesktopHostState {
         }
     }
     pub(super) fn pointer(&mut self, event: Option<(MouseButton, bool)>) -> bool {
+        if let Some((button, pressed)) = event {
+            if self.ws.take_release(button) && !pressed {
+                return true;
+            }
+            // The projector acts on press. Once the panel is gone the
+            // matching release must not reach a newly uncovered client.
+            if pressed && self.has_panel() {
+                self.ws.consume_release(button);
+            }
+        }
+        if self.has_panel() {
+            return false;
+        }
         let (px, py) = self.cursor;
         let view = self.viewport;
         let modifiers = self.modifiers;
@@ -556,7 +573,7 @@ impl DesktopHostState {
                 return true;
             }
             Some(Capture::Chrome) => return true,
-            Some(Capture::Content(slot)) => slot,
+            Some(Capture::Content(slot, _)) => slot,
             None => match self.hit_window() {
                 Some(s) => s,
                 None => return false,
@@ -619,8 +636,8 @@ impl DesktopHostState {
                 },
             });
         }
-        if pressed {
-            self.capture = Some(Capture::Content(slot));
+        if let Some((button, true)) = event {
+            self.capture = Some(Capture::Content(slot, button));
         }
         true
     }
@@ -819,7 +836,7 @@ impl DesktopHostState {
         let mut vis_updates = Vec::new();
         for item in self.spawned.iter().rev() {
             let Some(w) = &item.window else { continue };
-            if !item.visible() {
+            if !item.visible(&self.ws) {
                 w.replay.borrow_mut().take();
                 vis_updates.push((w.slot, false));
                 continue;
@@ -855,7 +872,7 @@ impl DesktopHostState {
         let visible: Vec<_> = self
             .spawned
             .iter()
-            .filter(|s| s.visible())
+            .filter(|s| s.visible(&self.ws))
             .filter_map(|s| Some((&s.record, s.window.as_ref()?)))
             .collect();
         for (i, (record, w)) in visible.iter().enumerate() {
@@ -869,7 +886,7 @@ impl DesktopHostState {
             if visible_parts(r, covers()).is_empty() {
                 continue;
             }
-            let focused = i + 1 == visible.len();
+            let focused = self.focus_slot() == Some(w.slot);
             let dark = self.config.dark_theme;
             let title = container(text(record.title.as_str()).size(13))
                 .width(Length::Fill)
@@ -1004,7 +1021,9 @@ mod tests {
         let panel = Rectangle::new(Point::new(297., 80.), Size::new(392., 530.));
         let parts = visible_parts(body, [opaque_panel(panel)].into_iter());
         // Center of the bottom-edge pixel at 225% scale.
-        assert!(parts.iter().any(|p| p.contains(Point::new(600., 1372.5 / 2.25))));
+        assert!(parts
+            .iter()
+            .any(|p| p.contains(Point::new(600., 1372.5 / 2.25))));
         assert!(!parts.iter().any(|p| p.contains(Point::new(600., 608.))));
         let full = Rectangle::new(Point::ORIGIN, Size::new(1200., 744.));
         assert!(visible_parts(body, [opaque_panel(full)].into_iter()).is_empty());

@@ -1956,6 +1956,13 @@ pub(crate) fn rq_update(state: &mut RqDaemon, msg: RqMessage) -> iced::Task<RqMe
 #[path = "rqhost_ime.rs"]
 mod rqhost_ime;
 
+/// Both the standalone RQ window and the shared desktop request Linux IME on
+/// redraw. The caller supplies the caret in the output's logical coordinates.
+#[cfg(target_os = "linux")]
+pub(crate) fn ime_listener<'a, Message: 'a>(request: Option<ImeReq>) -> iced::Element<'a, Message> {
+    iced::Element::new(rqhost_ime::RqIme(request))
+}
+
 fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMessage> {
     // PLAN-683：v2 合成面优先（remote 窗——DisplayListPainter 原生重放）；
     // 无 v2 帧 = v1 既有路径（queue 臂 DrawListPainter）。
@@ -1983,12 +1990,12 @@ fn rq_view(state: &RqDaemon, window: iced::window::Id) -> iced::Element<'_, RqMe
         .into();
     #[cfg(target_os = "linux")]
     {
-        let ime = rqhost_ime::RqIme(
+        let ime = ime_listener(
             client
                 .filter(|c| c.focused)
                 .and_then(|c| c.ime_applied.clone()),
         );
-        iced::widget::stack([content, iced::Element::new(ime)]).into()
+        iced::widget::stack([content, ime]).into()
     }
     #[cfg(not(target_os = "linux"))]
     {

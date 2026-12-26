@@ -1453,6 +1453,21 @@ struct NativeCtx<M: Clone + std::fmt::Debug> {
 }
 
 impl<M: Clone + std::fmt::Debug> NativeCtx<M> {
+    // A measurement pass may lay out a popover at a provisional position.
+    // Discard both its visuals and its hit targets when replaying the subtree.
+    fn layout_mark(&self) -> [usize; 5] {
+        [self.ops.len(), self.hits.len(), self.right_hits.len(),
+         self.overlays.len(), self.popover_overlays.len()]
+    }
+
+    fn rewind_layout(&mut self, [ops, hits, right, selects, popovers]: [usize; 5]) {
+        self.ops.truncate(ops);
+        self.hits.truncate(hits);
+        self.right_hits.truncate(right);
+        self.overlays.truncate(selects);
+        self.popover_overlays.truncate(popovers);
+    }
+
     fn push_quad(&mut self, rect: WRect, color: Rgba8) {
         self.ops.push(DrawOp::Quad { rect, color });
     }
@@ -1631,8 +1646,7 @@ fn layout_grid_cells<M: Clone + std::fmt::Debug>(
             row_y,
         )
     };
-    let ops_mark = ctx.ops.len();
-    let hits_mark = ctx.hits.len();
+    let mark = ctx.layout_mark();
     let (content_w, content_h) = place(ctx);
     let outer_w = match style.fixed_w() {
         Some(fw) => fw,
@@ -1643,8 +1657,7 @@ fn layout_grid_cells<M: Clone + std::fmt::Debug>(
         None => content_h + pad.1 + pad.3,
     };
     if style.bg.is_some() {
-        ctx.ops.truncate(ops_mark);
-        ctx.hits.truncate(hits_mark);
+        ctx.rewind_layout(mark);
         ctx.push_quad(WRect::new(x, y, outer_w, outer_h), style.bg.unwrap());
         place(ctx);
     }
@@ -1682,8 +1695,7 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
         });
         return layout_grid_cells(ctx, views, cols, gap, parent, x, y, w);
     }
-    let ops_mark = ctx.ops.len();
-    let hits_mark = ctx.hits.len();
+    let mark = ctx.layout_mark();
     // PLAN-032 T-05（D1）：absolute 子级收集延后（不入流不占位——尺寸
     // 已知后在块返回前锚定放置）。
     let mut absolute_children: Vec<&View<M>> = Vec::new();
@@ -1765,20 +1777,13 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
             ctx.select_slots,
             ctx.canvas_slots,
             ctx.pending_bitmaps.len(),
-            ctx.overlays.len(),
-            ctx.popover_overlays.len(),
-            ctx.right_hits.len(),
             ctx.uncovered.len(),
             ctx.canvas_scene_sig.clone(),
         );
-        ctx.ops.truncate(ops_mark);
-        ctx.hits.truncate(hits_mark);
-        ctx.right_hits.truncate(snap.6);
-        ctx.overlays.truncate(snap.4);
-        ctx.popover_overlays.truncate(snap.5);
+        ctx.rewind_layout(mark);
         ctx.pending_bitmaps.truncate(snap.3);
-        ctx.uncovered.truncate(snap.7);
-        ctx.canvas_scene_sig = snap.8;
+        ctx.uncovered.truncate(snap.4);
+        ctx.canvas_scene_sig = snap.5;
         ctx.input_slots = snap.0;
         ctx.select_slots = snap.1;
         ctx.canvas_slots = snap.2;
@@ -1822,8 +1827,7 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
     if dir == Dir::Horizontal && parent.center_children && !views.is_empty() && !flex_applied {
         // 主轴居中：撤首轮产物后以居中起点重排（client_runtime 同款两遍法）。
         let used = cursor;
-        ctx.ops.truncate(ops_mark);
-        ctx.hits.truncate(hits_mark);
+        ctx.rewind_layout(mark);
         // 作为横向行的子级、且未声明满宽/定宽的居中行 = 收缩到内容宽
         // （CSS shrink-to-fit；否则整行可用宽被它占去，右侧兄弟全被推出
         // 画面——任务栏铃铛行实机在案）。列流内的居中行维持满宽。
@@ -1864,8 +1868,7 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
         // (w - natural_w)/2 起点重排（Horizontal 主轴两遍法同构；块流
         // 无 Fill——自然宽 = 首轮 laid.size.0，重排零测量漂移；固定宽
         // 子级的自身居中臂与本通道偏移恒等，双录不冲突）。
-        ctx.ops.truncate(ops_mark);
-        ctx.hits.truncate(hits_mark);
+        ctx.rewind_layout(mark);
         let mut cursor = 0.0f32;
         let mut cross_max = 0.0f32;
         let mut first = true;
@@ -2752,7 +2755,17 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
             let right_mark = ctx.right_hits.len();
             let laid = layout_view_node(ctx, content, x, y, avail_w);
             let (ew, eh) = logical_extent.unwrap_or(laid.size);
-            let rect = WRect::new(x, y, ew, eh);
+            // 显式 w-screen h-screen 遮罩的命中区包含根布局外边距。
+            // 保留子树布局与声明了 coords 的坐标型 MouseArea。
+            use crate::ui::style::SizeValue;
+            let rect = if logical_extent.is_none()
+                && matches!(style.box_layout.width, Some(SizeValue::Screen))
+                && matches!(style.box_layout.height, Some(SizeValue::Screen))
+            {
+                WRect::new(0.0, 0.0, ctx.viewport.0, ctx.viewport.1)
+            } else {
+                WRect::new(x, y, ew, eh)
+            };
             // area 命中插在 content 项之前（rev 序 content 项优先胜——空白
             // 落 area）：Double 在前、click 紧随。
             let mut at = hits_mark;
@@ -3036,8 +3049,7 @@ fn layout_view_group<M: Clone + std::fmt::Debug>(
         || group_style.border.is_some()
         || group_style.radius.is_some()
         || group_style.grad_dir.is_some();
-    let ops_mark = ctx.ops.len();
-    let hits_mark = ctx.hits.len();
+    let mark = ctx.layout_mark();
     let laid = layout_view_block(
         ctx,
         children,
@@ -3052,8 +3064,7 @@ fn layout_view_group<M: Clone + std::fmt::Debug>(
         let outer_w = laid.size.0 + pad.0 + pad.2;
         let outer_h = laid.size.1 + pad.1 + pad.3;
         let outer = WRect::new(x, y, outer_w, outer_h);
-        ctx.ops.truncate(ops_mark);
-        ctx.hits.truncate(hits_mark);
+        ctx.rewind_layout(mark);
         if let (Some(vertical), Some(from), Some(to)) = (
             group_style.grad_dir,
             group_style.grad_from,
@@ -3126,8 +3137,7 @@ fn layout_view_container<M: Clone + std::fmt::Debug>(
     if let Some(max_w) = style.box_layout.max_width {
         inner_w = inner_w.min((max_w - pad.0 - pad.2).max(0.0));
     }
-    let ops_mark = ctx.ops.len();
-    let hits_mark = ctx.hits.len();
+    let mark = ctx.layout_mark();
     let laid = layout_view_block(
         ctx,
         std::slice::from_ref(child),
@@ -3171,8 +3181,7 @@ fn layout_view_container<M: Clone + std::fmt::Debug>(
     };
     if style.bg.is_some() || style.border.is_some() || child_x != x + pad.0 || child_y != y + pad.1
     {
-        ctx.ops.truncate(ops_mark);
-        ctx.hits.truncate(hits_mark);
+        ctx.rewind_layout(mark);
         // PLAN-679 Phase 2：渐变优先（bg-gradient+from+to 三类齐备）→
         // 条带近似；否则普通/圆角 quad。
         if let (Some(vertical), Some(from), Some(to)) =
