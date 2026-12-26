@@ -1489,7 +1489,21 @@ where
                         let widget_event = format!("{widget}.{event}");
                         if widget_event.contains(".key_") {
                             if !value_str.is_empty() {
-                                if let Some(m) = self.inner.key_message(&value_str) {
+                                let view = self.inner.view();
+                                let in_modal = crate::ui::modal::active_content_path(&view).is_some();
+                                let scoped = mcp_key_to_scoped(&value_str)
+                                    .and_then(|k| extract_scoped_input_key_from_view(&view, k));
+                                let msg = if in_modal {
+                                    if value_str == "Escape" {
+                                        extract_modal_dismiss_from_view(&view)
+                                            .or_else(|| self.inner.key_message(&value_str))
+                                    } else {
+                                        scoped
+                                    }
+                                } else {
+                                    self.inner.key_message(&value_str).or(scoped)
+                                };
+                                if let Some(m) = msg {
                                     self.inner.on(m);
                                     if let Some(tick) = self.inner.tick_msg() {
                                         self.inner.on(tick);
@@ -2834,6 +2848,20 @@ pub fn find_view_by_path_generic<'a, M: Clone + Debug>(
         current = children.get(idx as usize)?;
     }
     Some(current)
+}
+
+fn mcp_key_to_scoped(key: &str) -> Option<&'static str> {
+    match key {
+        "Enter" => Some("enter"),
+        "ArrowUp" => Some("up"),
+        "ArrowDown" => Some("down"),
+        "ArrowLeft" => Some("left"),
+        "ArrowRight" => Some("right"),
+        "Home" => Some("home"),
+        "End" => Some("end"),
+        "Space" | " " => Some("space"),
+        _ => None,
+    }
 }
 
 fn extract_scoped_input_key_from_view<M: Clone + Debug>(
@@ -4240,5 +4268,9 @@ mod extract_handler_tests {
         assert_eq!(super::extract_scoped_input_key_from_view(&modal, "down"), Some("move_down"));
         assert_eq!(super::extract_scoped_input_key_from_view(&modal, "enter"), Some("submit"));
         assert_eq!(super::extract_modal_dismiss_from_view(&modal), Some("dismiss"));
+        assert_eq!(super::mcp_key_to_scoped("Enter"), Some("enter"));
+        assert_eq!(super::mcp_key_to_scoped("ArrowUp"), Some("up"));
+        assert_eq!(super::mcp_key_to_scoped("ArrowDown"), Some("down"));
+        assert_eq!(super::mcp_key_to_scoped("Escape"), None);
     }
 }
