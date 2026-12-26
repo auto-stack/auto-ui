@@ -2,7 +2,9 @@
 
 ## 显示文字选择与复制
 
-[UI-293 · 普通显示文字默认可选](archive/293-default-display-text-selection.md) · **已归档 9/9**（实现 `f23e505f`，[规范](../specs/ui/text-selection.md)，[复审](../reviews/plan-293.md)，[报告](../reports/plan-293.md)） · [设计](../design/autoui/display-text-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#default)。承接 AutoOS ACS-20A，已完成 Spark Linux ARM64 原生/受检包/A2R/Vue/Chromium 147 CDP 全量验证与 SD-01～SD-03 落盘；Windows AMD64 独立原生窗与 Aunix 纯 Wayland 实机粘贴待对应宿主签收。
+[UI-293 · 普通显示文字默认可选](archive/293-default-display-text-selection.md) · **已归档 9/9**（实现 `f23e505f`、Windows 增量签收 `2f2d440fa`，[规范](../specs/ui/text-selection.md)，[复审](../reviews/plan-293.md)，[报告](../reports/plan-293.md)） · [设计](../design/autoui/display-text-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#default)。承接 AutoOS ACS-20A，已完成 Spark Linux ARM64 与 Windows AMD64 签收；Aunix 纯 Wayland 与 `config_editor.at#L196` 人工拖选目视核验待对应宿主签收。
+
+[UI-297 · 跨块选区与交互控件取字模式](archive/297-cross-block-and-pickup-text-selection.md) · **已归档 8/8**（实现 `8659b40cb`，[规范](../specs/ui/text-selection.md)，[复审](../reviews/plan-297.md)，[报告](../reports/plan-297.md)） · [设计](../design/autoui/cross-block-and-pickup-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#extended)。承接 AutoOS ACS-20B，已完成 Windows AMD64 全量验证与独立终审（`final pass`）；Spark Linux ARM64 与 Aunix 纯 Wayland 待对应宿主签收。
 
 <a id="m6-ui"></a>
 

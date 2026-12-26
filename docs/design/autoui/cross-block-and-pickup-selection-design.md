@@ -1,6 +1,6 @@
 # AutoUI 跨块选区与交互控件取字模式设计
 
-2026-12-26 · [ACS-20A 默认可选设计](display-text-selection-design.md) · [显示文字选择路线](display-text-selection-roadmap.md#extended) · [PLAN-297](../../plans/297-cross-block-and-pickup-text-selection.md) · [现行规范](../../specs/ui/text-selection.md)
+2026-12-26 · [ACS-20A 默认可选设计](display-text-selection-design.md) · [显示文字选择路线](display-text-selection-roadmap.md#extended) · [PLAN-297](../../plans/archive/297-cross-block-and-pickup-text-selection.md) · [现行规范](../../specs/ui/text-selection.md)
 
 **在 ACS-20A 普通显示文字单块默认可选的基础上，补齐跨块连续选区、内容/可见全选、交互与复合表面的无误触取字模式，以及专用引擎与 Web 端对等契约。**
 

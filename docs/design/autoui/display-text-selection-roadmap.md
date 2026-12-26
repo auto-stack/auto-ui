@@ -28,7 +28,7 @@
 
 ## ACS-20B · 跨块与交互控件取字
 
-[auto-ui/PLAN-297](../../plans/297-cross-block-and-pickup-text-selection.md) · **执行中 r1**（[设计](cross-block-and-pickup-selection-design.md)）。依赖 20A 的文字块身份、命中和窗口焦点，不阻塞 20A。
+[auto-ui/PLAN-297](../../plans/archive/297-cross-block-and-pickup-text-selection.md) · **已归档 8/8**（实现 `8659b40cb`，[设计](cross-block-and-pickup-selection-design.md)，[规范](../../specs/ui/text-selection.md)，[复审](../../reviews/plan-297.md)，[报告](../../reports/plan-297.md)；Windows AMD64 已验证，Spark Linux ARM64 与 Aunix 纯 Wayland 待对应宿主实机签收）。依赖 20A 的文字块身份、命中和窗口焦点，不阻塞 20A。
 
 | 方向 | 负责人及交付条件 |
 |---|---|
