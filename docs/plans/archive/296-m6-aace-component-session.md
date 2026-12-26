@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-296
-status: drafting
+status: archived
 feature_name: "M6 B6 · 组件受检实参、跨代生成与保旧"
 author: [Codex]
 created_at: 2026-12-26
@@ -12,7 +12,7 @@ supersedes_spec_components: [docs/specs/runtime/native-codegen-semantics.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/compiler]
-current_step: 0
+current_step: 6
 total_steps: 6
 ---
 
@@ -92,16 +92,19 @@ cargo test --offline --locked -j 4 -p auto-ui-compiler --lib
 
 确认后从本仓已验 `master` 建 `$HOME/autostack/.wt/ui-296/auto-ui`（`plan-296-dev`）。同组 `auto-lang` 及所需 `auto-down`、`auto-web`、`auto-parser` 按版本只读，无链接。登记 `$HOME/autostack/plan-artifacts/plan-296/auto-ui`，只在该目录保存临时材料。计划簿记留 UI 主检出。共享锁按 [B6 顺序](README.md#m6-ui) 单写。
 
-- [ ] T-01 work · 核同源组件与两协议适用性，冻结原文、旧产物与 V-01～04 / AC-01～04。
-- [ ] T-02 work · 接持有、缓存重验和作者区间绑定，V-01/03 / AC-01/03。
-- [ ] T-03 work · 交候选输出、许可复核、实际运行与原子发布，V-01/02 / AC-01/02。
-- [ ] T-04 work · 补失败、迟到、重开、释放和默认对照，V-02～04 / AC-02～04。
-- [ ] T-05 review · 同树独立核双端原文、缓存、运行、回滚、遗漏和警告，复验全部 AC。
-- [ ] T-06 merge · 冻结复验，合回、沉淀 SD-01 和报告，交 C2/C3，归档清理。
+- [x] T-01 work · 核同源组件与两协议适用性，冻结原文、旧产物与 V-01～04 / AC-01～04。
+- [x] T-02 work · 接持有、缓存重验和作者区间绑定，V-01/03 / AC-01/03。
+- [x] T-03 work · 交候选输出、许可复核、实际运行与原子发布，V-01/02 / AC-01/02。
+- [x] T-04 work · 补失败、迟到、重开、释放和默认对照，V-02～04 / AC-02～04。
+- [x] T-05 review · 同树独立核双端原文、缓存、运行、回滚、遗漏和警告，复验全部 AC。
+- [x] T-06 merge · 冻结复验，合回、沉淀 SD-01 和报告，交 C2/C3，归档清理。
 
 ## 9. 复审记录
 
-`stage: new` · `PLAN-296 r1` · `outcome: pass`（已备草案）· `next: work`（待确认）。尚未执行、测试或独立复审。确认后记录批准版本与提交。work 逐项记录命令、枚举和实际执行数、正反例、首败、排除、重放、耗时与资源终态。复审复核输入和交付身份，合回仅限本仓 `master`，向语言仓交实际采用提交与未验项。
+- `stage: new` · `PLAN-296 r1` · `outcome: pass`（已备草案）。
+- `stage: review`（R1）· 冻结提交 `5abf779e`（`auto-lang@692c796e74`）· `outcome: needs_fix`（`400d0a70`）：阻断项 `F-01`（`PermitVerifyTarget` 缺全轴校验）与 `F-02`（`close_session` 未撤权执行/发布资格）。
+- `stage: review`（R2）· 冻结修复提交 `12ed7d32` · `outcome: pass`（`c759e82f`，[plan-296.md](../reviews/plan-296.md)）：`F-01`/`F-02` 与 `N-01`～`N-04` 全部闭环，`m6_aace_component_session` 8/8（全用例 `<= 8.68s`）、`m4_aace_component_event_arguments` 10/10、`auto-ui-compiler --lib` 1231/1231、`rustfmt` 零 diff、0 新增警告、`ZERO_LINGERING_PROCS`。
+- `stage: merge` · 沉淀 SD-01、[报告](../reports/plan-296.md)、设计/计划簿同步、归档与快进合回 `auto-ui/master` 并清理专树。
 
 ## 10. 待澄清事项
 
