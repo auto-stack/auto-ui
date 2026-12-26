@@ -25,7 +25,6 @@ use crate::ui::app_registry::{
     aggregate_scan, badge_color_for, host_extra_roots, manifest_daemon_lookup_in_root,
     AppRegistryEntry, ScanOptions,
 };
-use crate::ui::iced::icon_file;
 use crate::ui::desktop_config::{
     ensure_desktop_icons_seeded, load as load_desktop_config, DesktopConfig,
 };
@@ -37,6 +36,7 @@ use crate::ui::desktop_protocol::message::{
 };
 use crate::ui::desktop_protocol::transport::{self, Transport};
 use crate::ui::iced::broker_surface::drawlist_element;
+use crate::ui::iced::icon_file;
 use crate::ui::iced::renderer::{
     current_host_exit_since, host_exit_generation, host_exit_window_begin, host_exit_window_end,
     shadcn_theme, startup_window_size, DesktopOptions, INTER_FONT, INTER_FONT_MEDIUM,
@@ -105,27 +105,64 @@ pub(crate) enum DesktopBusCmd {
     LayoutToggle(String),
     /// Bar settings button / desktop menu (`open_settings`).
     OpenSettings,
+    WorkspaceAdd,
+    Workspace(usize),
+    MoveTo(u64, usize),
+    ShowDesktop(bool),
+    Chrome(bool),
+    Switcher,
+    NotesClose,
     Other,
 }
 
 pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
+    // The decimal slot is unique for the lifetime of the broker. Do not
+    // accept a prefix, a partial record or a missing destination as a target.
+    let positive = |s: &str| {
+        s.parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0 && s.bytes().all(|c| c.is_ascii_digit()))
+    };
+    match record {
+        "workspace_add" => return DesktopBusCmd::WorkspaceAdd,
+        "switcher_toggle" => return DesktopBusCmd::Switcher,
+        "chrome_open" => return DesktopBusCmd::Chrome(true),
+        "chrome_close" => return DesktopBusCmd::Chrome(false),
+        "show_desktop" => return DesktopBusCmd::ShowDesktop(true),
+        "showdesk_return" => return DesktopBusCmd::ShowDesktop(false),
+        "notes_close" => return DesktopBusCmd::NotesClose,
+        _ => {}
+    }
+    if let Some(ws) = record.strip_prefix("workspace\t") {
+        return positive(ws)
+            .map(DesktopBusCmd::Workspace)
+            .unwrap_or(DesktopBusCmd::Other);
+    }
+    if let Some((slot, ws)) = record
+        .strip_prefix("send_to\t")
+        .and_then(|s| s.split_once('\t'))
+    {
+        return positive(slot)
+            .zip(positive(ws))
+            .map(|(slot, ws)| DesktopBusCmd::MoveTo(slot as u64, ws))
+            .unwrap_or(DesktopBusCmd::Other);
+    }
     let mut parts = record.split('\t');
     match (parts.next(), parts.next()) {
         (Some("activate"), Some(id)) if !id.is_empty() => DesktopBusCmd::Activate(id.to_string()),
-        (Some("focus") | Some("focus_native"), Some(w)) => w
-            .trim_start_matches('N')
-            .parse::<u64>()
-            .map(DesktopBusCmd::FocusWid)
-            .unwrap_or(DesktopBusCmd::Other),
-        (Some("close") | Some("close_native"), Some(w)) => w
-            .trim_start_matches('N')
-            .parse::<u64>()
-            .map(DesktopBusCmd::CloseWid)
-            .unwrap_or(DesktopBusCmd::Other),
-        (Some("win_min"), Some(w)) => w
-            .parse()
-            .map(DesktopBusCmd::Minimize)
-            .unwrap_or(DesktopBusCmd::Other),
+        (
+            Some(verb @ ("focus" | "focus_native" | "close" | "close_native" | "win_min")),
+            Some(w),
+        ) if parts.next().is_none() => {
+            let Some(id) = positive(w.strip_prefix('N').unwrap_or(w)) else {
+                return DesktopBusCmd::Other;
+            };
+            match verb {
+                "win_min" => DesktopBusCmd::Minimize(id as u64),
+                "close" | "close_native" => DesktopBusCmd::CloseWid(id as u64),
+                _ => DesktopBusCmd::FocusWid(id as u64),
+            }
+        }
         (Some("dock_pin"), Some(id)) if !id.is_empty() => DesktopBusCmd::DockPin(id.to_string()),
         (Some("dock_unpin"), Some(id)) if !id.is_empty() => {
             DesktopBusCmd::DockUnpin(id.to_string())
@@ -343,10 +380,14 @@ mod surface_io;
 
 #[path = "desktop_rq.rs"]
 mod desktop_rq;
+#[path = "desktop_workspaces.rs"]
+mod desktop_workspaces;
 use crate::ui::desktop_protocol::rqhost;
 use desktop_rq::{Capture, VirtualWindow};
+use desktop_workspaces::Workspaces;
 
 struct SpawnedApp {
+    workspace: usize,
     window: Option<VirtualWindow>,
     surface: Option<surface_io::Surface>,
     record: AceAppRecord,
@@ -355,6 +396,8 @@ struct SpawnedApp {
 
 pub(crate) struct DesktopHostState {
     opts: DesktopOptions,
+    ws: Workspaces,
+    trace_ux: bool,
     window_id: Option<iced::window::Id>,
     viewport: Size,
     cursor: (f32, f32),
@@ -363,6 +406,8 @@ pub(crate) struct DesktopHostState {
     modifiers: u8,
     last_ime_applied: Option<crate::ui::desktop_protocol::message::ImeReq>,
     config: DesktopConfig,
+    config_mtime: Option<std::time::SystemTime>,
+    config_poll: std::time::Instant,
     apps_dir: PathBuf,
     manifest_root: PathBuf,
     registry: Vec<AppRegistryEntry>,
@@ -399,6 +444,7 @@ impl Drop for DesktopHostState {
 impl DesktopHostState {
     fn boot(opts: DesktopOptions) -> Self {
         let viewport = startup_window_size();
+        let config_mtime = crate::ui::desktop_config::config_mtime();
         let config = load_desktop_config();
         ensure_desktop_icons_seeded();
         let dock_pinned = config.dock_pinned.clone();
@@ -477,6 +523,8 @@ impl DesktopHostState {
 
         Self {
             opts,
+            ws: Workspaces::default(),
+            trace_ux: std::env::var_os("AUTO_OS_UX_TRACE").is_some(),
             window_id: None,
             viewport,
             cursor: (0.0, 0.0),
@@ -485,6 +533,8 @@ impl DesktopHostState {
             modifiers: 0,
             last_ime_applied: None,
             config,
+            config_mtime,
+            config_poll: std::time::Instant::now(),
             apps_dir,
             manifest_root,
             registry,
@@ -586,32 +636,42 @@ impl DesktopHostState {
             DesktopHostMsg::Modifiers(modifiers) => self.modifiers = modifiers,
             DesktopHostMsg::Focus(active) => {
                 if !active {
-                    self.capture = None;
+                    self.cancel_capture();
                     self.modifiers = 0;
+                    self.ws.consumed.clear();
                 }
-                self.notify_focus(active);
+                self.ws.active = active;
+                self.sync_shell_projection(false);
                 return self.sync_focused_ime();
             }
-            DesktopHostMsg::Live(input) => self.live(&input),
+            DesktopHostMsg::Live(input) => {
+                self.live(&input);
+                return self.sync_focused_ime();
+            }
             DesktopHostMsg::PointerMoved(x, y) => {
                 self.cursor = (x, y);
                 if self.pointer(None) {
                     return Task::none();
                 }
-                self.send_pointer(
-                    |wid, x, y| InputMsg::PointerMoved { wid, x, y },
-                    x,
-                    y,
-                );
+                self.send_pointer(|wid, x, y| InputMsg::PointerMoved { wid, x, y }, x, y);
             }
             DesktopHostMsg::PointerPressed(button) => {
                 if self.pointer(Some((button, true))) {
                     return self.sync_focused_ime();
                 }
+                if conn_dashboard_visible(self)
+                    && !self.dashboard_contains(self.cursor.0, self.cursor.1)
+                {
+                    self.dismiss_panel();
+                    self.ws.consume_release(button);
+                    return self.sync_focused_ime();
+                }
                 if matches!(button, MouseButton::Left) {
                     if let Some(id) = self.dashboard_card_at(self.cursor.0, self.cursor.1) {
+                        self.dismiss_panel();
                         self.launch_or_activate(&id);
-                        return Task::none();
+                        self.ws.consume_release(button);
+                        return self.sync_focused_ime();
                     }
                 }
                 self.send_pointer(
@@ -711,7 +771,8 @@ impl DesktopHostState {
                     self.close_slot(slot);
                 }
                 // Advance application surfaces even while hidden to return frame credits.
-                let changed = self.poll_ace_children();
+                let appearance_changed = self.poll_appearance();
+                let changed = self.poll_ace_children() || appearance_changed;
                 self.drain_ime_uplinks();
 
                 // 5. Pump attached outproc shell frames + DesktopBus commands.
@@ -733,18 +794,51 @@ impl DesktopHostState {
         Task::none()
     }
 
+    // Observe the settings app's existing config. The desktop never writes
+    // the user's appearance or replaces a running client's own theme.
+    fn poll_appearance(&mut self) -> bool {
+        if self.config_poll.elapsed() < Duration::from_millis(400) {
+            return false;
+        }
+        self.config_poll = std::time::Instant::now();
+        let mtime = crate::ui::desktop_config::config_mtime();
+        if mtime.is_none() || mtime == self.config_mtime {
+            return false;
+        }
+        let next = load_desktop_config();
+        self.config_mtime = mtime;
+        let changed = next.dark_theme != self.config.dark_theme
+            || next.wallpaper_path != self.config.wallpaper_path
+            || next.wallpapers_dir != self.config.wallpapers_dir;
+        if changed {
+            self.wallpaper = resolve_wallpaper(&next, &self.manifest_root);
+            if self.trace_ux {
+                eprintln!(
+                    "[ux-appearance] dark={} image={}",
+                    next.dark_theme,
+                    self.wallpaper.is_some()
+                );
+            }
+            self.config = next;
+        }
+        changed
+    }
+
+    fn focused_ime_request(&self) -> Option<crate::ui::desktop_protocol::message::ImeReq> {
+        let slot = self.focus_slot()?;
+        let app = self.spawned.iter().find(|s| s.record.slot == Some(slot))?;
+        let win = app.window.as_ref()?;
+        let mut req = win.client.as_ref()?.ime_applied.clone()?;
+        let (ox, oy) = win.content_origin();
+        req.cursor.x += ox;
+        req.cursor.y += oy;
+        Some(req)
+    }
+
     #[cfg(not(target_os = "linux"))]
     fn sync_focused_ime(&mut self) -> Task<DesktopHostMsg> {
         use crate::ui::desktop_protocol::win_ime;
-        let desired = self.focus_slot().and_then(|slot| {
-            let app = self.spawned.iter().find(|s| s.record.slot == Some(slot))?;
-            let win = app.window.as_ref()?;
-            let mut req = win.client.as_ref()?.ime_applied.clone()?;
-            let (ox, oy) = win.content_origin();
-            req.cursor.x += ox;
-            req.cursor.y += oy;
-            Some(req)
-        });
+        let desired = self.focused_ime_request();
         if desired == self.last_ime_applied {
             return Task::none();
         }
@@ -767,6 +861,15 @@ impl DesktopHostState {
 
     #[cfg(target_os = "linux")]
     fn sync_focused_ime(&mut self) -> Task<DesktopHostMsg> {
+        // A client can move the caret or drop focus without changing its display list.
+        if !self.opts.native_windows {
+            let desired = self.focused_ime_request();
+            if desired != self.last_ime_applied {
+                self.last_ime_applied = desired;
+                #[cfg(feature = "desktop-rq-present")]
+                iced_wgpu::window::compositor::desktop_redraw(true);
+            }
+        }
         Task::none()
     }
 
@@ -792,29 +895,40 @@ impl DesktopHostState {
         }
     }
 
+    fn dashboard_contains(&self, x: f32, y: f32) -> bool {
+        let r = dashboard_rect();
+        let left = ((self.viewport.width - r.w) * 0.5).max(0.);
+        (left..=left + r.w).contains(&x) && (r.y..=r.y + r.h).contains(&y)
+    }
+
     /// Where a pointer event goes, front face first. The bar face covers the
     /// whole viewport (bar plus the popovers it opens upwards), so it sees
     /// every event before the desktop face; a visible notes or dashboard face
     /// is in front of it. Coordinates are viewport coordinates for every face.
     fn shell_routes(&self, x: f32, y: f32) -> Vec<(u64, f32, f32)> {
-        let mut front = Vec::new();
-        if let Some(conn) = &self.shell {
-            if conn.notes_visible {
-                front.push(NOTES_WID);
-            }
-            if conn.dashboard_visible {
-                let r = dashboard_rect();
-                let left = ((self.viewport.width - r.w) * 0.5).max(0.0);
-                if x >= left && x <= left + r.w && y >= r.y && y <= r.y + r.h {
-                    front.push(DASHBOARD_WID);
-                }
-            }
+        if self.ws.switcher.is_some() {
+            return vec![(SWITCHER_WID, x, y)];
         }
-        front.push(CHROME_WID);
-        if y < (self.viewport.height - SHELL_BAND_H).max(0.0) {
-            front.push(BG_WID);
+        if conn_notes_visible(self) {
+            return vec![(NOTES_WID, x, y)];
         }
-        front.into_iter().map(|wid| (wid, x, y)).collect()
+        if conn_dashboard_visible(self) {
+            let r = dashboard_rect();
+            return if self.dashboard_contains(x, y) {
+                vec![(
+                    DASHBOARD_WID,
+                    x - ((self.viewport.width - r.w) * 0.5).max(0.),
+                    y - r.y,
+                )]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut routes = vec![(CHROME_WID, x, y)];
+        if !self.ws.chrome_open && y < (self.viewport.height - SHELL_BAND_H).max(0.0) {
+            routes.push((BG_WID, x, y));
+        }
+        routes
     }
 
     /// Send a pointer event to the shell faces under the cursor.
@@ -1046,8 +1160,9 @@ impl DesktopHostState {
         let card_w = ((r.w - 2.0 * pad - gap * n.saturating_sub(1) as f32) / n as f32).min(168.0);
         let mut row: iced::widget::Row<DesktopHostMsg> = iced::widget::Row::new().spacing(gap);
         for face in self.dashboard_faces() {
-            let mut col: iced::widget::Column<DesktopHostMsg> =
-                iced::widget::Column::new().spacing(6.0).align_x(Alignment::Center);
+            let mut col: iced::widget::Column<DesktopHostMsg> = iced::widget::Column::new()
+                .spacing(6.0)
+                .align_x(Alignment::Center);
             if let Some(handle) = icon_file::load_sized(&face.icon, dark, 40.0) {
                 col = col.push(
                     iced::widget::image(handle)
@@ -1199,8 +1314,8 @@ impl DesktopHostState {
                             }));
                         }
                     }
-                    ProtocolMsg::Control(ControlMsg::DesktopBus { record, .. }) => {
-                        bus_cmds.push(parse_desktop_bus_cmd(&record));
+                    ProtocolMsg::Control(ControlMsg::DesktopBus { wid, record }) => {
+                        bus_cmds.push((wid, parse_desktop_bus_cmd(&record)));
                     }
                     _ => {}
                 }
@@ -1208,8 +1323,27 @@ impl DesktopHostState {
         }
         let mut should_shutdown = false;
         any_frame |= !bus_cmds.is_empty();
-        for cmd in bus_cmds {
+        for (source, cmd) in bus_cmds {
+            if source == SWITCHER_WID {
+                if let DesktopBusCmd::FocusWid(slot) = cmd {
+                    self.finish_switcher(Some(slot));
+                } else if cmd == DesktopBusCmd::Switcher {
+                    self.finish_switcher(None);
+                }
+                continue;
+            }
             match cmd {
+                DesktopBusCmd::WorkspaceAdd => self.add_workspace(),
+                DesktopBusCmd::Workspace(id) => self.select_workspace(id, false),
+                DesktopBusCmd::MoveTo(slot, id) => self.move_slot(slot, id),
+                DesktopBusCmd::ShowDesktop(show) => self.select_workspace(self.ws.current, show),
+                DesktopBusCmd::Chrome(open) => self.ws.chrome_open = open,
+                DesktopBusCmd::Switcher => self.summon_switcher(),
+                DesktopBusCmd::NotesClose => {
+                    if conn_notes_visible(self) {
+                        self.dismiss_panel();
+                    }
+                }
                 DesktopBusCmd::Activate(id) => {
                     let (status, detail) = self.launch_or_activate(&id);
                     self.launcher_receipt(&id, status, &detail, None);
@@ -1274,7 +1408,12 @@ impl DesktopHostState {
     }
 
     fn running_csv(&self) -> String {
-        let mut ids: Vec<&str> = self.spawned.iter().map(|s| s.record.app.as_str()).collect();
+        let mut ids: Vec<&str> = self
+            .spawned
+            .iter()
+            .filter(|s| s.available())
+            .map(|s| s.record.app.as_str())
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         if ids.is_empty() {
@@ -1284,15 +1423,50 @@ impl DesktopHostState {
         }
     }
 
+    fn project_window(&self, item: &SpawnedApp) -> ShellWin {
+        let record = &item.record;
+        ShellWin {
+            wid: record.slot.expect("live slot").to_string(),
+            title: record.title.clone(),
+            focused: record.slot == self.focus_slot(),
+            workspace: Some(item.workspace),
+            native: false,
+            app: record.app.clone(),
+            icon: self
+                .registry
+                .iter()
+                .find(|e| e.id == record.app)
+                .map(|e| e.icon.clone())
+                .unwrap_or_else(|| "app-window".into()),
+            pager: true,
+            pinned: self.dock_pinned.contains(&record.app),
+            dup_app: false,
+        }
+    }
+
+    fn window_mru(&self) -> Vec<ShellWin> {
+        self.spawned
+            .iter()
+            .rev()
+            .filter(|s| s.visible(&self.ws))
+            .map(|s| self.project_window(s))
+            .collect()
+    }
+
     fn sync_shell_projection(&mut self, force: bool) {
+        self.reconcile_focus();
         let running_csv = self.running_csv();
-        let running_set: BTreeSet<&str> =
-            self.spawned.iter().map(|s| s.record.app.as_str()).collect();
+        let running_set: BTreeSet<&str> = self
+            .spawned
+            .iter()
+            .filter(|s| s.available())
+            .map(|s| s.record.app.as_str())
+            .collect();
+        let focus = self.focus_slot();
         let focused_app = self
             .spawned
             .iter()
-            .rev()
-            .find(|s| s.visible())
+            .find(|s| s.record.slot == focus)
             .map(|s| s.record.app.clone())
             .unwrap_or_default();
         let dock_pinned_csv = if self.dock_pinned.is_empty() {
@@ -1304,33 +1478,11 @@ impl DesktopHostState {
         let mut by_launch: Vec<_> = self.spawned.iter().collect();
         by_launch.sort_by_key(|s| s.record.slot);
         let wins: Vec<ShellWin> = by_launch
-            .into_iter()
-            .map(|s| {
-                let is_focused = s.record.app == focused_app;
-                let pinned = self.dock_pinned.iter().any(|p| p == &s.record.app);
-                ShellWin {
-                    wid: s
-                        .record
-                        .slot
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|| s.record.pid.to_string()),
-                    title: s.record.title.clone(),
-                    focused: is_focused,
-                    workspace: Some(1),
-                    native: false,
-                    app: s.record.app.clone(),
-                    icon: self
-                        .registry
-                        .iter()
-                        .find(|e| e.id == s.record.app)
-                        .map(|e| e.icon.clone())
-                        .unwrap_or_else(|| "app-window".to_string()),
-                    pager: true,
-                    pinned,
-                    dup_app: false,
-                }
-            })
+            .iter()
+            .filter(|s| s.available())
+            .map(|s| self.project_window(s))
             .collect();
+        let mru = self.window_mru();
         let dock_pins: Vec<DockPin> = self
             .dock_pinned
             .iter()
@@ -1345,20 +1497,66 @@ impl DesktopHostState {
                 running: running_set.contains(id.as_str()),
             })
             .collect();
+        // Include the filtered stack order, not just the number of children.
+        let identities = self
+            .spawned
+            .iter()
+            .map(|s| {
+                (
+                    s.record.slot,
+                    s.record.generation,
+                    s.workspace,
+                    s.available(),
+                    s.window.as_ref().is_some_and(|w| w.minimized),
+                )
+            })
+            .collect::<Vec<_>>();
         let fp = format!(
-            "{}|{}|{}|{}|{}|{}|{}",
-            wins.len(),
+            "{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}",
+            identities,
+            self.ws.current,
+            self.ws.count,
+            focus,
+            self.ws.show_desktop,
+            self.ws.switcher.is_some(),
+            self.ws.chrome_open,
             running_csv,
-            focused_app,
             dock_pinned_csv,
             self.layout,
             conn_dashboard_visible(self),
             conn_notes_visible(self)
         );
+        let workspaces = self.ws.entries();
+        if self.trace_ux
+            && (force
+                || self
+                    .shell
+                    .as_ref()
+                    .is_some_and(|c| c.last_proj_fp.as_ref() != Some(&fp)))
+        {
+            let windows = by_launch.iter().filter_map(|s| {
+                let w = s.window.as_ref()?;
+                Some(serde_json::json!({"slot": s.record.slot, "gen": s.record.generation,
+                  "pid":s.record.pid,"app":s.record.app,"ws":s.workspace,"available":s.available(),"visible":s.visible(&self.ws),
+                  "min":w.minimized,"focused":s.record.slot==focus,"ready":s.record.rq_surface.is_some(),
+                  "rect":[w.rect.x,w.rect.y,w.rect.width,w.rect.height]}))
+            }).collect::<Vec<_>>();
+            eprintln!(
+                "[ux-state] {}",
+                serde_json::json!({"ws":self.ws.current, "count": self.ws.count,
+                "desktop":self.ws.show_desktop,"active":self.ws.active,"panel":self.has_panel(),"focus":focus,
+                "switcher":self.ws.switcher.is_some(),"layout":self.layout,"windows":windows,
+                "mru":mru.iter().map(|w| &w.wid).collect::<Vec<_>>(),
+                "bar":wins.iter().map(|w| &w.wid).collect::<Vec<_>>() })
+            );
+        }
 
         // The bar clock shows local time; it is re-pushed when the minute changes.
         let now = chrono::Local::now();
-        let (time, date) = (now.format("%H:%M").to_string(), now.format("%m/%d").to_string());
+        let (time, date) = (
+            now.format("%H:%M").to_string(),
+            now.format("%m/%d").to_string(),
+        );
         let min_bucket = (now.timestamp().max(0) / 60) as u64;
 
         let Some(conn) = self.shell.as_mut() else {
@@ -1371,16 +1569,18 @@ impl DesktopHostState {
             conn.last_proj_fp = Some(fp.clone());
             let proj = ShellProjection {
                 wins,
-                workspaces: vec![ShellWorkspace {
-                    id: 1,
-                    name: "1".to_string(),
-                    current: true,
-                    label: "1".to_string(),
-                    more: String::new(),
-                }],
-                mru: Vec::new(),
+                workspaces,
+                mru,
                 notes: Vec::new(),
-                meta: "free	".to_string(),
+                meta: format!(
+                    "{}\t{}",
+                    if self.layout.is_empty() {
+                        "free"
+                    } else {
+                        &self.layout
+                    },
+                    focus.map(|slot| slot.to_string()).unwrap_or_default()
+                ),
                 running_csv,
                 focused_app,
                 notes_unread: 0,
@@ -1389,7 +1589,7 @@ impl DesktopHostState {
                 dock_pinned_csv,
                 dock_pinned: dock_pins,
                 settings_open: false,
-                showdesk: false,
+                showdesk: self.ws.show_desktop,
                 dashboard_visible: conn.dashboard_visible,
                 layout: if self.layout.is_empty() {
                     "free".to_string()
@@ -1426,7 +1626,14 @@ impl DesktopHostState {
     /// the launcher (`status`, `detail`), see `launcher_receipt`.
     fn launch_or_activate(&mut self, id: &str) -> (&'static str, String) {
         eprintln!("[session] launch_app(ace) {id}");
-        if let Some(existing) = self.spawned.iter_mut().find(|s| s.record.app == id) {
+        if self.ws.show_desktop {
+            self.select_workspace(self.ws.current, false);
+        }
+        if let Some(existing) = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.record.app == id && s.available())
+        {
             existing.record.activations += 1;
             let slot = existing.record.slot;
             if let Some(slot) = slot {
@@ -1488,7 +1695,7 @@ impl DesktopHostState {
                 .spawned
                 .iter()
                 .rev()
-                .find(|s| s.visible())
+                .find(|s| s.visible(&self.ws))
                 .and_then(|s| s.window.as_ref())
             {
                 window.place_beside(front, self.viewport);
@@ -1519,8 +1726,8 @@ impl DesktopHostState {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "-".to_string());
         eprintln!("[session] ace dispatched app={id} pid={pid} slot={slot} entry={entry_display}");
-        self.notify_focus(false);
         self.spawned.push(SpawnedApp {
+            workspace: self.ws.current,
             window,
             surface: surface_io::Surface::attach(&mut child, id, &self.registry),
             record: AceAppRecord {
@@ -1537,6 +1744,7 @@ impl DesktopHostState {
             },
             child,
         });
+        self.reconcile_focus();
         self.publish_ledger();
         ("ok", format!("pid {pid}"))
     }
@@ -1547,7 +1755,7 @@ impl DesktopHostState {
         if let Some(surface) = self
             .spawned
             .iter()
-            .find(|s| s.record.app == surface_io::LAUNCHER_ID)
+            .find(|s| s.available() && s.record.app == surface_io::LAUNCHER_ID)
             .and_then(|s| s.surface.as_ref())
         {
             surface.receipt(id, status, detail, seq);
@@ -1628,10 +1836,10 @@ impl DesktopHostState {
         }
 
         self.spawned = still_running;
-        if old_focus != self.focus_slot() {
-            self.capture = None;
-            self.notify_focus(true);
+        if changed && self.ws.switcher.is_some() {
+            self.finish_switcher(None);
         }
+        self.reconcile_focus();
         for (id, seq) in launches {
             let (status, detail) = self.launch_or_activate(&id);
             self.launcher_receipt(&id, status, &detail, seq);
@@ -1732,7 +1940,7 @@ fn resolve_wallpaper(cfg: &DesktopConfig, manifest_root: &Path) -> Option<String
         .map(|p| p.to_string_lossy().to_string())
 }
 
-    /// Whether the app behind a registry entry declares a mini (widget) view.
+/// Whether the app behind a registry entry declares a mini (widget) view.
 /// The entry is the app source (`<app>/src/front/app.at`) or, for a package
 /// manifest, the source beside it (`src/front/app.at`, else any `.at` under
 /// `src/` up to three levels deep).
@@ -2092,11 +2300,23 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 layers.push(dash.into());
             }
         }
+        if state.ws.switcher.is_some() {
+            if let Some(list) = conn.face_drawlist(SWITCHER_WID) {
+                layers.push(drawlist_element(&shell_layer(list, true)));
+            }
+        }
         if conn.notes_visible {
             if let Some(notes_list) = conn.face_drawlist(NOTES_WID) {
                 layers.push(drawlist_element(&shell_layer(notes_list, true)));
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    if !state.opts.native_windows {
+        // Keep the listener mounted even when no window owns IME: the next
+        // redraw then disables composition for panels, empty desktops and blur.
+        layers.push(rqhost::ime_listener(state.focused_ime_request()));
     }
 
     Stack::with_children(layers)
@@ -2110,7 +2330,6 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
 /// out-of-process `launch:"ace"` child dispatch with shared desktop presentation.
 pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
     let _ = theme_policy::init_catalog_from_discovery();
-    let dark = load_desktop_config().dark_theme;
     #[cfg(feature = "desktop-rq-present")]
     iced_wgpu::window::compositor::desktop_redraw(true);
     let seed = startup_window_size();
@@ -2132,7 +2351,7 @@ pub fn run_desktop(opts: DesktopOptions) -> AppResult<String> {
     .font(INTER_FONT_SEMIBOLD)
     .default_font(INTER_FONT)
     .title(title_fn("AutoOS Desktop".to_string()))
-    .theme(move |_: &DesktopHostState| shadcn_theme(dark))
+    .theme(|state: &DesktopHostState| shadcn_theme(state.config.dark_theme))
     .run()
     .map(|()| "Desktop closed".to_string())
     .map_err(|e| e.into());
@@ -2188,13 +2407,18 @@ mod tests {
         let panel = dashboard_rect();
         let left = ((state.viewport.width - panel.w) * 0.5).max(0.0) + 12.0;
         let r0 = rects[0].1;
-        assert!((r0.x - left).abs() < 0.5 && (r0.w - 168.0).abs() < 0.5, "{r0:?}");
-        assert!((rects[1].1.x - (r0.x + r0.w + 8.0)).abs() < 0.5, "{:?}", rects[1].1);
         assert!(
-            rects
-                .iter()
-                .all(|(_, r)| r.y >= panel.y && r.y + r.h <= panel.y + panel.h)
+            (r0.x - left).abs() < 0.5 && (r0.w - 168.0).abs() < 0.5,
+            "{r0:?}"
         );
+        assert!(
+            (rects[1].1.x - (r0.x + r0.w + 8.0)).abs() < 0.5,
+            "{:?}",
+            rects[1].1
+        );
+        assert!(rects
+            .iter()
+            .all(|(_, r)| r.y >= panel.y && r.y + r.h <= panel.y + panel.h));
         let (cx, cy) = (rects[1].1.x + 10.0, rects[1].1.y + 10.0);
         assert_eq!(
             state.dashboard_card_at(cx, cy),

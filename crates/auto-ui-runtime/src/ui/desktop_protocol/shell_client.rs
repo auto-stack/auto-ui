@@ -546,6 +546,40 @@ impl SurfaceFrames {
     }
 }
 
+/// PLAN-117：编译壳只跟随宿主的深浅档，不改 family。配置迁移和写回
+/// 归宿主，子进程不调用会更新快照并可能落盘的 desktop_config::load。
+#[derive(Default)]
+struct ShellTheme {
+    mtime: Option<std::time::SystemTime>,
+}
+
+impl ShellTheme {
+    fn sync(&mut self, initial: bool) -> bool {
+        use crate::ui::{desktop_config, style::theme, system_theme};
+
+        let mtime = desktop_config::config_mtime();
+        if !initial && self.mtime == mtime {
+            return false;
+        }
+        let cfg = match desktop_config::desktop_config_path().map(std::fs::read_to_string) {
+            Some(Ok(src)) => desktop_config::parse_config(&src),
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return false,
+            _ => desktop_config::DesktopConfig::default(),
+        };
+        self.mtime = mtime;
+        let dark = if cfg.theme_source == "system" {
+            system_theme::system_prefers_dark().unwrap_or(cfg.dark_theme)
+        } else {
+            cfg.dark_theme
+        };
+        if theme::dark_mode() == dark {
+            return false;
+        }
+        theme::set_dark_mode(dark);
+        true
+    }
+}
+
 /// 壳 outproc 客户端主循环（`--autodesk-shell` 入口的消费体）。
 pub struct ShellPump {
     end: Box<dyn transport::Transport + Send>,
@@ -557,6 +591,7 @@ pub struct ShellPump {
     routes: BTreeMap<u64, (u64, u8)>,
     frames: BTreeMap<u64, SurfaceFrames>,
     last_revisions: BTreeMap<u8, u64>,
+    desktop_theme: Option<ShellTheme>,
     /// PLAN-036 T-07：Welcome 领头面（shell=DESKTOP_SURFACE /
     /// launcher=LAUNCHER）。
     leading_face: u8,
@@ -628,6 +663,7 @@ impl ShellPump {
             routes: BTreeMap::new(),
             frames: BTreeMap::new(),
             last_revisions: BTreeMap::new(),
+            desktop_theme: None,
             leading_face,
         })
     }
@@ -694,6 +730,17 @@ impl ShellPump {
                 }
                 ProtocolMsg::Control(ControlMsg::ShellProjectionPush { face, payload }) => {
                     if self.faces.apply_projection(face, &payload) {
+                        // 仅有效桌面投影检查配置，时钟、输入和逐帧对账不碰磁盘。
+                        // 桌面面已由 apply_projection 推进，换档时补齐另四面。
+                        if face == shell_face::DESKTOP_SURFACE
+                            && self.desktop_theme.as_mut().is_some_and(|t| t.sync(false))
+                        {
+                            for (&id, surface) in &mut self.faces.faces {
+                                if id != face {
+                                    surface.bump_revision();
+                                }
+                            }
+                        }
                         if let Some(hook) = self.on_applied.as_mut() {
                             hook(&mut self.faces);
                         }
@@ -862,8 +909,11 @@ pub fn run_shell_outproc_with(
     faces_factory: impl FnOnce(ShellGeometry) -> Result<ShellFaces, String>,
 ) -> Result<(), String> {
     let geometry = ShellGeometry::from_env().unwrap_or_else(ShellGeometry::fallback);
+    let mut theme = ShellTheme::default();
+    theme.sync(true);
     let faces = faces_factory(geometry)?;
-    let pump = ShellPump::start(broker_pipe, geometry, faces)?;
+    let mut pump = ShellPump::start(broker_pipe, geometry, faces)?;
+    pump.desktop_theme = Some(theme);
     pump.run()
 }
 

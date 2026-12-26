@@ -216,3 +216,349 @@ fn boot_latency_metric_row() {
         compiled_ms,
     );
 }
+
+// PLAN-117：走编译面 wire 投影、真实命中和命令读走，不直接调用 handler。
+mod desktop_interactions {
+    use super::*;
+    use auto_ui_runtime::ui::desktop_protocol::message::{
+        shell_face::{SHELL, SWITCHER},
+        DrawList, DrawOp, InputMsg, MouseButton, Rgba8,
+    };
+    use auto_ui_runtime::ui::shell_projection::{DockPin, ShellEvent, ShellWorkspace};
+
+    fn desktop_faces() -> ShellFaces {
+        // 任务栏本身占底部 56px，向上展开的菜单与切窗面共用全视口坐标。
+        let g = ShellGeometry {
+            band_h: 56.0,
+            ..geom()
+        };
+        let mut chrome = mount_face("shell", g.viewport_w, g.viewport_h).unwrap();
+        chrome.write_scalar("__dock_enabled", "1");
+        chrome.write_scalar("__dock_position", "bottom");
+        let switcher = mount_face("switcher", g.viewport_w, g.viewport_h).unwrap();
+        ShellFaces::from_faces(g, vec![(SHELL, chrome), (SWITCHER, switcher)])
+    }
+
+    fn project_bar(faces: &mut ShellFaces, proj: &ShellProjection) -> DrawList {
+        let mut payload = Vec::new();
+        proj.wire_encode(&mut payload);
+        assert!(faces.apply_projection(SHELL, &payload));
+        faces.render(SHELL).unwrap()
+    }
+
+    // 使用实际绘出的字形或图标定位，避免硬编码坐标绕过布局与命中错位。
+    fn point(list: &DrawList, target: &str) -> Option<(f32, f32)> {
+        list.ops.iter().find_map(|op| match op {
+            DrawOp::Text {
+                text,
+                x,
+                y,
+                size,
+                line_height,
+                ..
+            }
+            | DrawOp::TextStyled {
+                text,
+                x,
+                y,
+                size,
+                line_height,
+                ..
+            } if text == target => Some((x + size / 2.0, y + line_height / 2.0)),
+            DrawOp::Image { src, rect, .. } if src == target => {
+                Some((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0))
+            }
+            _ => None,
+        })
+    }
+
+    fn press(faces: &mut ShellFaces, face: u8, list: &DrawList, target: &str, button: MouseButton) {
+        let (x, y) = point(list, target).unwrap_or_else(|| panic!("未绘出 {target}"));
+        let g = faces.geometry();
+        assert!(
+            (0.0..g.viewport_w).contains(&x) && (0.0..g.viewport_h).contains(&y),
+            "{target} 在视口外 ({x}, {y})"
+        );
+        faces.on_input(
+            face,
+            &InputMsg::PointerPressed {
+                wid: if face == SHELL { 2 } else { 3 },
+                button,
+                x,
+                y,
+                modifiers: 0,
+            },
+        );
+    }
+
+    fn workspace(id: usize) -> ShellWorkspace {
+        ShellWorkspace {
+            id,
+            label: id.to_string(),
+            name: format!("桌面 {id}"),
+            current: id == 1,
+            more: String::new(),
+        }
+    }
+
+    #[test]
+    fn workspace_add_reprojects_without_following_and_escape_releases_chrome() {
+        let mut faces = desktop_faces();
+        let mut proj = ShellProjection {
+            workspaces: vec![workspace(1)],
+            ..Default::default()
+        };
+        let bar = project_bar(&mut faces, &proj);
+        press(&mut faces, SHELL, &bar, "＋", MouseButton::Left);
+        assert_eq!(
+            faces.drain_commands(SHELL),
+            ["workspace_add", "chrome_open"]
+        );
+
+        proj.workspaces.push(workspace(2));
+        let menu = project_bar(&mut faces, &proj);
+        assert!(point(&menu, "桌面 1 ▾").is_some());
+        press(&mut faces, SHELL, &menu, "桌面 2", MouseButton::Left);
+        assert_eq!(
+            faces.drain_commands(SHELL),
+            ["chrome_close", "workspace\t2"]
+        );
+
+        proj.workspaces[0].current = false;
+        proj.workspaces[1].current = true;
+        let bar = project_bar(&mut faces, &proj);
+        press(&mut faces, SHELL, &bar, "桌面 2 ▾", MouseButton::Left);
+        assert_eq!(faces.drain_commands(SHELL), ["chrome_open"]);
+        let menu = faces.render(SHELL).unwrap();
+        press(&mut faces, SHELL, &menu, "＋ 新建桌面", MouseButton::Left);
+        assert_eq!(faces.drain_commands(SHELL), ["workspace_add"]);
+        proj.workspaces.push(workspace(3));
+        let menu = project_bar(&mut faces, &proj);
+        assert!(point(&menu, "桌面 3").is_some());
+        faces.on_input(
+            SHELL,
+            &InputMsg::KeyPressed {
+                wid: 2,
+                key: 27,
+                modifiers: 0,
+            },
+        );
+        assert_eq!(faces.drain_commands(SHELL), ["chrome_close"]);
+        let bar = faces.render(SHELL).unwrap();
+        assert!(point(&bar, "桌面 3").is_none());
+        press(
+            &mut faces,
+            SHELL,
+            &bar,
+            "iconfile:desktop-switch",
+            MouseButton::Left,
+        );
+        assert_eq!(faces.drain_commands(SHELL), ["switcher_toggle"]);
+    }
+
+    #[test]
+    fn move_menu_uses_window_slot_for_both_pinned_and_running_icons() {
+        for pinned in [true, false] {
+            let mut faces = desktop_faces();
+            let win = ShellWin {
+                wid: "4294967307".into(),
+                title: "窗口 A".into(),
+                focused: true,
+                workspace: Some(1),
+                native: false,
+                app: "auto-explorer".into(),
+                icon: "iconfile:explorer".into(),
+                pager: true,
+                pinned,
+                dup_app: false,
+            };
+            let mut proj = ShellProjection {
+                workspaces: vec![workspace(1), workspace(2)],
+                wins: vec![win.clone()],
+                focused_app: win.app.clone(),
+                ..Default::default()
+            };
+            if pinned {
+                proj.dock_pinned.push(DockPin {
+                    id: win.app.clone(),
+                    icon: win.icon.clone(),
+                    running: true,
+                });
+            }
+            let bar = project_bar(&mut faces, &proj);
+            press(&mut faces, SHELL, &bar, &win.icon, MouseButton::Right);
+            assert_eq!(
+                faces.drain_commands(SHELL),
+                ["chrome_open"],
+                "pinned={pinned}"
+            );
+            let menu = faces.render(SHELL).unwrap();
+            assert!(point(&menu, "移至桌面 1").is_none());
+            let targets = menu
+                .ops
+                .iter()
+                .filter(|op| {
+                    matches!(
+                        op,
+                        DrawOp::Text { text, .. } | DrawOp::TextStyled { text, .. }
+                            if text == "移至桌面 2"
+                    )
+                })
+                .count();
+            assert_eq!(targets, 1, "重复测量不得叠画菜单，pinned={pinned}");
+            press(&mut faces, SHELL, &menu, "移至桌面 2", MouseButton::Left);
+            assert_eq!(
+                faces.drain_commands(SHELL),
+                ["chrome_close", "send_to\t4294967307\t2"]
+            );
+            assert!(faces.drain_commands(SHELL).is_empty());
+            assert!(point(&faces.render(SHELL).unwrap(), "移至桌面 2").is_none());
+        }
+    }
+
+    // 只看标题下的实际底色，不绑定主题色值。JSON 数字索引误按字符串读会让两行同色。
+    fn backdrop(list: &DrawList, title: &str) -> Option<Rgba8> {
+        let (x, y) = point(list, title).expect("切换器标题");
+        list.ops.iter().rev().find_map(|op| match op {
+            DrawOp::Quad { rect, color } | DrawOp::QuadR { rect, color, .. }
+                if (rect.x..rect.x + rect.w).contains(&x)
+                    && (rect.y..rect.y + rect.h).contains(&y)
+                    && color.a != 0 =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+    }
+
+    fn project_switcher(faces: &mut ShellFaces, event: ShellEvent) -> DrawList {
+        let snapshot = SwitcherSnapshot {
+            hosted: true,
+            visible: true,
+            mru_wids: vec!["93".into(), "17".into()],
+            mru_titles: vec!["窗口 A".into(), "窗口 B".into()],
+            mru_icons: vec!["iconfile:explorer".into(), "lucide:app-window".into()],
+            mru_thumbs: vec![String::new(); 2],
+            events: vec![event],
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        snapshot.wire_encode(&mut bytes);
+        assert!(faces.apply_projection(SWITCHER, &bytes));
+        faces.render(SWITCHER).unwrap()
+    }
+
+    #[test]
+    fn notification_outside_press_releases_the_panel_only_once() {
+        let face = shell_face::NOTIFICATION_CENTER;
+        let g = geom();
+        let surface = mount_face("notification_center", g.viewport_w, g.viewport_h).unwrap();
+        let mut faces = ShellFaces::from_faces(g, vec![(face, surface)]);
+        let mut payload = Vec::new();
+        NotesSnapshot {
+            hosted: true,
+            visible: true,
+            panel_max_h: 400,
+            events: vec![ShellEvent::RebuildNotes],
+            ..Default::default()
+        }
+        .wire_encode(&mut payload);
+        assert!(faces.apply_projection(face, &payload));
+        let panel = faces.render(face).unwrap();
+        press(&mut faces, face, &panel, "暂无通知", MouseButton::Left);
+        assert!(faces.drain_commands(face).is_empty());
+        faces.render(face).unwrap();
+        for _ in 0..2 {
+            faces.on_input(
+                face,
+                &InputMsg::PointerPressed {
+                    wid: 4,
+                    x: 16.0,
+                    y: 760.0,
+                    button: MouseButton::Left,
+                    modifiers: 0,
+                },
+            );
+        }
+        assert_eq!(faces.drain_commands(face), ["notes_close"]);
+    }
+
+    #[test]
+    fn switcher_highlight_tracks_pick_click_and_escape() {
+        let mut faces = desktop_faces();
+        let initial = project_switcher(&mut faces, ShellEvent::RebuildMru);
+        let a = backdrop(&initial, "窗口 A");
+        let b = backdrop(&initial, "窗口 B");
+        assert_ne!(a, b, "预选项必须有可见高亮");
+        let advanced = project_switcher(&mut faces, ShellEvent::Advance);
+        assert_eq!(backdrop(&advanced, "窗口 A"), b);
+        assert_eq!(backdrop(&advanced, "窗口 B"), a);
+        let hidden = project_switcher(&mut faces, ShellEvent::Pick);
+        assert_eq!(faces.drain_commands(SWITCHER), ["focus\t93"]);
+        assert!(point(&hidden, "窗口 A").is_none());
+
+        let menu = project_switcher(&mut faces, ShellEvent::RebuildMru);
+        press(&mut faces, SWITCHER, &menu, "窗口 B", MouseButton::Left);
+        assert_eq!(faces.drain_commands(SWITCHER), ["focus\t17"]);
+        project_switcher(&mut faces, ShellEvent::RebuildMru);
+        let hidden = project_switcher(&mut faces, ShellEvent::Escape);
+        assert!(point(&hidden, "窗口 B").is_none());
+        assert!(faces.drain_commands(SWITCHER).is_empty());
+    }
+
+    #[test]
+    fn switcher_distinguishes_card_space_row_edge_and_outside_press() {
+        let mut faces = desktop_faces();
+        project_switcher(&mut faces, ShellEvent::RebuildMru);
+        let menu = project_switcher(&mut faces, ShellEvent::Advance);
+        let (title_x, title_y) = point(&menu, "窗口 A").unwrap();
+        let (_, heading_y) = point(&menu, "切换窗口").unwrap();
+        // 由实际卡片背景求右侧空白落点。标题栏处不关闭，窗口行同一列应切换。
+        let card = menu
+            .ops
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                DrawOp::QuadR { rect, .. }
+                    if (rect.x..rect.x + rect.w).contains(&title_x)
+                        && (rect.y..rect.y + rect.h).contains(&title_y)
+                        && (rect.y..rect.y + rect.h).contains(&heading_y) =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("切换器卡片");
+        let (_, footer_y) = point(&menu, "Esc 取消").unwrap();
+        assert!(footer_y < card.y + card.h - 8.0, "快捷键说明超出卡片");
+        let right = card.x + card.w - 12.0;
+        let click = |faces: &mut ShellFaces, x, y| {
+            faces.on_input(
+                SWITCHER,
+                &InputMsg::PointerPressed {
+                    wid: 3,
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                    modifiers: 0,
+                },
+            );
+        };
+        click(&mut faces, right, heading_y);
+        assert!(faces.drain_commands(SWITCHER).is_empty());
+        let kept = faces.render(SWITCHER).unwrap();
+        assert_eq!(backdrop(&kept, "窗口 A"), backdrop(&menu, "窗口 A"));
+        click(&mut faces, right, title_y);
+        assert_eq!(faces.drain_commands(SWITCHER), ["focus\t93"]);
+
+        let g = faces.geometry();
+        for (x, y) in [(1.0, 1.0), (g.viewport_w - 1.0, g.viewport_h - 1.0)] {
+            project_switcher(&mut faces, ShellEvent::RebuildMru);
+            click(&mut faces, x, y);
+            assert_eq!(faces.drain_commands(SWITCHER), ["switcher_toggle"]);
+            let hidden = faces.render(SWITCHER).unwrap();
+            assert!(point(&hidden, "窗口 A").is_none());
+            assert!(faces.hit_rects(SWITCHER).is_empty());
+        }
+    }
+}

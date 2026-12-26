@@ -157,3 +157,7 @@ type Counter is Widget {
 ## 许可证
 
 待定
+
+## AutoOS PLAN-117
+
+[两窗两区与桌面交互回归修复](../auto-os/docs/plans/117-desktop-ux-01-window-regression.md) 由 AutoOS 登记。AutoUI 在同组 `os-117-dev` 实现共享窗输入、可见集、Shell 投影和编译包，AutoOS 负责 Auto 源、组合、入口和实测。保留独立窗模式与既有协议。
