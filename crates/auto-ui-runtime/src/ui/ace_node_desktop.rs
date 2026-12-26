@@ -9186,6 +9186,15 @@ impl Component for AceNodeDesktopWindow {
                 trig_name = Some(ev.to_string());
             }
         }
+        if trig_args.is_empty() {
+            if let Some(inp) = parsed
+                .get("trigger")
+                .and_then(|t| t.get("input"))
+                .and_then(|v| v.as_str())
+            {
+                trig_args.push(AceStateValue::Str(inp.to_string()));
+            }
+        }
         let res = with_bridge(|b| {
             let trig = trig_name.as_deref().map(|n| (n, trig_args.as_slice()));
             b.apply_package_fixture(&patches, trig)
