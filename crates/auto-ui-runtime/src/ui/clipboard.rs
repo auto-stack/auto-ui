@@ -72,35 +72,68 @@ pub fn clipboard_get() -> Option<String> {
         .or_else(cached_clipboard_get)
 }
 
-/// Write text to the OS clipboard. Returns false when unavailable.
-pub fn clipboard_set(text: &str) -> bool {
+/// Explicit outcome for handler/integration clipboard writes (PLAN-293 V-06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardWriteOutcome {
+    /// Written directly to the OS clipboard and confirmed by the platform API.
+    Committed,
+    /// Queued in the host proxy buffer (headless / pure-Wayland proxy mode).
+    Queued,
+    /// OS clipboard write failed (e.g., `ERROR_ACCESS_DENIED` or unavailable display).
+    Failed,
+}
+
+/// Write text to the OS clipboard with transient-contention retry and honest outcome reporting.
+pub fn clipboard_set_detailed(text: &str) -> ClipboardWriteOutcome {
     sync_host_clipboard(text.to_owned());
     let try_arboard = |value: &str| -> bool {
-        let Ok(mut clipboard) = arboard::Clipboard::new() else {
-            return false;
-        };
-        if clipboard.set_text(value.to_owned()).is_err() {
-            return false;
-        }
-        // An X11 selection belongs to a live client. Without a clipboard
-        // manager, dropping the last handle here discards a successful copy
-        // before any other application can request it.
-        #[cfg(target_os = "linux")]
-        {
-            thread_local! {
-                static OWNER: std::cell::RefCell<Option<arboard::Clipboard>> =
-                    const { std::cell::RefCell::new(None) };
+        let mut attempt = 0u8;
+        loop {
+            let Ok(mut clipboard) = arboard::Clipboard::new() else {
+                return false;
+            };
+            match clipboard.set_text(value.to_owned()) {
+                Ok(()) => {
+                    // Keep X11 selection alive when no clipboard manager runs.
+                    #[cfg(target_os = "linux")]
+                    {
+                        thread_local! {
+                            static OWNER: std::cell::RefCell<Option<arboard::Clipboard>> =
+                                const { std::cell::RefCell::new(None) };
+                        }
+                        OWNER.with(|owner| owner.replace(Some(clipboard)));
+                    }
+                    return true;
+                }
+                Err(arboard::Error::ClipboardOccupied) if attempt < 6 => {
+                    attempt += 1;
+                    drop(clipboard);
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+                Err(_) => return false,
             }
-            OWNER.with(|owner| owner.replace(Some(clipboard)));
         }
-        true
     };
     if is_host_clipboard_proxy_enabled() {
         queue_host_clipboard_write(text);
         let _ = try_arboard(text);
-        return true;
+        return ClipboardWriteOutcome::Queued;
     }
     if try_arboard(text) {
+        ClipboardWriteOutcome::Committed
+    } else {
+        ClipboardWriteOutcome::Failed
+    }
+}
+
+/// Write text to the OS clipboard. Returns false when unavailable.
+pub fn clipboard_set(text: &str) -> bool {
+    sync_host_clipboard(text.to_owned());
+    if is_host_clipboard_proxy_enabled() {
+        let _ = clipboard_set_detailed(text);
+        return true;
+    }
+    if clipboard_set_detailed(text) == ClipboardWriteOutcome::Committed {
         return true;
     }
     queue_host_clipboard_write(text);
@@ -110,6 +143,21 @@ pub fn clipboard_set(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_clipboard_set_detailed_proxy_queued_and_restore() {
+        let prev = USE_HOST_CLIPBOARD_PROXY.load(Ordering::Relaxed);
+        USE_HOST_CLIPBOARD_PROXY.store(true, Ordering::Relaxed);
+        let _ = take_pending_host_clipboard_writes();
+        let outcome = clipboard_set_detailed("plan293-proxy-queued-sample");
+        let drained = take_pending_host_clipboard_writes();
+        USE_HOST_CLIPBOARD_PROXY.store(prev, Ordering::Relaxed);
+        assert_eq!(outcome, ClipboardWriteOutcome::Queued);
+        assert!(
+            drained.iter().any(|s| s == "plan293-proxy-queued-sample"),
+            "proxy write must be queued, got {drained:?}"
+        );
+    }
 
     #[test]
     fn set_then_get_roundtrip() {

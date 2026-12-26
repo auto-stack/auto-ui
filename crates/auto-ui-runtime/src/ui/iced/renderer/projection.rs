@@ -10,6 +10,47 @@ use super::*;
 use iced::widget::column;
 use std::sync::Arc;
 
+std::thread_local! {
+    static SELECTION_INSTANCE_SCOPE: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn combine_scope_id(parent: Option<u64>, child: u64) -> u64 {
+    match parent {
+        None => child,
+        Some(p) => {
+            let mut h = p ^ 0x9e37_79b9_7f4a_7c15;
+            h = h.wrapping_mul(0x1000_0000_1b3);
+            h ^ child
+        }
+    }
+}
+
+struct SelectionScopeGuard {
+    prev: Option<u64>,
+}
+
+impl SelectionScopeGuard {
+    fn push(instance_id: u64) -> Self {
+        let prev = SELECTION_INSTANCE_SCOPE.with(|slot| {
+            let prev = slot.get();
+            slot.set(Some(combine_scope_id(prev, instance_id)));
+            prev
+        });
+        Self { prev }
+    }
+}
+
+impl Drop for SelectionScopeGuard {
+    fn drop(&mut self) {
+        SELECTION_INSTANCE_SCOPE.with(|slot| slot.set(self.prev));
+    }
+}
+
+fn current_selection_instance_id() -> Option<u64> {
+    SELECTION_INSTANCE_SCOPE.with(|slot| slot.get())
+}
+
 fn canvas_css_color(s: &str) -> iced::Color {
     let hex = s.trim_start_matches('#');
     if hex.len() == 8 {
@@ -380,6 +421,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 end,
                 child,
             } => project_widget(|| {
+                let _scope = SelectionScopeGuard::push(AbstractView::<M>::selection_instance_hash(
+                    &format!("{key}:{start}:{end}"),
+                ));
                 let el = child.into_iced();
                 let mark_id = format!(
                     "{}{}:{}:{}",
@@ -396,6 +440,11 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     .padding(0)
                     .width(iced::Length::Fill)
                     .into()
+            }),
+
+            AbstractView::SelectionScope { instance_id, child } => project_widget(|| {
+                let _scope = SelectionScopeGuard::push(instance_id);
+                child.into_iced()
             }),
 
             // PLAN-080 UAT F-UAT-2: Rich 段落——单段落跨 span 连续折行
@@ -487,6 +536,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             cb.call(start, end)
                         },
                     );
+                    if let Some(id) = current_selection_instance_id() {
+                        rich = rich.instance_id(id);
+                    }
                 }
                 if let Some(ref s) = style {
                     let is = IcedStyle::from_style(s);
@@ -549,6 +601,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             },
                             |_range| None,
                         );
+                        if let Some(id) = current_selection_instance_id() {
+                            rich = rich.instance_id(id);
+                        }
                     }
                     // L0 fix(diff 视图行高抖动/auto-edit 2026-10-11):此臂此前
                     // 只应用字号——nowrap/宽度/对齐全被忽略,font-mono 长行
@@ -671,6 +726,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             },
                             |_range| None,
                         );
+                        if let Some(id) = current_selection_instance_id() {
+                            rich = rich.instance_id(id);
+                        }
                     }
                     if let Some(ref w) = iced_style.width {
                         rich = rich.width(iced_length(w));
@@ -697,6 +755,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     // 显式 selectable: false 走下方普通 iced::widget::text 路径。
                     use crate::ui::iced::selectable_text::SelectableText;
                     let mut st = SelectableText::new(content.clone());
+                    if let Some(id) = current_selection_instance_id() {
+                        st = st.instance_id(id);
+                    }
 
                     if let Some(ref s) = style {
                         let iced_style = IcedStyle::from_style(s);
@@ -1522,13 +1583,18 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
             }),
 
             AbstractView::Row {
-                children,
+                mut children,
                 spacing,
                 padding,
                 style,
                 onclick,
                 on_right_click,
             } => project_widget(|| {
+                if onclick.is_some() || on_right_click.is_some() {
+                    for child in &mut children {
+                        disable_text_selection(child);
+                    }
+                }
                 // 轴向修正(概要页对拍,EDGE-16 家族):见 axis_fix_row_child。
                 // PLAN-022 T-03:absolute 子脱流叠层(镜像 render_dynamic_view
                 // Row 臂/PLAN-530 步骤3)——into_iced 此前无分区,absolute 子
@@ -1601,13 +1667,18 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
             }),
 
             AbstractView::Column {
-                children,
+                mut children,
                 spacing,
                 padding,
                 style,
                 onclick,
                 on_right_click,
             } => project_widget(|| {
+                if onclick.is_some() || on_right_click.is_some() {
+                    for child in &mut children {
+                        disable_text_selection(child);
+                    }
+                }
                 // 轴向修正:flex-1 主轴语义转写,见 axis_fix_col_child。
                 // PLAN-050 P2 #3: mt-auto → 列内弹性占位——此前 margin 系静默
                 // 跳过,`mt-auto` 工具行（rail 底部工具栏）失去贴底语义。
@@ -2292,7 +2363,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
             }),
 
             AbstractView::Container {
-                child,
+                mut child,
                 padding,
                 width,
                 height,
@@ -2302,6 +2373,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 onclick,
                 on_right_click,
             } => project_widget(|| {
+                if onclick.is_some() || on_right_click.is_some() {
+                    disable_text_selection(&mut child);
+                }
                 // Plan 490 G4：div/Container 点击（musk specs 树形态消费面）。
                 // PLAN-002 B：右键 + hover 同包装点。
                 let hover = layout_hover_flag(style.as_ref());

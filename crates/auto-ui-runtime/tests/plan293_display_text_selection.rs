@@ -657,3 +657,530 @@ fn p293_p1_clipped_scrollable_text_never_steals_external_button_click() {
         "Clipped SelectableText inside Scrollable must never steal external button click; msgs={msgs:?}"
     );
 }
+
+#[derive(Default)]
+struct CaptureClipboard {
+    writes: Vec<String>,
+}
+
+impl Clipboard for CaptureClipboard {
+    fn read(&self, _kind: iced::advanced::clipboard::Kind) -> Option<String> {
+        self.writes.last().cloned()
+    }
+    fn write(&mut self, _kind: iced::advanced::clipboard::Kind, contents: String) {
+        self.writes.push(contents);
+    }
+}
+
+fn win_headless_renderer() -> iced::Renderer {
+    use iced::advanced::renderer::Headless as _;
+    iced_test::futures::futures::executor::block_on(iced::Renderer::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+        None,
+    ))
+    .expect("headless renderer")
+}
+
+fn win_ctrl_key(ch: &str) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Character(ch.into()),
+        modified_key: keyboard::Key::Character(ch.into()),
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::CTRL,
+        text: None,
+        repeat: false,
+    })
+}
+
+fn win_esc_key() -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Named(keyboard::key::Named::Escape),
+        modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    })
+}
+
+fn win_click_at<M: Clone + 'static>(
+    ui: &mut iced_runtime::UserInterface<'_, M, iced::Theme, iced::Renderer>,
+    r: &mut iced::Renderer,
+    pt: iced::Point,
+    cb: &mut CaptureClipboard,
+    msgs: &mut Vec<M>,
+) {
+    let _ = ui.update(
+        &[
+            Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Left,
+            )),
+            Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ],
+        iced::mouse::Cursor::Available(pt),
+        r,
+        cb,
+        msgs,
+    );
+}
+
+#[test]
+fn p293_win_right_click_context_menu_selectable_text_and_rich() {
+    clear_active_display_text_selection();
+    let mut r = win_headless_renderer();
+    let mut msgs: Vec<()> = Vec::new();
+    let content = "hello menu";
+
+    // A) SelectableText: disabled Copy no-op, Select All, Esc keeps selection, Copy, clamping.
+    let el: iced::Element<'static, ()> = iced::widget::container(
+        SelectableText::new(content)
+            .size(16)
+            .width(iced::Length::Fixed(180.0))
+            .height(iced::Length::Fixed(28.0)),
+    )
+    .padding(iced::Padding {
+        top: 20.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 30.0,
+    })
+    .into();
+    let mut ui = iced_runtime::UserInterface::build(
+        el,
+        iced::Size::new(320.0, 140.0),
+        iced_runtime::user_interface::Cache::default(),
+        &mut r,
+    );
+    let mut cb = CaptureClipboard::default();
+    let anchor = iced::Point::new(40.0, 30.0);
+    let copy_pt = iced::Point::new(anchor.x + 28.0, anchor.y + 4.0 + 14.0);
+    let select_all_pt = iced::Point::new(anchor.x + 28.0, anchor.y + 4.0 + 42.0);
+
+    let (_, rc1) = ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))],
+        iced::mouse::Cursor::Available(anchor),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    assert!(rc1
+        .iter()
+        .any(|s| matches!(s, iced::event::Status::Captured)));
+    let _ = ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))],
+        iced::mouse::Cursor::Available(copy_pt),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    assert!(cb.writes.is_empty(), "disabled Copy must write nothing");
+
+    let _ = ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))],
+        iced::mouse::Cursor::Available(anchor),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    let _ = ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))],
+        iced::mouse::Cursor::Available(select_all_pt),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    // Right-click -> Esc closes menu without clearing selection.
+    let _ = ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))],
+        iced::mouse::Cursor::Available(anchor),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    let _ = ui.update(
+        &[win_esc_key()],
+        iced::mouse::Cursor::Available(anchor),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    let _ = ui.update(
+        &[win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(anchor),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    assert_eq!(cb.writes, vec![content.to_string()]);
+
+    cb.writes.clear();
+    let _ = ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))],
+        iced::mouse::Cursor::Available(anchor),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    let _ = ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))],
+        iced::mouse::Cursor::Available(copy_pt),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    assert_eq!(cb.writes, vec![content.to_string()]);
+
+    // B) Clamped corner menu on SelectableText.
+    let corner_el: iced::Element<'static, ()> = iced::widget::container(
+        SelectableText::new(content)
+            .size(16)
+            .width(iced::Length::Fixed(180.0))
+            .height(iced::Length::Fixed(28.0)),
+    )
+    .padding(iced::Padding {
+        top: 90.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 120.0,
+    })
+    .into();
+    let mut corner_ui = iced_runtime::UserInterface::build(
+        corner_el,
+        iced::Size::new(300.0, 120.0),
+        iced_runtime::user_interface::Cache::default(),
+        &mut r,
+    );
+    let mut corner_cb = CaptureClipboard::default();
+    let _ = corner_ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))],
+        iced::mouse::Cursor::Available(iced::Point::new(290.0, 110.0)),
+        &mut r,
+        &mut corner_cb,
+        &mut msgs,
+    );
+    let _ = corner_ui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))],
+        iced::mouse::Cursor::Available(iced::Point::new(172.0 + 24.0, 56.0 + 4.0 + 42.0)),
+        &mut r,
+        &mut corner_cb,
+        &mut msgs,
+    );
+    let _ = corner_ui.update(
+        &[win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(150.0, 100.0)),
+        &mut r,
+        &mut corner_cb,
+        &mut msgs,
+    );
+    assert_eq!(corner_cb.writes, vec![content.to_string()]);
+
+    // C) Rich multi-span right-click context menu.
+    let rich_el = View::<()>::Rich {
+        spans: vec![
+            RichSpanView {
+                content: "Hello ".into(),
+                style: None,
+                link: None,
+            },
+            RichSpanView {
+                content: "Rich".into(),
+                style: Style::parse("font-bold").ok(),
+                link: None,
+            },
+        ],
+        style: Style::parse("text-base").ok(),
+        on_selection: None,
+        on_link: None,
+    }
+    .into_iced();
+    let mut rui = iced_runtime::UserInterface::build(
+        rich_el,
+        iced::Size::new(300.0, 120.0),
+        iced_runtime::user_interface::Cache::default(),
+        &mut r,
+    );
+    let mut rcb = CaptureClipboard::default();
+    let r_anchor = iced::Point::new(10.0, 8.0);
+    let _ = rui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))],
+        iced::mouse::Cursor::Available(r_anchor),
+        &mut r,
+        &mut rcb,
+        &mut msgs,
+    );
+    let _ = rui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))],
+        iced::mouse::Cursor::Available(iced::Point::new(r_anchor.x + 28.0, r_anchor.y + 46.0)),
+        &mut r,
+        &mut rcb,
+        &mut msgs,
+    );
+    let _ = rui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))],
+        iced::mouse::Cursor::Available(r_anchor),
+        &mut r,
+        &mut rcb,
+        &mut msgs,
+    );
+    let _ = rui.update(
+        &[Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))],
+        iced::mouse::Cursor::Available(iced::Point::new(r_anchor.x + 28.0, r_anchor.y + 18.0)),
+        &mut r,
+        &mut rcb,
+        &mut msgs,
+    );
+    assert_eq!(rcb.writes, vec!["Hello Rich".to_string()]);
+}
+
+#[test]
+fn p293_win_selection_scope_instance_id_invalidation() {
+    clear_active_display_text_selection();
+    let mut r = win_headless_renderer();
+    let mut msgs: Vec<()> = Vec::new();
+
+    // Text under SelectionScope.
+    let build_text = |tag: &str, cache, r: &mut iced::Renderer| {
+        let v = View::<()>::text_styled("same", "w-[160px] h-[28px]")
+            .with_selection_instance(View::<()>::selection_instance_hash(tag));
+        iced_runtime::UserInterface::build(v.into_iced(), iced::Size::new(300.0, 100.0), cache, r)
+    };
+    let mut ui = build_text("row-1", iced_runtime::user_interface::Cache::default(), &mut r);
+    let mut cb = CaptureClipboard::default();
+    win_click_at(&mut ui, &mut r, iced::Point::new(10.0, 10.0), &mut cb, &mut msgs);
+    let _ = ui.update(
+        &[win_ctrl_key("a"), win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
+        &mut r,
+        &mut cb,
+        &mut msgs,
+    );
+    assert_eq!(cb.writes, vec!["same".to_string()]);
+
+    let mut ui_same = build_text("row-1", ui.into_cache(), &mut r);
+    let mut cb_same = CaptureClipboard::default();
+    let _ = ui_same.update(
+        &[win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
+        &mut r,
+        &mut cb_same,
+        &mut msgs,
+    );
+    assert_eq!(cb_same.writes, vec!["same".to_string()]);
+
+    let mut ui_next = build_text("row-2", ui_same.into_cache(), &mut r);
+    let mut cb_next = CaptureClipboard::default();
+    let (_, st_next) = ui_next.update(
+        &[win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
+        &mut r,
+        &mut cb_next,
+        &mut msgs,
+    );
+    assert!(cb_next.writes.is_empty());
+    assert!(st_next.iter().all(|s| matches!(s, iced::event::Status::Ignored)));
+
+    // Rich under SelectionScope.
+    let build_rich = |tag: &str, cache, r: &mut iced::Renderer| {
+        let v = View::<()>::Rich {
+            spans: vec![RichSpanView {
+                content: "same".into(),
+                style: None,
+                link: None,
+            }],
+            style: Style::parse("text-base").ok(),
+            on_selection: None,
+            on_link: None,
+        }
+        .with_selection_instance(View::<()>::selection_instance_hash(tag));
+        iced_runtime::UserInterface::build(v.into_iced(), iced::Size::new(300.0, 100.0), cache, r)
+    };
+    let mut rui = build_rich("r-1", iced_runtime::user_interface::Cache::default(), &mut r);
+    let mut rcb = CaptureClipboard::default();
+    win_click_at(&mut rui, &mut r, iced::Point::new(10.0, 8.0), &mut rcb, &mut msgs);
+    let _ = rui.update(
+        &[win_ctrl_key("a"), win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(10.0, 8.0)),
+        &mut r,
+        &mut rcb,
+        &mut msgs,
+    );
+    assert_eq!(rcb.writes, vec!["same".to_string()]);
+    let mut rui_next = build_rich("r-2", rui.into_cache(), &mut r);
+    let mut rcb_next = CaptureClipboard::default();
+    let _ = rui_next.update(
+        &[win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(10.0, 8.0)),
+        &mut r,
+        &mut rcb_next,
+        &mut msgs,
+    );
+    assert!(rcb_next.writes.is_empty());
+
+    // VirtualMark window shift.
+    let build_vm = |start: usize, end: usize, cache, r: &mut iced::Renderer| {
+        let v = View::<()>::VirtualMark {
+            key: "feed".into(),
+            start,
+            end,
+            child: Box::new(View::text_styled("item", "w-[160px] h-[28px]")),
+        };
+        iced_runtime::UserInterface::build(v.into_iced(), iced::Size::new(300.0, 100.0), cache, r)
+    };
+    let mut vui = build_vm(0, 10, iced_runtime::user_interface::Cache::default(), &mut r);
+    let mut vcb = CaptureClipboard::default();
+    win_click_at(&mut vui, &mut r, iced::Point::new(10.0, 10.0), &mut vcb, &mut msgs);
+    let _ = vui.update(
+        &[win_ctrl_key("a"), win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
+        &mut r,
+        &mut vcb,
+        &mut msgs,
+    );
+    assert_eq!(vcb.writes, vec!["item".to_string()]);
+    let mut vui_next = build_vm(10, 20, vui.into_cache(), &mut r);
+    let mut vcb_next = CaptureClipboard::default();
+    let _ = vui_next.update(
+        &[win_ctrl_key("c")],
+        iced::mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
+        &mut r,
+        &mut vcb_next,
+        &mut msgs,
+    );
+    assert!(vcb_next.writes.is_empty());
+}
+
+#[test]
+fn p293_win_clickable_row_container_and_mouse_area_preserve_clicks() {
+    clear_active_display_text_selection();
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Row,
+        Cont,
+        Ma,
+    }
+    let view = View::col()
+        .child(View::Row {
+            children: vec![View::text_styled("NavRow", "w-[140px] h-[28px]")],
+            spacing: 0,
+            padding: 0,
+            style: Style::parse("w-[140px] h-[28px]").ok(),
+            onclick: Some(Msg::Row),
+            on_right_click: None,
+        })
+        .child(View::Container {
+            child: Box::new(View::text_styled("Card", "w-[140px] h-[28px]")),
+            padding: 0,
+            width: None,
+            height: None,
+            center_x: false,
+            center_y: false,
+            style: Style::parse("w-[140px] h-[28px]").ok(),
+            onclick: Some(Msg::Cont),
+            on_right_click: None,
+        })
+        .child(View::MouseArea {
+            content: Box::new(View::text_styled("Sort", "w-[140px] h-[28px]")),
+            on_enter: None,
+            on_exit: None,
+            on_double_click: None,
+            on_click: Some(Msg::Ma),
+            on_context_menu: None,
+            on_release: None,
+            on_move: None,
+            logical_extent: None,
+            style: None,
+        })
+        .build();
+    let mut r = win_headless_renderer();
+    let mut ui = iced_runtime::UserInterface::build(
+        view.into_iced(),
+        iced::Size::new(240.0, 120.0),
+        iced_runtime::user_interface::Cache::default(),
+        &mut r,
+    );
+    let mut cb = CaptureClipboard::default();
+    let mut msgs = Vec::new();
+    win_click_at(&mut ui, &mut r, iced::Point::new(20.0, 14.0), &mut cb, &mut msgs);
+    assert_eq!(msgs, vec![Msg::Row]);
+    msgs.clear();
+    win_click_at(&mut ui, &mut r, iced::Point::new(20.0, 42.0), &mut cb, &mut msgs);
+    assert_eq!(msgs, vec![Msg::Cont]);
+    msgs.clear();
+    win_click_at(&mut ui, &mut r, iced::Point::new(20.0, 70.0), &mut cb, &mut msgs);
+    assert_eq!(msgs, vec![Msg::Ma]);
+}
+
+#[test]
+fn p293_win_cross_process_os_clipboard_paste_and_failure_distinction() {
+    use auto_ui_runtime::ui::clipboard::{clipboard_set_detailed, ClipboardWriteOutcome};
+
+    let require_os = std::env::var("PLAN293_REQUIRE_OS_CLIPBOARD").as_deref() == Ok("1");
+    let samples = ["Display Scale", "Hello 世界\t café 😀\nLine 2"];
+    for sample in samples {
+        let outcome = clipboard_set_detailed(sample);
+        if outcome == ClipboardWriteOutcome::Failed {
+            if require_os {
+                panic!("PLAN293_REQUIRE_OS_CLIPBOARD=1 but clipboard_set_detailed failed for {sample:?}");
+            }
+            println!("V06_WINDOWS_OS_CLIPBOARD=DENIED_IN_SESSION");
+            return;
+        }
+        assert_eq!(outcome, ClipboardWriteOutcome::Committed);
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("pwsh")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+                ])
+                .output()
+                .expect("spawn pwsh Get-Clipboard");
+            assert!(out.status.success(), "pwsh Get-Clipboard failed");
+            let pasted = String::from_utf8_lossy(&out.stdout)
+                .trim_end_matches(&['\r', '\n'][..])
+                .to_string();
+            assert_eq!(
+                pasted,
+                sample.trim_end_matches(&['\r', '\n'][..]),
+                "external process paste mismatch"
+            );
+            println!("PASS cross_process_paste: {sample:?} ({outcome:?})");
+        }
+    }
+    #[cfg(windows)]
+    println!("V06_WINDOWS_OS_CROSS_PROCESS_PASTE=VERIFIED");
+}

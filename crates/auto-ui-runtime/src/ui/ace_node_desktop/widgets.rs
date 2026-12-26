@@ -360,7 +360,11 @@ pub(super) fn view(
 
 /// 见 [`view`]：未声明宽度的根列/根行拉伸到整行宽。
 fn stretch_root(root: &mut WidgetView) {
-    let style = match root {
+    let inner = match root {
+        View::SelectionScope { child, .. } => child.as_mut(),
+        other => other,
+    };
+    let style = match inner {
         View::Column { style, .. } | View::Row { style, .. } => style,
         _ => return,
     };
@@ -1535,6 +1539,13 @@ impl Renderer<'_> {
                     if hidden {
                         // Keep the AV text cursor aligned with the checked view tree.
                         self.targets.truncate(first_target);
+                    } else if let Some(id_tag) = literal(el, "key")
+                        .or_else(|| literal(el, "id"))
+                        .filter(|v| !v.is_empty())
+                    {
+                        out.push(view.with_selection_instance(
+                            View::<NodeDesktopMsg>::selection_instance_hash(id_tag),
+                        ));
                     } else {
                         out.push(view);
                     }

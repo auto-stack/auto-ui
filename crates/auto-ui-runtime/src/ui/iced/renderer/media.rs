@@ -736,7 +736,13 @@ pub(super) fn inherit_text_color<M: Clone + Debug>(view: &mut AbstractView<M>, c
                 inherit_text_color(cell, color);
             }
         }
-        AbstractView::Container { child, .. } | AbstractView::Scrollable { child, .. } => {
+        AbstractView::Container { child, .. }
+        | AbstractView::Scrollable { child, .. }
+        | AbstractView::SelectionScope { child, .. }
+        | AbstractView::VirtualMark { child, .. }
+        | AbstractView::FocusTarget { child, .. }
+        | AbstractView::ScrollAnchorMark { child, .. }
+        | AbstractView::AnchorSlot { child, .. } => {
             inherit_text_color(child, color);
         }
         AbstractView::Table { headers, rows, .. } => {
@@ -782,10 +788,18 @@ pub(super) fn disable_text_selection<M: Clone + Debug>(view: &mut AbstractView<M
         }
         AbstractView::Container { child, .. }
         | AbstractView::Scrollable { child, .. }
-        | AbstractView::FocusTarget { child, .. } => {
+        | AbstractView::FocusTarget { child, .. }
+        | AbstractView::AnchorSlot { child, .. }
+        | AbstractView::ScrollAnchorMark { child, .. }
+        | AbstractView::VirtualMark { child, .. }
+        | AbstractView::SelectionScope { child, .. } => {
             disable_text_selection(child);
         }
         AbstractView::MouseArea { content, .. } => {
+            disable_text_selection(content);
+        }
+        AbstractView::Overlay { base, content, .. } => {
+            disable_text_selection(base);
             disable_text_selection(content);
         }
         _ => {}

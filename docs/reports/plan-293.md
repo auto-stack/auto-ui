@@ -27,4 +27,7 @@
 ## 平台交付边界
 
 - **Spark Linux ARM64**：全部框架单元测试、集成测试、RQHost 剪贴板/IME 测试与真实 Chromium 147 CDP 浏览器测试均已通过。
-- **待目标平台实机签收**：Windows AMD64 独立原生窗（含 Windows-only `tests/ace_native_window.rs` 运行期）与 Aunix 纯 Wayland 跨进程系统剪贴板粘贴留待对应宿主机实测签收；AutoOS 应用组合联验与后续 `ACS-20B` 跨块选择按路线接续。
+- **Windows AMD64 增量补强与签收（`plan-293-win-polish`）**：
+  - 补齐 4 项能力：原生 Iced `SelectableText` / `Rich` 右键上下文菜单（`Copy` / `Select All` overlay）、`View::SelectionScope` + `VirtualMark` + ACE 根 `(session, instance)` 的 `.instance_id(...)` 透传、可点击 `Row`/`Column`/`Container` 递归禁选（与 `inherit_text_color` 透明 wrapper 透传）、`clipboard_set_detailed`（`Committed` / `Queued` / `Failed` 显式区分与瞬时占用重试）。
+  - 严格 `PLAN293_REQUIRE_OS_CLIPBOARD=1` 跨进程粘贴（`pwsh Get-Clipboard -Raw`）、`ace_native_window`、`plan261`、`plan112`、`auto-ui-compiler` 与 `auto-os-config` VM 启动/点击探针全部通过；同步更新 `docs/specs/ui/text-selection.md`（含单行截断 `Ctrl+A` 规则）。
+- **仍待目标平台实机签收**：Aunix 纯 Wayland 跨进程系统剪贴板粘贴，以及 `auto-os-config/auto/src/front/config_editor.at#L196` 窗口内人工拖选复制目视核验；AutoOS 应用组合联验与后续 `ACS-20B` 跨块选择按路线接续。

@@ -891,6 +891,15 @@ pub enum View<M: Clone + Debug> {
         child: Box<View<M>>,
     },
 
+    /// PLAN-293: Logical selection-instance scope wrapper (zero-layout).
+    /// Propagates a stable instance identity hash down to descendant
+    /// `SelectableText` and `Rich` widgets so slot reuse with identical text
+    /// invalidates stale selection state.
+    SelectionScope {
+        instance_id: u64,
+        child: Box<View<M>>,
+    },
+
     /// A native focus target anchored to its rendered control.
     FocusTarget {
         id: String,
@@ -2346,6 +2355,24 @@ impl<M: Clone + Debug> View<M> {
         }
     }
 
+    /// PLAN-293: Compute a stable 64-bit FNV-1a hash for a selection instance tag.
+    pub fn selection_instance_hash(tag: &str) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in tag.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// PLAN-293: Wrap this view in a zero-layout selection-instance scope.
+    pub fn with_selection_instance(self, instance_id: u64) -> Self {
+        View::SelectionScope {
+            instance_id,
+            child: Box::new(self),
+        }
+    }
+
     /// Override `selectable` on a `View::Text` or propagate across display wrapper subtrees.
     pub fn with_selectable(mut self, selectable_flag: bool) -> Self {
         fn apply<M: Clone + Debug>(view: &mut View<M>, selectable_flag: bool) {
@@ -2360,7 +2387,9 @@ impl<M: Clone + Debug> View<M> {
                 }
                 View::Container { child, .. }
                 | View::Scrollable { child, .. }
-                | View::FocusTarget { child, .. } => {
+                | View::FocusTarget { child, .. }
+                | View::VirtualMark { child, .. }
+                | View::SelectionScope { child, .. } => {
                     apply(child, selectable_flag);
                 }
                 View::MouseArea { content, .. } => {
@@ -2870,6 +2899,10 @@ impl<M: Clone + Debug> View<M> {
                 key,
                 start,
                 end,
+                child: Box::new(child.map_msg_with_arc(f)),
+            },
+            View::SelectionScope { instance_id, child } => View::SelectionScope {
+                instance_id,
                 child: Box::new(child.map_msg_with_arc(f)),
             },
             View::Rich { spans, style, on_selection, on_link } => {

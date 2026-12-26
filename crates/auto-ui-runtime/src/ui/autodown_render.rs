@@ -733,7 +733,8 @@ fn attach_links<M: Clone + std::fmt::Debug + 'static>(
         View::Container { child, .. }
         | View::Scrollable { child, .. }
         | View::AnchorSlot { child, .. }
-        | View::VirtualMark { child, .. } => walk(child),
+        | View::VirtualMark { child, .. }
+        | View::SelectionScope { child, .. } => walk(child),
         _ => {}
     }
 }
@@ -2288,6 +2289,7 @@ mod tests {
                 | View::Scrollable { child, .. }
                 | View::AnchorSlot { child, .. }
                 | View::VirtualMark { child, .. }
+                | View::SelectionScope { child, .. }
                 | View::ScrollAnchorMark { child, .. } => walk(child, out),
                 View::FocusTarget { child, .. } => walk(child, out),
                 _ => {}
@@ -2430,6 +2432,7 @@ mod tests {
                 | View::Scrollable { child, .. }
                 | View::AnchorSlot { child, .. }
                 | View::VirtualMark { child, .. }
+                | View::SelectionScope { child, .. }
                 | View::ScrollAnchorMark { child, .. }
                 | View::FocusTarget { child, .. } => click_all(child, clicked, plain),
                 _ => {}
@@ -2890,7 +2893,8 @@ fn x() {}
             View::Container { child, .. }
             | View::Scrollable { child, .. }
             | View::AnchorSlot { child, .. }
-            | View::VirtualMark { child, .. } => plan054_collect_images(child, out),
+            | View::VirtualMark { child, .. }
+            | View::SelectionScope { child, .. } => plan054_collect_images(child, out),
             _ => {}
         }
     }
@@ -2911,7 +2915,8 @@ fn x() {}
             View::Container { child, .. }
             | View::Scrollable { child, .. }
             | View::AnchorSlot { child, .. }
-            | View::VirtualMark { child, .. } => plan054_collect_texts(child, out),
+            | View::VirtualMark { child, .. }
+            | View::SelectionScope { child, .. } => plan054_collect_texts(child, out),
             _ => {}
         }
     }

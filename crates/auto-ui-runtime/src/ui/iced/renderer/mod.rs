@@ -2175,6 +2175,10 @@ fn convert_view_messages(view: AbstractView<DynamicMessage>) -> AbstractView<Ice
             end,
             child: Box::new(convert_view_messages(*child)),
         },
+        AbstractView::SelectionScope { instance_id, child } => AbstractView::SelectionScope {
+            instance_id,
+            child: Box::new(convert_view_messages(*child)),
+        },
 
         // Select, Slider, Accordion, Sidebar, NavigationRail use
         // callback types (SelectCallback, fn pointers, Arc<...>) that

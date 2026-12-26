@@ -179,7 +179,8 @@ pub(super) fn name_scrollable<M: Clone + std::fmt::Debug>(
         View::Container { child, .. }
         | View::MouseArea { content: child, .. }
         | View::FocusTarget { child, .. }
-        | View::VirtualMark { child, .. } => name_scrollable(child, controller),
+        | View::VirtualMark { child, .. }
+        | View::SelectionScope { child, .. } => name_scrollable(child, controller),
         _ => false,
     }
 }

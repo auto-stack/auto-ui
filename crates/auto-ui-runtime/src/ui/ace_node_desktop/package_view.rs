@@ -312,7 +312,15 @@ impl FrameView<'_> {
                         }
                     }
                     path.pop();
-                    Some(rendered)
+                    if let Some(id_tag) = prop(element, "key")
+                    .or_else(|| prop(element, "id"))
+                    .filter(|v| !v.is_empty())
+                {
+                    rendered = rendered.with_selection_instance(
+                        View::<NodeDesktopMsg>::selection_instance_hash(id_tag),
+                    );
+                }
+                Some(rendered)
                 }
                 WidgetViewItem::Timer(_) => None,
             })

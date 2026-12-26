@@ -35,5 +35,6 @@
 
 ## 平台范围核定
 
-- **已验证**：Spark Linux ARM64（Iced / `Simulator` / AV / 受检包 / A2R / Vue / A2Vue / Chromium 147 CDP 真实键鼠拖选与互粘 / RQHost 剪贴板代理与 IME 隔离）。
-- **待目标平台实机签收**：Windows AMD64 独立原生窗（含 Windows-only `tests/ace_native_window.rs` 运行期）与 Aunix 纯 Wayland 跨进程系统剪贴板粘贴。
+- **已验证（Spark Linux ARM64）**：Iced / `Simulator` / AV / 受检包 / A2R / Vue / A2Vue / Chromium 147 CDP 真实键鼠拖选与互粘 / RQHost 剪贴板代理与 IME 隔离。
+- **已验证（Windows AMD64 方案 A 增量补强）**：原生右键上下文菜单（`SelectableText` + `Rich`）、`SelectionScope` / `VirtualMark` / ACE 根 `instance_id` 透传、可点击 `Row`/`Column`/`Container` 禁选、`clipboard_set_detailed` 与 `PLAN293_REQUIRE_OS_CLIPBOARD=1` 跨进程粘贴（`V06_WINDOWS_OS_CROSS_PROCESS_PASTE=VERIFIED`）、`ace_native_window`、`plan261`、`plan112` 与 `auto-os-config` VM 启动/点击探针。
+- **待目标平台实机签收**：Aunix 纯 Wayland 跨进程系统剪贴板粘贴与 `auto-os-config/auto/src/front/config_editor.at#L196` 窗口内人工拖选复制目视核验。

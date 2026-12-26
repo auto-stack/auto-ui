@@ -9351,7 +9351,10 @@ fn render_host_frame(
                     routed,
                     dialogs,
                     &actions,
-                );
+                )
+                .with_selection_instance(View::<NodeDesktopMsg>::selection_instance_hash(
+                    &format!("ace-pkg:{id}:0"),
+                ));
             }
         }
         let views = package_frames.iter().enumerate().map(|(index, frame)| {
@@ -9370,6 +9373,9 @@ fn render_host_frame(
                 dialogs,
                 &actions,
             )
+            .with_selection_instance(View::<NodeDesktopMsg>::selection_instance_hash(
+                &format!("ace-pkg:{id}:{index}"),
+            ))
         });
         let content = View::col().children(views).build();
         return if routed {
@@ -9389,7 +9395,10 @@ fn render_host_frame(
                         .get(instance)
                         .map(AsRef::as_ref)
                         .unwrap_or_default();
-                    let rendered = widgets::view(id, instance, &tree, text, values, widget_state);
+                    let rendered = widgets::view(id, instance, &tree, text, values, widget_state)
+                        .with_selection_instance(View::<NodeDesktopMsg>::selection_instance_hash(
+                            &format!("ace-widget:{id}:{instance}"),
+                        ));
                     let source_buttons = widget_state.source_button_count();
                     if source_buttons == buttons.len() {
                         return rendered;

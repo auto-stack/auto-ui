@@ -32,6 +32,27 @@ use super::selection::Selection;
 const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
 /// 双击判定位移阈值(逻辑像素):超过视为重新按下。
 const DOUBLE_CLICK_SLOP: f32 = 4.0;
+/// PLAN-293: 右键上下文菜单几何常量（与 Rich 菜单同参）。
+const MENU_WIDTH: f32 = 128.0;
+const MENU_ITEM_HEIGHT: f32 = 28.0;
+const MENU_PADDING: f32 = 4.0;
+const MENU_HEIGHT: f32 = MENU_PADDING * 2.0 + MENU_ITEM_HEIGHT * 2.0;
+
+fn menu_item_rects(bounds: Rectangle) -> (Rectangle, Rectangle) {
+    let inner_w = (bounds.width - MENU_PADDING * 2.0).max(0.0);
+    let copy_rect = Rectangle::new(
+        Point::new(bounds.x + MENU_PADDING, bounds.y + MENU_PADDING),
+        Size::new(inner_w, MENU_ITEM_HEIGHT),
+    );
+    let select_all_rect = Rectangle::new(
+        Point::new(
+            bounds.x + MENU_PADDING,
+            bounds.y + MENU_PADDING + MENU_ITEM_HEIGHT,
+        ),
+        Size::new(inner_w, MENU_ITEM_HEIGHT),
+    );
+    (copy_rect, select_all_rect)
+}
 
 // PLAN-293 §5.2: 与 `iced_widget::text::rich` 和 `TextInput` 共用同一份单窗口活动所有者原子，
 // 保证任意时刻全窗最多只有一个 `SelectableText` 或 `Rich` 持有活动显示文字选区，
@@ -158,6 +179,7 @@ impl SelectableText {
         }
         match event {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                state.context_menu = None;
                 let Some(p) = cursor_pos.filter(|p| bounds.contains(*p)) else {
                     if state.active || !state.selection.is_empty() || state.dragging {
                         state.invalidate_selection(true);
@@ -208,6 +230,25 @@ impl SelectableText {
                 let g = Self::hit_at(state, para).min(self.content.len());
                 state.selection.extend_to(g);
                 state.selection_rev = state.content_rev;
+                true
+            }
+            mouse::Event::ButtonPressed(mouse::Button::Right) => {
+                let Some(p) = cursor_pos.filter(|p| bounds.contains(*p)) else {
+                    state.context_menu = None;
+                    return false;
+                };
+                claim_display_text_owner(state.owner_id);
+                state.active = true;
+                state.dragging = false;
+                if !state.selection.is_empty()
+                    && (state.selection_rev != state.content_rev
+                        || state.last_content != self.content
+                        || state.last_instance_id != self.instance_id
+                        || state.selection.selected_text_checked(&self.content).is_none())
+                {
+                    state.selection.clear();
+                }
+                state.context_menu = Some(p);
                 true
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
@@ -373,6 +414,8 @@ pub struct State {
     pub dragging: bool,
     /// 上次单击的(时刻, 窗口坐标)——双击判定。
     pub last_click: Option<(std::time::Instant, Point)>,
+    /// PLAN-293: 右键上下文菜单打开位置（widget 局部窗口坐标）。
+    pub context_menu: Option<Point>,
 }
 
 impl State {
@@ -381,6 +424,7 @@ impl State {
         self.selection.clear();
         self.dragging = false;
         self.last_click = None;
+        self.context_menu = None;
         if deactivate {
             self.active = false;
             release_display_text_owner(self.owner_id);
@@ -434,6 +478,7 @@ impl Default for State {
             last_instance_id: None,
             dragging: false,
             last_click: None,
+            context_menu: None,
         }
     }
 }
@@ -448,7 +493,7 @@ impl SelectableText {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
-        let before = (state.active, state.selection, state.dragging);
+        let before = (state.active, state.selection, state.dragging, state.context_menu.is_some());
         state.sync_content(&self.content, self.instance_id, self.protected);
 
         let anchor = {
@@ -470,14 +515,18 @@ impl SelectableText {
             }
             Event::Keyboard(kb_event) => self.handle_keyboard(state, kb_event, clipboard),
             Event::Window(iced::window::Event::Unfocused) => {
-                if state.active || !state.selection.is_empty() || state.dragging {
+                if state.active
+                    || !state.selection.is_empty()
+                    || state.dragging
+                    || state.context_menu.is_some()
+                {
                     state.invalidate_selection(true);
                 }
                 false
             }
             _ => false,
         };
-        let after = (state.active, state.selection, state.dragging);
+        let after = (state.active, state.selection, state.dragging, state.context_menu.is_some());
         if captured || after != before {
             shell.request_redraw();
         }
@@ -487,9 +536,9 @@ impl SelectableText {
     }
 }
 
-impl<'a, Message> Widget<Message, Theme, iced::Renderer> for SelectableText
+impl<Message> Widget<Message, Theme, iced::Renderer> for SelectableText
 where
-    Message: 'a + Clone,
+    Message: 'static + Clone,
 {
     fn tag(&self) -> Tag {
         Tag::of::<State>()
@@ -622,14 +671,232 @@ where
             mouse::Interaction::default()
         }
     }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        _layout: Layout<'b>,
+        _renderer: &iced::Renderer,
+        _viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        if self.protected {
+            return None;
+        }
+        let state = tree.state.downcast_mut::<State>();
+        let pos = state.context_menu?;
+        Some(iced::advanced::overlay::Element::new(Box::new(
+            ContextMenuOverlay {
+                state,
+                content: &self.content,
+                instance_id: self.instance_id,
+                protected: self.protected,
+                position: pos + translation,
+                _msg: std::marker::PhantomData,
+            },
+        )))
+    }
 }
 
 impl<'a, Message> From<SelectableText> for Element<'a, Message, Theme, iced::Renderer>
 where
-    Message: 'a + Clone,
+    Message: 'static + Clone,
 {
     fn from(widget: SelectableText) -> Self {
         Element::new(widget)
+    }
+}
+
+struct ContextMenuOverlay<'a, Message> {
+    state: &'a mut State,
+    content: &'a str,
+    instance_id: Option<u64>,
+    protected: bool,
+    position: Point,
+    _msg: std::marker::PhantomData<fn() -> Message>,
+}
+
+impl<Message> ContextMenuOverlay<'_, Message> {
+    fn can_copy(&self) -> bool {
+        !self.protected
+            && self.state.active
+            && is_active_display_text_owner(self.state.owner_id)
+            && !self.state.selection.is_empty()
+            && self.state.selection_rev == self.state.content_rev
+            && self.state.last_content == self.content
+            && self.state.last_instance_id == self.instance_id
+            && self.state.selection.selected_text_checked(self.content).is_some()
+    }
+}
+
+impl<Message: Clone> iced::advanced::overlay::Overlay<Message, Theme, iced::Renderer>
+    for ContextMenuOverlay<'_, Message>
+{
+    fn layout(&mut self, _renderer: &iced::Renderer, bounds: Size) -> iced::advanced::layout::Node {
+        let max_x = (bounds.width - MENU_WIDTH).max(0.0);
+        let max_y = (bounds.height - MENU_HEIGHT).max(0.0);
+        let pos = Point::new(
+            self.position.x.clamp(0.0, max_x),
+            self.position.y.clamp(0.0, max_y),
+        );
+        iced::advanced::layout::Node::new(Size::new(MENU_WIDTH, MENU_HEIGHT)).move_to(pos)
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let bounds = layout.bounds();
+        let (copy_rect, select_all_rect) = menu_item_rects(bounds);
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(key::Named::Escape),
+                ..
+            }) => {
+                self.state.context_menu = None;
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(p) = cursor.position() {
+                    if copy_rect.contains(p) {
+                        if self.can_copy() {
+                            if let Some(slice) =
+                                self.state.selection.selected_text_checked(self.content)
+                            {
+                                clipboard.write(
+                                    iced::advanced::clipboard::Kind::Standard,
+                                    slice.to_owned(),
+                                );
+                            }
+                        }
+                        self.state.context_menu = None;
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                    if select_all_rect.contains(p) {
+                        if !self.protected && !self.content.is_empty() {
+                            claim_display_text_owner(self.state.owner_id);
+                            self.state.active = true;
+                            self.state.selection.select_all(self.content);
+                            self.state.selection_rev = self.state.content_rev;
+                        }
+                        self.state.context_menu = None;
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                }
+                self.state.context_menu = None;
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                self.state.context_menu = None;
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        let (copy_rect, select_all_rect) = menu_item_rects(bounds);
+        if let Some(p) = cursor.position() {
+            if (copy_rect.contains(p) && self.can_copy())
+                || (select_all_rect.contains(p) && !self.protected && !self.content.is_empty())
+            {
+                return mouse::Interaction::Pointer;
+            }
+        }
+        mouse::Interaction::default()
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        _defaults: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        use iced::advanced::text::Renderer as _;
+
+        let bounds = layout.bounds();
+        let palette = theme.extended_palette();
+        let bg = palette.background.base.color;
+        let border_color = palette.background.strong.color;
+        let hover_bg = palette.primary.weak.color;
+        let fg = palette.background.base.text;
+        let disabled_fg = Color { a: 0.45, ..fg };
+
+        renderer.fill_quad(
+            iced::advanced::renderer::Quad {
+                bounds,
+                border: iced::Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
+                    offset: iced::Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
+                },
+                ..iced::advanced::renderer::Quad::default()
+            },
+            iced::Background::Color(bg),
+        );
+
+        let (copy_rect, select_all_rect) = menu_item_rects(bounds);
+        let can_copy = self.can_copy();
+        let can_select_all = !self.protected && !self.content.is_empty();
+        for (rect, label, enabled) in [
+            (copy_rect, "Copy", can_copy),
+            (select_all_rect, "Select All", can_select_all),
+        ] {
+            if enabled && cursor.is_over(rect) {
+                renderer.fill_quad(
+                    iced::advanced::renderer::Quad {
+                        bounds: rect,
+                        border: iced::Border {
+                            radius: 4.0.into(),
+                            ..iced::Border::default()
+                        },
+                        ..iced::advanced::renderer::Quad::default()
+                    },
+                    iced::Background::Color(hover_bg),
+                );
+            }
+            renderer.fill_text(
+                iced::advanced::text::Text {
+                    content: label.to_owned(),
+                    bounds: Size::new((rect.width - 16.0).max(0.0), rect.height),
+                    size: Pixels(13.0),
+                    line_height: LineHeight::default(),
+                    font: Font::DEFAULT,
+                    align_x: Alignment::Left,
+                    align_y: alignment::Vertical::Center,
+                    shaping: Shaping::Basic,
+                    wrapping: Wrapping::None,
+                },
+                Point::new(rect.x + 8.0, rect.center_y()),
+                if enabled { fg } else { disabled_fg },
+                bounds,
+            );
+        }
     }
 }
 

@@ -94,7 +94,7 @@ impl SnapshotBuilder {
             View::ScrollAnchorMark { child, .. } | View::FocusTarget { child, .. } => Self::traverse_view(child, id_map, path),
             // PLAN-126 T-03: 虚拟列表构建带标记透传子件；屏外占位上报高度
             // （V-01/V-02 的判据要能看见「占位吃掉了多少逻辑高度」）。
-            View::VirtualMark { child, .. } => Self::traverse_view(child, id_map, path),
+            View::VirtualMark { child, .. } | View::SelectionScope { child, .. } => Self::traverse_view(child, id_map, path),
             View::SpacePx { height, .. } => UiNode {
                 id,
                 kind: "Space".to_string(),

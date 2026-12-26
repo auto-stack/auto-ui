@@ -81,6 +81,7 @@ pub struct Rich<
     hovered_link: Option<usize>,
     on_link_click: Option<Box<dyn Fn(Link) -> Message + 'a>>,
     selection: Option<Selection<'a, Renderer::Paragraph, Message>>,
+    instance_id: Option<u64>,
 }
 
 impl<'a, Link, Message, Theme, Renderer>
@@ -107,7 +108,15 @@ where
             hovered_link: None,
             on_link_click: None,
             selection: None,
+            instance_id: None,
         }
+    }
+
+    /// Binds a stable logical instance ID so reusing a widget slot with
+    /// identical text still invalidates stale selection state.
+    pub fn instance_id(mut self, id: u64) -> Self {
+        self.instance_id = Some(id);
+        self
     }
 
     /// Creates a new [`Rich`] text with the given text spans.
@@ -265,6 +274,8 @@ struct State<Link, P: Paragraph> {
     paragraph: P,
     selection: Range<usize>,
     drag_anchor: Option<usize>,
+    last_instance_id: Option<u64>,
+    context_menu: Option<Point>,
 }
 
 impl<Link, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
@@ -287,6 +298,8 @@ where
             paragraph: Renderer::Paragraph::default(),
             selection: 0..0,
             drag_anchor: None,
+            last_instance_id: None,
+            context_menu: None,
         })
     }
 
@@ -315,11 +328,22 @@ where
         limits: &layout::Limits,
     ) -> layout::Node {
         let state = tree.state.downcast_mut::<State<Link, Renderer::Paragraph>>();
+        if state.last_instance_id != self.instance_id {
+            if state.active || !state.selection.is_empty() || state.drag_anchor.is_some() {
+                release_display_text_owner(state.owner_id);
+            }
+            state.active = false;
+            state.selection = 0..0;
+            state.drag_anchor = None;
+            state.context_menu = None;
+            state.last_instance_id = self.instance_id;
+        }
         if self.selection.is_some() {
             let spans = self.spans.as_ref().as_ref();
             if !state.spans.iter().map(|span| &span.text).eq(spans.iter().map(|span| &span.text)) {
                 state.selection = 0..0;
                 state.drag_anchor = None;
+                state.context_menu = None;
             }
         }
         layout(
@@ -489,6 +513,16 @@ where
     ) {
         if let Some(selection) = &self.selection {
             let state = tree.state.downcast_mut::<State<Link, Renderer::Paragraph>>();
+            if state.last_instance_id != self.instance_id {
+                if state.active || !state.selection.is_empty() || state.drag_anchor.is_some() {
+                    release_display_text_owner(state.owner_id);
+                }
+                state.active = false;
+                state.selection = 0..0;
+                state.drag_anchor = None;
+                state.context_menu = None;
+                state.last_instance_id = self.instance_id;
+            }
             let current_spans = self.spans.as_ref().as_ref();
             if !state
                 .spans
@@ -498,6 +532,7 @@ where
             {
                 state.selection = 0..0;
                 state.drag_anchor = None;
+                state.context_menu = None;
             }
             if state.active && !is_active_display_text_owner(state.owner_id) {
                 state.active = false;
@@ -519,6 +554,7 @@ where
                 }).is_some();
             let handled = match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                    state.context_menu = None;
                     if let Some(point) = cursor.position().filter(|point| bounds.contains(*point)) {
                         if over_link {
                             false
@@ -535,9 +571,27 @@ where
                             state.active = false;
                             state.selection = 0..0;
                             state.drag_anchor = None;
+                            state.context_menu = None;
                             release_display_text_owner(state.owner_id);
                             shell.request_redraw();
                         }
+                        false
+                    }
+                }
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                    if let Some(point) = cursor.position().filter(|point| bounds.contains(*point)) {
+                        claim_display_text_owner(state.owner_id);
+                        state.active = true;
+                        state.drag_anchor = None;
+                        state.span_pressed = None;
+                        let total_len: usize = current_spans.iter().map(|s| s.text.len()).sum();
+                        if state.selection.end > total_len || state.selection.start >= state.selection.end {
+                            state.selection = 0..0;
+                        }
+                        state.context_menu = Some(point);
+                        true
+                    } else {
+                        state.context_menu = None;
                         false
                     }
                 }
@@ -623,10 +677,15 @@ where
                     true
                 }
                 Event::Window(core::window::Event::Unfocused) => {
-                    if state.active || !state.selection.is_empty() || state.drag_anchor.is_some() {
+                    if state.active
+                        || !state.selection.is_empty()
+                        || state.drag_anchor.is_some()
+                        || state.context_menu.is_some()
+                    {
                         state.active = false;
                         state.selection = 0..0;
                         state.drag_anchor = None;
+                        state.context_menu = None;
                         release_display_text_owner(state.owner_id);
                         shell.request_redraw();
                     }
@@ -707,15 +766,260 @@ where
     fn mouse_interaction(
         &self,
         _tree: &Tree,
-        _layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         if self.hovered_link.is_some() {
             mouse::Interaction::Pointer
+        } else if self.selection.is_some() && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Text
         } else {
             mouse::Interaction::None
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        _layout: Layout<'b>,
+        _renderer: &Renderer,
+        _viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<crate::core::overlay::Element<'b, Message, Theme, Renderer>> {
+        if self.selection.is_none() {
+            return None;
+        }
+        let state = tree.state.downcast_mut::<State<Link, Renderer::Paragraph>>();
+        let pos = state.context_menu?;
+        Some(crate::core::overlay::Element::new(Box::new(
+            RichContextMenuOverlay {
+                state,
+                position: pos + translation,
+                _msg: std::marker::PhantomData,
+            },
+        )))
+    }
+}
+
+const MENU_WIDTH: f32 = 128.0;
+const MENU_ITEM_HEIGHT: f32 = 28.0;
+const MENU_PADDING: f32 = 4.0;
+const MENU_HEIGHT: f32 = MENU_PADDING * 2.0 + MENU_ITEM_HEIGHT * 2.0;
+
+fn menu_item_rects(bounds: Rectangle) -> (Rectangle, Rectangle) {
+    let inner_w = (bounds.width - MENU_PADDING * 2.0).max(0.0);
+    let copy_rect = Rectangle::new(
+        Point::new(bounds.x + MENU_PADDING, bounds.y + MENU_PADDING),
+        Size::new(inner_w, MENU_ITEM_HEIGHT),
+    );
+    let select_all_rect = Rectangle::new(
+        Point::new(
+            bounds.x + MENU_PADDING,
+            bounds.y + MENU_PADDING + MENU_ITEM_HEIGHT,
+        ),
+        Size::new(inner_w, MENU_ITEM_HEIGHT),
+    );
+    (copy_rect, select_all_rect)
+}
+
+fn concat_state_spans<Link, F>(spans: &[Span<'_, Link, F>]) -> String {
+    let mut out = String::new();
+    for sp in spans {
+        out.push_str(sp.text.as_ref());
+    }
+    out
+}
+
+struct RichContextMenuOverlay<'a, Link, P: Paragraph, Message> {
+    state: &'a mut State<Link, P>,
+    position: Point,
+    _msg: std::marker::PhantomData<fn() -> Message>,
+}
+
+impl<Link, Message, Theme, Renderer>
+    crate::core::Overlay<Message, Theme, Renderer>
+    for RichContextMenuOverlay<'_, Link, Renderer::Paragraph, Message>
+where
+    Link: Clone + 'static,
+    Theme: Catalog,
+    Renderer: core::text::Renderer,
+{
+    fn layout(&mut self, _renderer: &Renderer, bounds: Size) -> layout::Node {
+        let max_x = (bounds.width - MENU_WIDTH).max(0.0);
+        let max_y = (bounds.height - MENU_HEIGHT).max(0.0);
+        let pos = Point::new(
+            self.position.x.clamp(0.0, max_x),
+            self.position.y.clamp(0.0, max_y),
+        );
+        layout::Node::new(Size::new(MENU_WIDTH, MENU_HEIGHT)).move_to(pos)
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let bounds = layout.bounds();
+        let (copy_rect, select_all_rect) = menu_item_rects(bounds);
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(key::Named::Escape),
+                ..
+            }) => {
+                self.state.context_menu = None;
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(p) = cursor.position() {
+                    if copy_rect.contains(p) {
+                        let text = concat_state_spans(&self.state.spans);
+                        let r = self.state.selection.clone();
+                        if self.state.active
+                            && is_active_display_text_owner(self.state.owner_id)
+                            && r.start < r.end
+                            && r.end <= text.len()
+                            && text.is_char_boundary(r.start)
+                            && text.is_char_boundary(r.end)
+                        {
+                            clipboard.write(
+                                core::clipboard::Kind::Standard,
+                                text[r].to_owned(),
+                            );
+                        }
+                        self.state.context_menu = None;
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                    if select_all_rect.contains(p) {
+                        let text = concat_state_spans(&self.state.spans);
+                        if !text.is_empty() {
+                            claim_display_text_owner(self.state.owner_id);
+                            self.state.active = true;
+                            self.state.selection = 0..text.len();
+                        }
+                        self.state.context_menu = None;
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                }
+                self.state.context_menu = None;
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                self.state.context_menu = None;
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        let (copy_rect, select_all_rect) = menu_item_rects(bounds);
+        if let Some(p) = cursor.position() {
+            let text = concat_state_spans(&self.state.spans);
+            let can_copy = self.state.active
+                && is_active_display_text_owner(self.state.owner_id)
+                && self.state.selection.start < self.state.selection.end
+                && self.state.selection.end <= text.len();
+            if (copy_rect.contains(p) && can_copy)
+                || (select_all_rect.contains(p) && !text.is_empty())
+            {
+                return mouse::Interaction::Pointer;
+            }
+        }
+        mouse::Interaction::None
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _defaults: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        let bounds = layout.bounds();
+        let bg = Color::from_rgb8(36, 40, 52);
+        let border_color = Color::from_rgb8(82, 92, 114);
+        let hover_bg = Color::from_rgba(0.27, 0.51, 0.91, 0.28);
+        let fg = Color::from_rgb8(242, 245, 250);
+        let disabled_fg = Color::from_rgba(0.75, 0.78, 0.84, 0.45);
+
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds,
+                border: core::Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                shadow: core::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.30),
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
+                },
+                ..renderer::Quad::default()
+            },
+            core::Background::Color(bg),
+        );
+
+        let text = concat_state_spans(&self.state.spans);
+        let can_copy = self.state.active
+            && is_active_display_text_owner(self.state.owner_id)
+            && self.state.selection.start < self.state.selection.end
+            && self.state.selection.end <= text.len();
+        let can_select_all = !text.is_empty();
+        let (copy_rect, select_all_rect) = menu_item_rects(bounds);
+        for (rect, label, enabled) in [
+            (copy_rect, "Copy", can_copy),
+            (select_all_rect, "Select All", can_select_all),
+        ] {
+            if enabled && cursor.is_over(rect) {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: rect,
+                        border: core::Border {
+                            radius: 4.0.into(),
+                            ..core::Border::default()
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    core::Background::Color(hover_bg),
+                );
+            }
+            renderer.fill_text(
+                core::Text {
+                    content: label.to_owned(),
+                    bounds: Size::new((rect.width - 16.0).max(0.0), rect.height),
+                    size: Pixels(13.0),
+                    line_height: LineHeight::default(),
+                    font: renderer.default_font(),
+                    align_x: Alignment::Left,
+                    align_y: alignment::Vertical::Center,
+                    shaping: Shaping::Basic,
+                    wrapping: Wrapping::None,
+                },
+                Point::new(rect.x + 8.0, rect.center_y()),
+                if enabled { fg } else { disabled_fg },
+                bounds,
+            );
         }
     }
 }

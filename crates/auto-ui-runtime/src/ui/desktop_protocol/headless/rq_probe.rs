@@ -77,6 +77,7 @@ fn capability_id(v: &View<()>) -> &'static str {
         // PLAN-126 T-03：虚拟列表屏外占位与构建带标记（能力分母同步）。
         SpacePx { .. } => "cap.view.space_px",
         VirtualMark { .. } => "cap.view.virtual_mark",
+        SelectionScope { .. } => "cap.view.selection_scope",
         Text { .. } => "cap.view.text",
         Rich { .. } => "cap.view.rich",
         Button { .. } => "cap.view.button",
