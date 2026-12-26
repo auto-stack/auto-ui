@@ -550,11 +550,20 @@ where
 
     fn operate(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         layout: Layout<'_>,
         _renderer: &iced::Renderer,
         operation: &mut dyn iced::advanced::widget::Operation,
     ) {
+        let state = tree.state.downcast_ref::<State>();
+        let mut directive = super::cross_block_scope::SurfaceDirective::SelectableText {
+            owner_id: state.owner_id,
+            instance_id: self.instance_id,
+            content_rev: state.content_rev,
+            protected: self.protected,
+            text: self.content.clone(),
+        };
+        operation.custom(None, layout.bounds(), &mut directive);
         operation.text(None, layout.bounds(), &self.content);
     }
 

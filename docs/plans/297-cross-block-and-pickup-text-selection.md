@@ -6,7 +6,7 @@ author: [antigravity]
 created_at: 2026-12-26
 updated_at: 2026-12-26
 plan_revision: 1
-current_step: 2
+current_step: 5
 total_steps: 8
 depends_on: [PLAN-293]
 affects: [auto-ui/runtime]
@@ -99,9 +99,9 @@ Rust（`auto-ui-runtime`、`ace-bridge`）、Iced / `iced_widget::text`、Cosmic
 工作树：`D:/autostack/.wt/ui-297/auto-ui`，分支：`plan-297-dev`（基于 `origin/master@2f2d440fa`）。日志输出目录：`D:/autostack/plan-artifacts/plan-297/`。
 
 - [x] T-01 · work · 无前置。新增 `crates/auto-ui-runtime/src/ui/iced/text_surface.rs` 并在 `crates/auto-ui-runtime/src/ui/iced/mod.rs` 导出 `pub mod text_surface;`；实现纯模型、过滤、去重、阅读顺序排序、`\t`/`\n` 序列化、修订/UTF-8 校验、命中测试及完整单测。运行 V-01，日志存 `t01-text-surface.txt`。AC-01、AC-02。
-- [ ] T-02 · work · 接 T-01。新增 `crates/auto-ui-runtime/src/ui/iced/cross_block_scope.rs` 并接入单窗口所有者协调器，支持正反跨块拖选、`Ctrl/Cmd+Shift+A`、`Ctrl/Cmd+C` 单次复制与 `Escape` 首清。验证 V-02。AC-01、AC-02、AC-05。
-- [ ] T-03 · work · 接 T-02。新增 `crates/auto-ui-runtime/src/ui/iced/text_pickup_overlay.rs`，实现 `Ctrl/Cmd+Shift+X` 取字模式、零误触事件拦截、`protected` 隔离与退出恢复。验证 V-03。AC-03。
-- [ ] T-04 · work · 接 T-03。在 `projection.rs`（`Table`/`Popover`/`Overlay`/`CanvasPainter`）与 `table_resize.rs` 接入可读表面快照采集。验证 V-04。AC-04。
+- [x] T-02 · work · 接 T-01。新增 `crates/auto-ui-runtime/src/ui/iced/cross_block_scope.rs` 并接入单窗口所有者协调器，支持正反跨块拖选、`Ctrl/Cmd+Shift+A`、`Ctrl/Cmd+C` 单次复制与 `Escape` 首清。验证 V-02。AC-01、AC-02、AC-05。
+- [x] T-03 · work · 接 T-02。新增 `crates/auto-ui-runtime/src/ui/iced/text_pickup_overlay.rs`，实现 `Ctrl/Cmd+Shift+X` 取字模式、零误触事件拦截、`protected` 隔离与退出恢复。验证 V-03。AC-03。
+- [x] T-04 · work · 接 T-03。在 `projection.rs`（`Table`/`Popover`/`Overlay`/`CanvasPainter`）与 `table_resize.rs` 接入可读表面快照采集。验证 V-04。AC-04。
 - [ ] T-05 · work · 接 T-04。确认与 `TextInput`/`TextEditor`/`Terminal`/IME/Reader/AutoDown 隔离，补充集成测试。验证 V-05。AC-05。
 - [ ] T-06 · work · 接 T-01。在 `checked_widget_view.js` 扩展 `Ctrl/Cmd+Shift+A` 与 `Ctrl/Cmd+Shift+X` 对等逻辑并补验证脚本。验证 V-06。AC-06。
 - [ ] T-07 · work · 接 T-05、T-06。运行全套受影响回归（`plan293`、`plan261`、`plan112`、`text_surface`）并更新 `docs/specs/ui/text-selection.md`（SD-01）。验证 V-07。AC-01～AC-06。

@@ -79,6 +79,183 @@ pub(super) struct CanvasPainter {
     pub(super) extent: Option<(f32, f32)>,
 }
 
+/// PLAN-297 (T-04): 透明包装 Canvas 元素，在 `operate` 期以与 `CanvasPainter::draw`
+/// 完全一致的 `(sx, sy)` 缩放比例发出 `SurfaceDirective::CanvasLabel` 供跨块选区与取字模式采集。
+struct CanvasTextSurface<'a, M> {
+    content: iced::Element<'a, M>,
+    labels: Vec<crate::ui::view::CanvasLabel>,
+    extent: Option<(f32, f32)>,
+}
+
+impl<'a, M> CanvasTextSurface<'a, M> {
+    fn new(
+        content: iced::Element<'a, M>,
+        labels: Vec<crate::ui::view::CanvasLabel>,
+        extent: Option<(f32, f32)>,
+    ) -> Self {
+        Self {
+            content,
+            labels,
+            extent,
+        }
+    }
+}
+
+impl<M: Clone + 'static> iced::advanced::Widget<M, iced::Theme, iced::Renderer>
+    for CanvasTextSurface<'_, M>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<()>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(())
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(&[self.content.as_widget()]);
+    }
+
+    fn size(&self) -> iced::Size<iced::Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<iced::Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, M>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        inherited_style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            inherited_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+        let bounds = layout.bounds();
+        let (sx, sy) = match self.extent {
+            Some((w, h)) if bounds.width > 0.0 && bounds.height > 0.0 => {
+                (bounds.width / w, bounds.height / h)
+            }
+            _ => (1.0, 1.0),
+        };
+        for label in &self.labels {
+            let font_sz = label.size.clamp(1.0, 96.0);
+            let label_w = (label.text.chars().count().max(1) as f32 * font_sz * 0.6).max(8.0);
+            let label_h = font_sz * 1.2;
+            let rect = iced::Rectangle::new(
+                iced::Point::new(bounds.x + label.x * sx, bounds.y + label.y * sy),
+                iced::Size::new(label_w, label_h),
+            );
+            let mut directive = crate::ui::iced::cross_block_scope::SurfaceDirective::CanvasLabel {
+                text: label.text.clone(),
+            };
+            operation.custom(None, rect, &mut directive);
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, M: Clone + 'static> From<CanvasTextSurface<'a, M>> for iced::Element<'a, M> {
+    fn from(surface: CanvasTextSurface<'a, M>) -> Self {
+        Self::new(surface)
+    }
+}
+
 impl<M: Clone + 'static> iced::widget::canvas::Program<M> for CanvasPainter {
     type State = ();
 
@@ -655,10 +832,21 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         } else {
                             rich.into()
                         };
-                        wrap_with_margin(el, is)
+                        let el = wrap_with_margin(el, is);
+                        if !selectable {
+                            crate::ui::iced::cross_block_scope::SurfaceTag::non_selectable(el)
+                                .into()
+                        } else {
+                            el
+                        }
                     } else {
                         let el: iced::Element<'static, M> = rich.into();
-                        el
+                        if !selectable {
+                            crate::ui::iced::cross_block_scope::SurfaceTag::non_selectable(el)
+                                .into()
+                        } else {
+                            el
+                        }
                     }
                 } else if style.as_ref().map_or(false, |s| {
                     let is = IcedStyle::from_style(s);
@@ -749,7 +937,12 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                         }
                     }
                     let el: iced::Element<'static, M> = rich.into();
-                    wrap_with_margin(el, &iced_style)
+                    let el = wrap_with_margin(el, &iced_style);
+                    if !selectable {
+                        crate::ui::iced::cross_block_scope::SurfaceTag::non_selectable(el).into()
+                    } else {
+                        el
+                    }
                 } else if selectable {
                     // Plan 481 / PLAN-293: SelectableText 分流 —— 默认对普通显示文字开启，
                     // 显式 selectable: false 走下方普通 iced::widget::text 路径。
@@ -981,7 +1174,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     } else {
                         el
                     };
-                    match style
+                    let el = match style
                         .as_ref()
                         .and_then(|s| IcedStyle::from_style(s).max_width_pct)
                     {
@@ -989,7 +1182,8 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             crate::ui::iced::max_width::MaxWidthPct::new(el, pct / 100.0).into()
                         }
                         None => el,
-                    }
+                    };
+                    crate::ui::iced::cross_block_scope::SurfaceTag::non_selectable(el).into()
                 }
             }),
 
@@ -1552,7 +1746,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 // Plan 418 P2-3 续: EE03 tooltip — icon-only toolbar buttons
                 // show their action title in a small dark rounded bubble
                 // below the icon while hovered (menu-panel palette).
-                if let Some(tip) = pua_tooltip {
+                let el: iced::Element<'static, M> = if let Some(tip) = pua_tooltip {
                     iced::widget::tooltip(
                         el,
                         iced::widget::text(tip).size(12.0),
@@ -1579,7 +1773,8 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     .into()
                 } else {
                     el
-                }
+                };
+                crate::ui::iced::cross_block_scope::SurfaceTag::interactive(el).into()
             }),
 
             AbstractView::Row {
@@ -1840,9 +2035,14 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 }
 
                 let el: iced::Element<'static, M> = input_widget.into();
-                if let Some(ref s) = style {
+                let el = if let Some(ref s) = style {
                     let iced_style = IcedStyle::from_style(s);
                     wrap_with_margin(el, &iced_style)
+                } else {
+                    el
+                };
+                if password {
+                    crate::ui::iced::cross_block_scope::SurfaceTag::protected(el).into()
                 } else {
                     el
                 }
@@ -2480,6 +2680,11 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     !overlay_passthrough,
                     overlay_units,
                 );
+                let content_el: iced::Element<'static, M> = if !overlay_passthrough {
+                    crate::ui::iced::cross_block_scope::SurfaceTag::modal_layer(content_el).into()
+                } else {
+                    content_el
+                };
                 iced::widget::stack![base_el, content_el].into()
             }),
 
@@ -2504,7 +2709,9 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 // PLAN-293 (AC-04): interactive MouseArea (clickable text, chart legends,
                 // sortable table headers, clickable rows/links) keeps click ownership so
                 // inner default-selectable text never steals pointer press events.
-                if on_click.is_some() || on_release.is_some() || on_double_click.is_some() {
+                let ma_interactive =
+                    on_click.is_some() || on_release.is_some() || on_double_click.is_some();
+                if ma_interactive {
                     disable_text_selection(&mut content);
                 }
                 // PLAN-021 T-05 取证(AUTO_MA_DBG=1 门控):构建面接线状态。
@@ -2615,9 +2822,14 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                     None,
                     hover.clone(),
                 );
-                match hover {
+                let built = match hover {
                     Some(flag) => crate::ui::iced::hover_area::HoverArea::new(built, flag).into(),
                     None => built,
+                };
+                if ma_interactive {
+                    crate::ui::iced::cross_block_scope::SurfaceTag::interactive(built).into()
+                } else {
+                    built
                 }
             }),
 
@@ -2685,6 +2897,8 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 } else {
                     canvas_el
                 };
+                let wrapped: iced::Element<'static, M> =
+                    CanvasTextSurface::new(wrapped, scene.labels.clone(), logical_extent).into();
                 build_container(
                     wrapped,
                     0,

@@ -81,6 +81,10 @@ pub mod selection;
 pub mod selectable_text;
 // ACS-20B (PLAN-297): 跨块选区与取字模式的纯数据与算法层（全平台单测，无 iced 依赖）。
 pub mod text_surface;
+// ACS-20B (PLAN-297 T-02): 跨块选区作用域与按需表面采集器。
+pub mod cross_block_scope;
+// ACS-20B (PLAN-297 T-03): 交互控件与复合表面零误触取字模式。
+pub mod text_pickup_overlay;
 // PLAN-655: items-stretch 行两阶段等高布局（CSS align-items:stretch 原语）。
 pub mod stretch_line;
 // PLAN-656 T-06: synthetic managed scroll content iced widget（logical

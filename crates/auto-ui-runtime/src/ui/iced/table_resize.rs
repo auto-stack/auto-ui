@@ -295,18 +295,34 @@ impl<Message: Clone + 'static> Widget<Message, iced::Theme, iced::Renderer>
         renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
-        // 转发 cell 子树（iced_test find / snapshot 探针可达性）。
+        // 转发 cell 子树（iced_test find / snapshot 探针可达性），并标记 TableCell 行列（PLAN-297 T-04）。
         let mut ci = 0usize;
-        for cell in self
-            .header_cells
-            .iter_mut()
-            .chain(self.body_rows.iter_mut().flatten())
-        {
+        for (col, cell) in self.header_cells.iter_mut().enumerate() {
             if let Some(cl) = layout.children().nth(ci) {
+                let mut enter =
+                    super::cross_block_scope::SurfaceDirective::EnterTableCell { row: 0, col };
+                let mut exit = super::cross_block_scope::SurfaceDirective::ExitTableCell;
+                operation.custom(None, cl.bounds(), &mut enter);
                 cell.as_widget_mut()
                     .operate(&mut tree.children[ci], cl, renderer, operation);
+                operation.custom(None, cl.bounds(), &mut exit);
             }
             ci += 1;
+        }
+        for (r, row_cells) in self.body_rows.iter_mut().enumerate() {
+            let row = r + 1;
+            for (col, cell) in row_cells.iter_mut().enumerate() {
+                if let Some(cl) = layout.children().nth(ci) {
+                    let mut enter =
+                        super::cross_block_scope::SurfaceDirective::EnterTableCell { row, col };
+                    let mut exit = super::cross_block_scope::SurfaceDirective::ExitTableCell;
+                    operation.custom(None, cl.bounds(), &mut enter);
+                    cell.as_widget_mut()
+                        .operate(&mut tree.children[ci], cl, renderer, operation);
+                    operation.custom(None, cl.bounds(), &mut exit);
+                }
+                ci += 1;
+            }
         }
     }
 
