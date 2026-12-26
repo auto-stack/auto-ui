@@ -664,8 +664,12 @@ impl CheckedReport {
             })
             .collect::<Result<Vec<_>, CheckedEventError>>()?;
         validate_non_overlapping_sends(&sends)?;
+        let result_component = str_field(result, "component")?;
+        if result_component != expected.component {
+            return Err(mismatch("component"));
+        }
         Ok(Self {
-            component: str_field(result, "component")?,
+            component: result_component,
             module_generation: int_field(response, "module_generation")?,
             package: resp_package,
             entry: resp_entry,
