@@ -419,8 +419,25 @@ impl LanguageServer for Backend {
                 self.report_m5_error(err).await;
             }
             DiagnosticsSelection::M5Enabled(config) => {
-                if let Err(err) = config.validate_runtime() {
-                    self.report_m5_error(&err).await;
+                let manager = self.m5_manager.clone();
+                let cfg_c = config.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    manager
+                        .lock()
+                        .expect("m5 manager lock")
+                        .validate_or_reuse_frontend(&cfg_c)
+                })
+                .await;
+                match res {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) => self.report_m5_error(&err).await,
+                    Err(join_err) => {
+                        self.report_m5_error(&M5Error::new(
+                            "m5.worker/join-failed",
+                            format!("startup preflight task failed: {join_err}"),
+                        ))
+                        .await;
+                    }
                 }
             }
         }
@@ -1570,11 +1587,6 @@ impl Backend {
     }
 
     async fn schedule_m5_check(&self, config: Arc<M5Config>, entry_uri: String) {
-        if let Err(err) = config.validate_runtime() {
-            self.m5_cancel_pending();
-            self.report_m5_error(&err).await;
-            return;
-        }
         let local_seq = self.m5_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let docs = self.snapshot_documents().await;
         let root = self.workspace_root.read().await.clone();
@@ -1683,14 +1695,6 @@ impl Backend {
                     continue;
                 }
             };
-            let prepared = match config.validate_runtime() {
-                Ok(p) => p,
-                Err(err) => {
-                    self.m5_clear_active(&cancel);
-                    self.report_m5_error(&err).await;
-                    continue;
-                }
-            };
 
             let live_docs = self.snapshot_documents().await;
             let live_root = self.workspace_root.read().await.clone();
@@ -1709,19 +1713,18 @@ impl Backend {
 
             let key = ConnectionKey::new(job.workspace_root.clone(), &config);
 
-            // Phase 1: connect/reconnect & submit (off document locks).
+            // Phase 1: validate/reuse frontend + connect/reconnect + submit (off async & document locks).
             let submit_res = {
                 let manager = self.m5_manager.clone();
                 let key_c = key.clone();
                 let cfg_c = config.clone();
-                let prep_c = prepared.clone();
                 let req_id = job.request_id.clone();
                 let snap_c = job.snapshot.clone();
                 tokio::task::spawn_blocking(move || {
                     manager
                         .lock()
                         .expect("m5 manager lock")
-                        .submit_check(&key_c, &cfg_c, &prep_c, &req_id, &snap_c)
+                        .validate_and_submit_check(&key_c, &cfg_c, &req_id, &snap_c)
                 })
                 .await
             };

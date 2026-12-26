@@ -813,6 +813,23 @@ async fn v01_component_single_session_three_generations_and_m4pc_parity() {
     let snap_base = ws.snap_base();
     let oracle_snap = ws.group.join("oracle-snaps");
 
+    // Launch independent single-check (M4PC/1) component oracle concurrently
+    // with the 3-generation M5PS/1 persistent LSP session flow.
+    let oracle_handle = {
+        let tool = prep.m4pc_tool.clone();
+        let fe = prep.m4pc_comp.clone();
+        let snap = oracle_snap.clone();
+        std::thread::spawn(move || {
+            oracle_m4pc_diagnostics(
+                &tool,
+                &fe,
+                &snap,
+                "main.at",
+                &[("main.at", 2, 1, COMP_SELECTDAY_BAD)],
+            )
+        })
+    };
+
     let mut cli = LspCli::spawn(m5_command(&prep.m5ps_tool, &prep.m5ps_comp, &snap_base))
         .expect("spawn auto-lsp component");
     let lsp_pid = cli.child.id().expect("auto-lsp pid");
@@ -869,17 +886,6 @@ async fn v01_component_single_session_three_generations_and_m4pc_parity() {
             },
         ]
     );
-    let oracle_bad = oracle_m4pc_diagnostics(
-        &prep.m4pc_tool,
-        &prep.m4pc_comp,
-        &oracle_snap,
-        "main.at",
-        &[("main.at", 2, 1, COMP_SELECTDAY_BAD)],
-    );
-    assert_eq!(
-        got_bad, oracle_bad,
-        "component M5PS LSP must match M4PC/1 oracle"
-    );
     assert_eq!(find_service_pids(lsp_pid), vec![stable_pid]);
     let w2 = applied_witnesses(&cli.seen, m2).pop().expect("comp w2");
     assert_eq!(w2.conn_gen, w1.conn_gen);
@@ -908,6 +914,14 @@ async fn v01_component_single_session_three_generations_and_m4pc_parity() {
     assert_eq!(w3.conn_gen, w1.conn_gen);
     assert_eq!(w3.session_token, w1.session_token);
     assert!(w3.seq > w2.seq);
+
+    let oracle_bad = oracle_handle
+        .join()
+        .expect("component M4PC/1 oracle thread");
+    assert_eq!(
+        got_bad, oracle_bad,
+        "component M5PS LSP must match M4PC/1 oracle"
+    );
 
     assert_only_aace_sources(&cli.seen);
     assert_eq!(
@@ -1636,7 +1650,21 @@ async fn v03_thirty_round_continuous_editing_holds_and_zero_terminal_resources()
     assert!(wait_pid_dead(stable_pid, Duration::from_secs(2)));
     assert_snap_base_empty(&snap_base);
 
-    // Part B: Verify old ResultHold read-only survival across replacement & session close until final release
+    eprintln!(
+        "v03_thirty_round_continuous_editing_holds_and_zero_terminal_resources: {:.3}s (pid={stable_pid} final_seq={prev_seq} {shutdown_line})",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+#[tokio::test]
+async fn v03_old_hold_read_only_survival_across_replace_and_close() {
+    let started = Instant::now();
+    let Some(prep) = prepared_m6_or_skip() else {
+        return;
+    };
+
+    // Verify old ResultHold read-only survival across replacement & session close until final release
+    let ws = TempWorkspace::new("ui-294-v03-hold");
     let hold_snap_dir = ws.group.join("hold-snaps");
     let sess_cfg =
         ServiceSessionConfig::new(&prep.m5ps_tool, prep.m5ps_ord.clone(), &hold_snap_dir)
@@ -1721,7 +1749,7 @@ async fn v03_thirty_round_continuous_editing_holds_and_zero_terminal_resources()
     let _ = std::fs::remove_dir_all(&hold_snap_dir);
 
     eprintln!(
-        "v03_thirty_round_continuous_editing_holds_and_zero_terminal_resources: {:.3}s (pid={stable_pid} final_seq={prev_seq} {shutdown_line})",
+        "v03_old_hold_read_only_survival_across_replace_and_close: {:.3}s",
         started.elapsed().as_secs_f64()
     );
 }
