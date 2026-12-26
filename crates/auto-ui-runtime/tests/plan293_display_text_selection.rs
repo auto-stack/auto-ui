@@ -616,3 +616,44 @@ widget KitAndVueAttrs {
         );
     }
 }
+
+/// Re-review P1 regression: clipped off-screen SelectableText inside a bounded
+/// Scrollable receives `Cursor::Levitating` when clicking a sibling button below
+/// the Scrollable; `ButtonPressed` must respect `cursor.position() == None` and
+/// never steal clicks from external widgets.
+#[test]
+fn p293_p1_clipped_scrollable_text_never_steals_external_button_click() {
+    clear_active_display_text_selection();
+
+    let mut scroll_col = View::<TestMsg>::col().spacing(4);
+    for i in 0..12 {
+        scroll_col = scroll_col.child(View::text(format!("clipped scroll row {i:02}")));
+    }
+
+    let view: View<TestMsg> = View::col()
+        .spacing(8)
+        .child(View::scrollable(scroll_col.build()).height(60).build())
+        .child(View::Button {
+            label: "External Action Button".to_string(),
+            onclick: TestMsg::ButtonClicked,
+            style: Style::parse("px-4 py-2").ok(),
+            on_right_click: None,
+            content: None,
+            disabled: false,
+            keyboard: None,
+        })
+        .build();
+
+    let mut ui = simulator(view.into_iced());
+    ui.click("External Action Button")
+        .expect("external button below bounded scrollable must be clickable");
+    let msgs: Vec<TestMsg> = ui.into_messages().collect();
+    let clicks = msgs
+        .iter()
+        .filter(|m| matches!(m, TestMsg::ButtonClicked))
+        .count();
+    assert_eq!(
+        clicks, 1,
+        "Clipped SelectableText inside Scrollable must never steal external button click; msgs={msgs:?}"
+    );
+}

@@ -158,15 +158,12 @@ impl SelectableText {
         }
         match event {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
-                let Some(p) = cursor_pos else {
-                    return false;
-                };
-                if !bounds.contains(p) {
+                let Some(p) = cursor_pos.filter(|p| bounds.contains(*p)) else {
                     if state.active || !state.selection.is_empty() || state.dragging {
                         state.invalidate_selection(true);
                     }
                     return false;
-                }
+                };
                 let para = Point::new(p.x - anchor.x, p.y - anchor.y);
                 let g = Self::hit_at(state, para).min(self.content.len());
                 claim_display_text_owner(state.owner_id);
@@ -464,13 +461,13 @@ impl SelectableText {
         };
 
         let captured = match event {
-            Event::Mouse(mouse_event) => self.handle_mouse(
-                state,
-                mouse_event,
-                cursor.land().position(),
-                anchor,
-                bounds,
-            ),
+            Event::Mouse(mouse_event) => {
+                let cursor_pos = match mouse_event {
+                    mouse::Event::CursorMoved { .. } => cursor.land().position(),
+                    _ => cursor.position(),
+                };
+                self.handle_mouse(state, mouse_event, cursor_pos, anchor, bounds)
+            }
             Event::Keyboard(kb_event) => self.handle_keyboard(state, kb_event, clipboard),
             Event::Window(iced::window::Event::Unfocused) => {
                 if state.active || !state.selection.is_empty() || state.dragging {
