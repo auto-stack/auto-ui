@@ -69,6 +69,10 @@ fn group_end(text: &str, open: usize) -> Option<usize> {
     let (mut depth, mut in_str, mut i) = (0usize, false, open);
     while i < bytes.len() {
         match bytes[i] {
+            b'\\' if in_str => {
+                i += 2;
+                continue;
+            }
             b'"' => in_str = !in_str,
             b'(' if !in_str => depth += 1,
             b')' if !in_str => {
@@ -102,6 +106,27 @@ fn word_before(text: &str, at: usize) -> &str {
     &text[start..end]
 }
 
+fn unescape_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// 括号内按顶层逗号切出的 `键: 值`；值是字符串字面量或 `.名字`。
 fn fields(entry: &str) -> Vec<(String, String)> {
     let bytes = entry.as_bytes();
@@ -114,12 +139,18 @@ fn fields(entry: &str) -> Vec<(String, String)> {
             let value = value
                 .strip_prefix('"')
                 .and_then(|rest| rest.strip_suffix('"'))
-                .unwrap_or_else(|| value.trim_start_matches('.'));
-            out.push((key.trim().to_string(), value.to_string()));
+                .map(unescape_quoted)
+                .unwrap_or_else(|| value.trim_start_matches('.').to_string());
+            out.push((key.trim().to_string(), value));
         }
     };
-    for i in 0..bytes.len() {
+    let mut i = 0usize;
+    while i < bytes.len() {
         match bytes[i] {
+            b'\\' if in_str => {
+                i += 2;
+                continue;
+            }
             b'"' => in_str = !in_str,
             b'(' | b'{' | b'[' if !in_str => depth += 1,
             b')' | b'}' | b']' if !in_str => depth -= 1,
@@ -129,6 +160,7 @@ fn fields(entry: &str) -> Vec<(String, String)> {
             }
             _ => {}
         }
+        i += 1;
     }
     part(entry, start, bytes.len(), &mut out);
     out
@@ -146,6 +178,10 @@ pub(crate) fn parse(text: &str) -> Registry {
     let (mut depth, mut in_str, mut i) = (0usize, false, 0usize);
     while i < bytes.len() {
         match bytes[i] {
+            b'\\' if in_str => {
+                i += 2;
+                continue;
+            }
             b'"' => in_str = !in_str,
             b'{' if !in_str => depth += 1,
             b'}' if !in_str => depth = depth.saturating_sub(1),
@@ -258,5 +294,28 @@ mod tests {
         assert_eq!(normalize_shortcut("Ctrl+Shift+F"), "Ctrl+Shift+f");
         assert_eq!(normalize_shortcut("Ctrl+J"), "Ctrl+j");
         assert_eq!(normalize_shortcut("Ctrl+"), "");
+    }
+
+    #[test]
+    fn m7_actions_parse_unescapes_backslash_shortcut() {
+        use iced::keyboard::{Key, Modifiers};
+        let registry = parse(
+            r#"action (id: "edit.goto-bracket", handler: .ActGotoBracket, title: "跳转到匹配括号", shortcut: "Ctrl+Shift+\\")"#,
+        );
+        assert_eq!(registry.actions.len(), 1);
+        assert_eq!(registry.actions[0].shortcut, "Ctrl+Shift+\\");
+        assert_eq!(
+            crate::ui::iced::renderer::component_shortcut_key(
+                Key::Character("\\".into()),
+                Modifiers::CTRL | Modifiers::SHIFT,
+            )
+            .as_deref(),
+            Some(registry.actions[0].shortcut.as_str()),
+        );
+        // Also ensure escaped quotes inside strings do not confuse scanning.
+        let r2 = parse(r#"action (id: "a\"b", handler: .H, title: "x\\y", shortcut: "Ctrl+\\")"#);
+        assert_eq!(r2.actions[0].id, "a\"b");
+        assert_eq!(r2.actions[0].title, "x\\y");
+        assert_eq!(r2.actions[0].shortcut, "Ctrl+\\");
     }
 }
