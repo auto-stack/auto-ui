@@ -743,8 +743,11 @@ pub struct Script3HostGuard {
 
 impl Script3HostGuard {
     pub fn install(shared: Rc<RefCell<Script3BridgeShared>>) -> Self {
-        let prev = ace_av_core::age_gfx::install(Box::new(Script3WorldBridge { shared }));
-        Self { previous: prev }
+        Self::install_host(Box::new(Script3WorldBridge { shared }))
+    }
+
+    pub(super) fn install_host(host: Box<dyn AgeGfxHost>) -> Self {
+        Self { previous: ace_av_core::age_gfx::install(host) }
     }
 }
 

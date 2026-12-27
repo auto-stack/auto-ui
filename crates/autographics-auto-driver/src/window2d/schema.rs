@@ -247,6 +247,10 @@ pub struct NodeScript2dBinding {
     /// Receives `event=tile_click:X,Y;` for unhandled clicks on the map grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_tile_click: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_fixed_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_fixed_tick: Option<String>,
     #[serde(default)]
     pub on_interact: Option<String>,
     #[serde(default)]
@@ -483,6 +487,8 @@ fn default_sun_shadow_dir() -> [f32; 2] {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Game2dProjectDoc {
+    #[serde(default)]
+    pub simulation: Option<Simulation2dConfig>,
     pub schema: String,
     pub title: String,
     #[serde(default)]
@@ -738,6 +744,12 @@ pub struct Joint2dSceneSpec {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Game2dAction {
+    QueueCommand(FixedCommand),
+    AdvanceTicks { steps: u64 },
+    Pause,
+    Resume,
+    SingleStep,
+    ResetSession,
     Move {
         dx: f32,
         dy: f32,
@@ -1184,6 +1196,8 @@ pub struct RaycastHitRecord {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Game2dReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<FixedReport>,
     pub title: String,
     pub raw_solid_tiles: usize,
     pub merged_collider_count: usize,

@@ -40,6 +40,7 @@ auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
 
 serde_json = "1"
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 agp = { path = "../autographics-prototype" }
 glam = "0.34"
@@ -55,7 +56,6 @@ symphonia = { version = "=0.5.5", default-features = false, features = ["ogg", "
 ace-native = { path = "../../../auto-lang/crates/native" }
 ace-a2x-rust = { path = "../../../auto-lang/crates/a2x-rust" }
 ace-a2x-core = { path = "../../../auto-lang/crates/a2x-core" }
-sha2 = "0.10"
 libloading = "0.8"
 
 [profile.dev]
