@@ -406,8 +406,10 @@ impl DesktopHostState {
             return;
         }
         let app = item.record.app.clone();
+        let ws = item.workspace;
         let (tx, rx) = mpsc::channel();
         win.incoming = Some(rx);
+        self.widgets_host.hub.on_window_docked(&app, slot, ws);
         // Never wait for the client's Hello on the desktop event thread.
         std::thread::spawn(move || {
             let mut ids = RqIds::for_slot(slot);
@@ -469,16 +471,21 @@ impl DesktopHostState {
         self.sync_shell_projection(false);
     }
     pub(super) fn close_slot(&mut self, slot: u64) {
+        let mut closed_app = None;
         if let Some(item) = self
             .spawned
             .iter_mut()
             .find(|s| s.record.slot == Some(slot))
         {
+            closed_app = Some(item.record.app.clone());
             if let Some(w) = &mut item.window {
                 w.close();
             } else if let Some(h) = item.record.hwnd {
                 let _ = native_dock::win32::request_close(NativeHwnd(h));
             }
+        }
+        if let Some(app) = closed_app {
+            self.widgets_host.hub.on_window_closed(&app);
         }
         self.sync_shell_projection(false);
     }
@@ -486,7 +493,7 @@ impl DesktopHostState {
         workspace(self.viewport, self.taskbar())
     }
 
-    fn hit_window(&self) -> Option<u64> {
+    pub(super) fn hit_window(&self) -> Option<u64> {
         let (x, y) = self.cursor;
         if self.has_panel() || !self.ws.active || self.on_taskbar(x, y) {
             return None;

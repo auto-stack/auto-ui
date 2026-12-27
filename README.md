@@ -164,4 +164,8 @@ type Counter is Widget {
 
 ## AutoOS PLAN-118
 
-[统一网格、应用与资料橱窗及旧布局迁移](../auto-os/docs/plans/118-desktop-ux-02-grid-migration.md) 由 AutoOS 登记。AutoUI 在同组 `os-118-dev` 实现统一网格几何与共享取整、编辑事务与 6px 拖拽阈值、应用/资料橱窗及只读目录授权代理、旧布局迁移预演与修订校验原子持久化（`ui::desktop_layout`、`desktop_grid.rs` 及编译包刷新），AutoOS 负责 Auto Shell 源、宿主装配与实测。
+[统一网格、应用与资料橱窗及旧布局迁移](../auto-os/docs/plans/archive/118-desktop-ux-02-grid-migration.md) 由 AutoOS 登记（Linux r2 已归档）。AutoUI 实现统一网格几何与共享取整、编辑事务与 6px 拖拽阈值、应用/资料橱窗及只读目录授权代理、旧布局迁移预演与修订校验原子持久化（`ui::desktop_layout`、`desktop_grid.rs` 及编译包刷新），AutoOS 负责 Auto Shell 源、宿主装配与实测。
+
+## AutoOS PLAN-119
+
+[可交互小组件、活动岛与共享业务状态](../auto-os/docs/plans/119-desktop-ux-03-widgets-island.md) 由 AutoOS 登记。AutoUI 在同组 `os-119-dev` 实现四源 `view mini` 校验与共享业务状态（时钟/待办/音乐/系统监视器）、幂等修订回执、桌面层可遮挡小组件与活动岛仲裁/隐私/代次释放（`ui::desktop_widgets`、`desktop_widgets_host.rs`、`desktop_rq.rs`），AutoOS 负责 Auto Shell 源、宿主装配与实测。

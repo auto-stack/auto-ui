@@ -60,7 +60,10 @@ use desktop_wallpaper::WallpaperPicker;
 
 #[path = "desktop_grid.rs"]
 mod desktop_grid;
+#[path = "desktop_widgets_host.rs"]
+mod desktop_widgets_host;
 use desktop_grid::DesktopGridState;
+use desktop_widgets_host::DesktopWidgetsHost;
 
 // Shell h-14 is a startup hint only. Its projector insets the whole row.
 const SHELL_BAND_H: f32 = 56.0;
@@ -91,6 +94,12 @@ pub(super) enum DesktopHostMsg {
     EditCancel,
     EditUndo,
     EditRedo,
+    WidgetAction(String, String, Option<String>),
+    WidgetOpen(String),
+    IslandToggle,
+    IslandDismiss,
+    IslandAction(String),
+    IslandPinActive,
     Focus(bool),
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     KeysReleasedAway(u64, BTreeSet<u64>),
@@ -141,6 +150,8 @@ pub(crate) enum DesktopBusCmd {
     DesktopIconDropAt(String),
     DesktopIconRemove(String),
     DesktopIconsReset,
+    IslandToggle,
+    IslandAction(String),
     Other,
 }
 
@@ -167,6 +178,7 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         "desktop_edit_undo" => return DesktopBusCmd::DesktopEditUndo,
         "desktop_edit_redo" => return DesktopBusCmd::DesktopEditRedo,
         "desktop_icons_reset" => return DesktopBusCmd::DesktopIconsReset,
+        "island_toggle" => return DesktopBusCmd::IslandToggle,
         _ => {}
     }
     if let Some(ws) = record.strip_prefix("workspace\t") {
@@ -221,6 +233,9 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         }
         (Some("desktop_icon_remove"), Some(id)) if !id.is_empty() => {
             DesktopBusCmd::DesktopIconRemove(id.to_string())
+        }
+        (Some("island_action"), Some(act)) if !act.is_empty() => {
+            DesktopBusCmd::IslandAction(act.to_string())
         }
         _ => DesktopBusCmd::Other,
     }
@@ -473,6 +488,7 @@ pub(crate) struct DesktopHostState {
     /// Wallpaper image shown under the desktop face (`None` = solid colour).
     wallpaper: Option<String>,
     grid: DesktopGridState,
+    widgets_host: DesktopWidgetsHost,
     picker: Option<WallpaperPicker>,
     picker_pending: bool,
     context_pending: bool,
@@ -535,6 +551,7 @@ impl DesktopHostState {
             eprintln!("[session] wallpaper: {path}");
         }
         let grid = DesktopGridState::boot(viewport, 1.0, &config, &registry, &widgets);
+        let widgets_host = DesktopWidgetsHost::boot(&registry, config.dark_theme, 1);
         crate::syslog!(
             crate::ui::syslog::SyslogLevel::Info,
             "host",
@@ -603,6 +620,7 @@ impl DesktopHostState {
             widgets,
             wallpaper,
             grid,
+            widgets_host,
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -735,6 +753,30 @@ impl DesktopHostState {
                     self.push_desktop_surface();
                     return self.sync_focused_ime();
                 }
+                if let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = &kb {
+                    if matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape))
+                        && self.widgets_host.hub.island.expanded
+                    {
+                        if let Some(slot) =
+                            self.widgets_host.dismiss_island(self.ws.current, self.trace_ux)
+                        {
+                            self.raise_slot(slot);
+                        }
+                        return self.sync_focused_ime();
+                    }
+                    if modifiers.alt()
+                        && matches!(key, iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("i"))
+                    {
+                        let focus = self.focus_slot();
+                        if let Some(slot) =
+                            self.widgets_host
+                                .toggle_island(focus, self.ws.current, self.trace_ux)
+                        {
+                            self.raise_slot(slot);
+                        }
+                        return self.sync_focused_ime();
+                    }
+                }
                 self.keyboard(&kb);
                 return self.sync_focused_ime();
             }
@@ -770,6 +812,90 @@ impl DesktopHostState {
                 self.push_desktop_surface();
                 return self.sync_focused_ime();
             }
+            DesktopHostMsg::WidgetAction(app, action, arg) => {
+                if self.grid.is_editing() {
+                    self.grid.record_suppressed_business_click(
+                        &app,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                        self.trace_ux,
+                    );
+                } else {
+                    self.widgets_host.dispatch_widget_action(
+                        &app,
+                        &action,
+                        arg.as_deref(),
+                        self.ws.current,
+                        self.trace_ux,
+                    );
+                }
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::WidgetOpen(app) => {
+                if self.grid.is_editing() {
+                    self.grid.record_suppressed_business_click(
+                        &app,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                        self.trace_ux,
+                    );
+                } else {
+                    match self.widgets_host.open_or_promote(&app) {
+                        crate::ui::desktop_widgets::OpenOrPromoteAction::FocusExistingWindow {
+                            slot,
+                            workspace,
+                        } => {
+                            if workspace != self.ws.current {
+                                self.select_workspace(workspace, false);
+                            }
+                            self.raise_slot(slot);
+                        }
+                        crate::ui::desktop_widgets::OpenOrPromoteAction::CoalescedPendingLaunch => {}
+                        _ => {
+                            let _ = self.launch_or_activate(&app);
+                        }
+                    }
+                }
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::IslandToggle => {
+                let focus = self.focus_slot();
+                if let Some(slot) =
+                    self.widgets_host
+                        .toggle_island(focus, self.ws.current, self.trace_ux)
+                {
+                    self.raise_slot(slot);
+                }
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::IslandDismiss => {
+                if let Some(slot) = self.widgets_host.dismiss_island(self.ws.current, self.trace_ux)
+                {
+                    self.raise_slot(slot);
+                }
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::IslandAction(act) => {
+                self.widgets_host
+                    .dispatch_island_action(&act, self.ws.current, self.trace_ux);
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::IslandPinActive => {
+                if let Some(active) = self.widgets_host.hub.island.selected_id.clone() {
+                    let cur_pinned = self
+                        .widgets_host
+                        .hub
+                        .island
+                        .items
+                        .iter()
+                        .find(|i| i.id == active)
+                        .map_or(false, |i| i.pinned);
+                    self.widgets_host.hub.island.pin(&active, !cur_pinned);
+                    self.widgets_host
+                        .trace_island("island_pin_toggle", self.ws.current, self.trace_ux);
+                }
+                return self.sync_focused_ime();
+            }
             DesktopHostMsg::Live(input) => {
                 self.live(&input);
                 return self.sync_focused_ime();
@@ -801,6 +927,19 @@ impl DesktopHostState {
                     self.ws.consume_release(button);
                     return self.sync_focused_ime();
                 }
+                if self.widgets_host.hub.island.expanded
+                    && !self
+                        .widgets_host
+                        .island_contains(self.cursor.0, self.cursor.1, self.viewport.width)
+                {
+                    if let Some(slot) =
+                        self.widgets_host.dismiss_island(self.ws.current, self.trace_ux)
+                    {
+                        self.raise_slot(slot);
+                    }
+                    self.ws.consume_release(button);
+                    return self.sync_focused_ime();
+                }
                 if matches!(button, MouseButton::Left) {
                     if let Some(id) = self.dashboard_card_at(self.cursor.0, self.cursor.1) {
                         if self.grid.is_editing() {
@@ -817,6 +956,61 @@ impl DesktopHostState {
                         self.launch_or_activate(&id);
                         self.ws.consume_release(button);
                         return self.sync_focused_ime();
+                    }
+                    if !self.has_panel() && self.hit_window().is_none() {
+                        let occ = self.occluding_window_rects();
+                        if let Some(hit) = self.widgets_host.hit_widget_button(
+                            self.cursor.0,
+                            self.cursor.1,
+                            &self.grid.metrics,
+                            self.scale,
+                            &self.grid,
+                            &occ,
+                        ) {
+                            if self.grid.is_editing() {
+                                let app = match &hit {
+                                    desktop_widgets_host::WidgetHit::Action(a, _, _)
+                                    | desktop_widgets_host::WidgetHit::Open(a) => a.as_str(),
+                                };
+                                self.grid.record_suppressed_business_click(
+                                    app,
+                                    self.ws.current,
+                                    &self.config.wallpaper_path,
+                                    self.trace_ux,
+                                );
+                            } else {
+                                match hit {
+                                    desktop_widgets_host::WidgetHit::Action(app, act, arg) => {
+                                        self.widgets_host.dispatch_widget_action(
+                                            &app,
+                                            &act,
+                                            arg.as_deref(),
+                                            self.ws.current,
+                                            self.trace_ux,
+                                        );
+                                    }
+                                    desktop_widgets_host::WidgetHit::Open(app) => {
+                                        match self.widgets_host.open_or_promote(&app) {
+                                            crate::ui::desktop_widgets::OpenOrPromoteAction::FocusExistingWindow {
+                                                slot,
+                                                workspace,
+                                            } => {
+                                                if workspace != self.ws.current {
+                                                    self.select_workspace(workspace, false);
+                                                }
+                                                self.raise_slot(slot);
+                                            }
+                                            crate::ui::desktop_widgets::OpenOrPromoteAction::CoalescedPendingLaunch => {}
+                                            _ => {
+                                                let _ = self.launch_or_activate(&app);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            self.ws.consume_release(button);
+                            return self.sync_focused_ime();
+                        }
                     }
                 }
                 if button == MouseButton::Right && self.desktop_menu() {
@@ -934,6 +1128,18 @@ impl DesktopHostState {
                     self.launch_or_activate(&id);
                 }
 
+                // 3b. PLAN-119 (UX-03): Live desktop widget & Activity Island tick
+                // with occlusion/workspace gating (0 redraws while hidden).
+                let occ = self.occluding_window_rects();
+                let _ = self.widgets_host.on_tick(
+                    self.ws.current,
+                    self.config.dark_theme,
+                    &occ,
+                    &self.grid.metrics,
+                    self.scale,
+                    &self.grid,
+                );
+
                 for slot in crate::ui::session::take_pending_closes() {
                     self.close_slot(slot);
                 }
@@ -1017,12 +1223,35 @@ impl DesktopHostState {
                 &self.config.wallpaper_path,
                 self.trace_ux,
             );
+            let occ = self.occluding_window_rects();
+            self.widgets_host.sync_context(
+                self.ws.current,
+                self.config.dark_theme,
+                &occ,
+                &self.grid.metrics,
+                self.scale,
+                &self.grid,
+                self.trace_ux,
+            );
             self.push_desktop_surface();
         }
         if requested {
             self.open_picker();
         }
         changed || requested
+    }
+
+    pub(super) fn occluding_window_rects(&self) -> Vec<iced::Rectangle> {
+        if self.ws.show_desktop {
+            return Vec::new();
+        }
+        self.spawned
+            .iter()
+            .filter(|s| s.workspace == self.ws.current && s.available())
+            .filter_map(|s| s.window.as_ref())
+            .filter(|w| !w.minimized)
+            .map(|w| w.rect)
+            .collect()
     }
 
     fn desktop_menu(&self) -> bool {
@@ -1735,6 +1964,19 @@ impl DesktopHostState {
                         self.trace_ux,
                     );
                     self.push_desktop_surface();
+                }
+                DesktopBusCmd::IslandToggle => {
+                    let focus = self.focus_slot();
+                    if let Some(slot) =
+                        self.widgets_host
+                            .toggle_island(focus, self.ws.current, self.trace_ux)
+                    {
+                        self.raise_slot(slot);
+                    }
+                }
+                DesktopBusCmd::IslandAction(act) => {
+                    self.widgets_host
+                        .dispatch_island_action(&act, self.ws.current, self.trace_ux);
                 }
                 DesktopBusCmd::WallpaperPick
                 | DesktopBusCmd::DesktopIconDragStart(_)
@@ -2630,6 +2872,17 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
     {
         layers.push(grid_objs);
     }
+    // PLAN-119 (UX-03 / DEBT-024): Independent live desktop widgets render
+    // ABOVE wallpaper & desktop icons and BELOW application windows so windows
+    // naturally occlude them and hit-testing matches layer order.
+    if let Some(live_widgets) = state.widgets_host.desktop_widgets_view(
+        &state.grid.metrics,
+        state.scale,
+        &state.grid,
+        state.config.dark_theme,
+    ) {
+        layers.push(live_widgets);
+    }
     state.window_layers(&mut layers);
     if let Some(conn) = &state.shell {
         if let Some(chrome_list) = conn.face_drawlist(CHROME_WID) {
@@ -2687,6 +2940,9 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         layers.push(rqhost::ime_listener(state.focused_ime_request()));
     }
 
+    if let Some(island) = state.widgets_host.island_view(state.config.dark_theme) {
+        layers.push(island);
+    }
     if let Some(grid_overlay) = state.grid.overlay_view() {
         layers.push(grid_overlay);
     }
@@ -2777,6 +3033,7 @@ impl DesktopHostState {
             widgets: Vec::new(),
             wallpaper: None,
             grid: DesktopGridState::for_test(Size::new(1280., 800.)),
+            widgets_host: DesktopWidgetsHost::boot(&[], true, 1),
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -3097,6 +3354,57 @@ mod tests {
             parse_desktop_bus_cmd("desktop_icons_reset"),
             DesktopBusCmd::DesktopIconsReset
         );
+        assert_eq!(
+            parse_desktop_bus_cmd("island_toggle"),
+            DesktopBusCmd::IslandToggle
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("island_action\tmusic:play_pause"),
+            DesktopBusCmd::IslandAction("music:play_pause".to_string())
+        );
+    }
+
+    #[test]
+    fn widgets_host_live_views_island_and_occlusion_gating() {
+        let grid = DesktopGridState::for_test(Size::new(1280.0, 800.0));
+        let mut wh = DesktopWidgetsHost::boot(&[], true, 1);
+        assert_eq!(wh.descriptors.len(), 4);
+        assert!(wh
+            .desktop_widgets_view(&grid.metrics, 1.0, &grid, true)
+            .is_some());
+        // Toggle music play via widget -> island activates!
+        wh.dispatch_widget_action("020-music-player", "play", None, 1, false);
+        assert!(wh.hub.music.playing);
+        assert!(wh.island_view(true).is_some());
+        // Expand island holding focus slot 5 -> dismiss restores slot 5.
+        assert_eq!(wh.toggle_island(Some(5), 1, false), None);
+        assert!(wh.hub.island.expanded);
+        assert_eq!(wh.dismiss_island(1, false), Some(5));
+        // Occlude all widgets by a full-viewport window -> tick subscriptions drop to 0.
+        let cover = [iced::Rectangle::new(iced::Point::ORIGIN, Size::new(1280.0, 800.0))];
+        wh.sync_context(1, true, &cover, &grid.metrics, 1.0, &grid, false);
+        assert_eq!(wh.hub.active_subscription_count(), 0);
+        // Uncover + flip theme -> all 4 resubscribe with fresh rev!
+        wh.sync_context(1, false, &[], &grid.metrics, 1.0, &grid, false);
+        assert_eq!(wh.hub.active_subscription_count(), 4);
+        // Z-order hit-testing parity: uncovered hits Todo toggle, occluded returns None.
+        let rects = wh.widget_rects(&grid.metrics, 1.0, &grid);
+        let (_, todo_rect) = rects.iter().find(|(id, _)| id == "013-todo").unwrap();
+        assert!(matches!(
+            wh.hit_widget_button(todo_rect.x + 24.0, todo_rect.y + 42.0, &grid.metrics, 1.0, &grid, &[]),
+            Some(desktop_widgets_host::WidgetHit::Action(ref a, ref act, _))
+                if a == "013-todo" && act == "toggle_done"
+        ));
+        assert!(wh
+            .hit_widget_button(
+                todo_rect.x + 24.0,
+                todo_rect.y + 42.0,
+                &grid.metrics,
+                1.0,
+                &grid,
+                &cover,
+            )
+            .is_none());
     }
 
     #[test]

@@ -282,6 +282,7 @@ pub mod desktop_config;
 // PLAN-118 (UX-02): 统一桌面网格几何、编辑事务、应用/资料橱窗、只读目录代理、
 // 旧布局迁移预演与修订校验原子持久化单源引擎。
 pub mod desktop_layout;
+pub mod desktop_widgets;
 
 // PLAN-053 T-02：宿主主题策略核心（family/mode/revision 的校验-提交-通知
 // 单点；bus 动词与 config 外写轮询共用同一入口——双路径等价的策略层）。

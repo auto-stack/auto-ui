@@ -421,6 +421,16 @@ impl DesktopHostState {
         self.ws.show_desktop = show_desktop;
         self.grid
             .sync_context(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+        let occ = self.occluding_window_rects();
+        self.widgets_host.sync_context(
+            self.ws.current,
+            self.config.dark_theme,
+            &occ,
+            &self.grid.metrics,
+            self.scale,
+            &self.grid,
+            self.trace_ux,
+        );
         self.push_desktop_surface();
         self.sync_shell_projection(false);
     }
