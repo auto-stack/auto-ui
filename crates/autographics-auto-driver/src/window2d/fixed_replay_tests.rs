@@ -65,6 +65,208 @@ fn load(change: impl FnOnce(&mut Value), src: &str) -> Result<Window2dSession, S
     result
 }
 
+fn camera_probe() -> Window2dSession {
+    load(
+        |p| {
+            p["simulation"]["world_input"] = json!({
+                "bounds":[-8,-8,24,24],"footprint":[2,2],"command":"add2",
+                "min_zoom":0.5,"max_zoom":4
+            });
+            p["base_viewport"] = json!([320, 240]);
+            p["stretch_mode"] = json!("canvas_items");
+            p["stretch_aspect"] = json!("keep");
+            p["ui_tree"] = json!({"skin":{"modals":["dialog"]},"root":{
+                "id":"root","anchor":"full_rect","kind":{"type":"panel"},
+                "children":[
+                    {"id":"button","anchor":"center","min_size":[50,30],"focus_mode":"all",
+                     "kind":{"type":"button","label":"Hold","action_id":"pause"}},
+                    {"id":"dialog","visible":false,"kind":{"type":"panel"}}
+                ]
+            }});
+        },
+        SCRIPT,
+    )
+    .unwrap()
+}
+
+fn cursor(x: f32, y: f32) -> WorldPointer {
+    WorldPointer::Move { position: [x, y] }
+}
+
+fn point(s: &mut Window2dSession, inputs: &[WorldPointer]) {
+    for &event in inputs {
+        s.run_fixed_action(&A::WorldPointer { event }).unwrap();
+    }
+}
+
+#[test]
+fn world_camera_zoom_and_pick_after_resize() {
+    use WorldPointer::*;
+    for [width, height] in [[320, 240], [640, 480], [960, 480]] {
+        let mut s = camera_probe();
+        s.world_resize([width, height]);
+        let (w, h) = (width as f32, height as f32);
+        let (x, y) = (w * 0.32, h * 0.27);
+        let anchor = [
+            s.cam.left + x / w * s.cam.width,
+            s.cam.top + y / h * s.cam.height,
+        ];
+        point(&mut s, &[cursor(x, y), Wheel { lines: 1.0 }]);
+        assert!(((anchor[0] - s.cam.left) / s.cam.width * w - x).abs() <= 1.0);
+        assert!(((anchor[1] - s.cam.top) / s.cam.height * h - y).abs() <= 1.0);
+        point(&mut s, &[LeftDown, LeftUp]);
+        s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+        let r = s.fixed_report().unwrap();
+        let arg = (anchor[1].floor() as i32 + 128) * 256 + anchor[0].floor() as i32 + 128;
+        assert_eq!(r.trace[0].commands.len(), 1);
+        assert_eq!(r.trace[0].commands[0].arg, Some(arg));
+        point(&mut s, &[Wheel { lines: 100.0 }]);
+        assert!((s.cam.height - 1.5).abs() < 0.001);
+        point(&mut s, &[Wheel { lines: -100.0 }]);
+        assert!((s.cam.height - 12.0).abs() < 0.001);
+    }
+}
+
+#[test]
+fn world_camera_pan_clamps_and_cancels() {
+    use WorldPointer::*;
+    let mut s = camera_probe();
+    point(
+        &mut s,
+        &[cursor(20., 20.), MiddleDown, cursor(60., 60.), MiddleUp],
+    );
+    assert_eq!([s.cam.left, s.cam.top], [-1., -1.]);
+    for _ in 0..3 {
+        point(
+            &mut s,
+            &[cursor(10., 10.), MiddleDown, cursor(310., 220.), MiddleUp],
+        );
+    }
+    assert_eq!([s.cam.left, s.cam.top], [-8., -8.]);
+    point(
+        &mut s,
+        &[
+            cursor(10., 10.),
+            MiddleDown,
+            Leave,
+            cursor(310., 220.),
+            MiddleUp,
+        ],
+    );
+    assert_eq!([s.cam.left, s.cam.top], [-8., -8.]);
+    let r = s.fixed_report().unwrap();
+    assert_eq!(
+        serde_json::to_value(r.recording).unwrap()["events"],
+        json!([])
+    );
+}
+
+#[test]
+fn world_drag_deduplicates_stages_and_replays() {
+    use WorldPointer::*;
+    let mut s = camera_probe();
+    point(
+        &mut s,
+        &[
+            cursor(300., 40.),
+            LeftDown,
+            cursor(50., 40.),
+            cursor(300., 40.),
+        ],
+    );
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    assert!(s.fixed_report().unwrap().trace[0].commands.is_empty());
+    point(&mut s, &[LeftUp, LeftUp]);
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    let r = s.fixed_report().unwrap();
+    assert_eq!(r.trace[1].commands.len(), 4);
+    for (i, x) in [7, 5, 3, 1].into_iter().enumerate() {
+        assert_eq!(
+            r.trace[1].commands[i],
+            FixedCommand {
+                action: "add2".into(),
+                arg: Some(129 * 256 + 128 + x),
+                session: 1,
+                target_tick: 2,
+                seq: i as u64 + 1
+            }
+        );
+    }
+    assert_eq!(r.state["q"], 10);
+    let mut replay = camera_probe();
+    replay.replay_fixed(r.recording).unwrap();
+    assert_eq!(r.trace, replay.fixed_report().unwrap().trace);
+}
+
+#[test]
+fn world_drag_ui_cancel_and_legacy_isolation() {
+    use WorldPointer::*;
+    let mut s = camera_probe();
+    point(&mut s, &[LeftDown, cursor(30., 40.), LeftUp]);
+    for cancel in [Cancel, Leave, cursor(160., 120.)] {
+        point(
+            &mut s,
+            &[
+                cursor(30., 40.),
+                LeftDown,
+                cancel,
+                cursor(150., 40.),
+                LeftUp,
+            ],
+        );
+    }
+    point(&mut s, &[cursor(30., 40.), LeftDown]);
+    s.world_resize([640, 240]);
+    point(
+        &mut s,
+        &[
+            cursor(200., 40.),
+            LeftUp,
+            cursor(20., 40.),
+            LeftDown,
+            cursor(200., 40.),
+            LeftUp,
+        ],
+    );
+    s.ui_tree.as_mut().unwrap().set_visible("dialog", true);
+    point(
+        &mut s,
+        &[cursor(240., 40.), Wheel { lines: 1. }, LeftDown, LeftUp],
+    );
+    s.ui_tree.as_mut().unwrap().set_visible("dialog", false);
+    point(
+        &mut s,
+        &[
+            cursor(320., 120.),
+            Wheel { lines: 1. },
+            LeftDown,
+            cursor(240., 40.),
+            LeftUp,
+        ],
+    );
+    assert_eq!(s.cam.height, 6.0);
+    assert!(s.fixed_report().unwrap().paused);
+    s.run_fixed_action(&A::SingleStep).unwrap();
+    assert!(s.fixed_report().unwrap().trace[0].commands.is_empty());
+    point(&mut s, &[cursor(250., 40.), LeftDown]);
+    s.run_fixed_action(&A::ResetSession).unwrap();
+    point(&mut s, &[cursor(280., 40.), LeftUp]);
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    assert!(s.fixed_report().unwrap().trace[1].commands.is_empty());
+    let mut old = probe();
+    assert!(!old.has_world_input());
+    assert!(old.world_pointer(LeftDown).is_err());
+    assert!(load(
+        |p| p["simulation"]["world_input"] = json!({
+            "bounds":[0,0,129,8],"footprint":[2,2],"command":"add2","min_zoom":0.5,"max_zoom":4
+        }),
+        SCRIPT
+    )
+    .err()
+    .unwrap()
+    .contains("world_input"));
+}
+
 fn probe() -> Window2dSession {
     load(|_| {}, SCRIPT).unwrap()
 }
