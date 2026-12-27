@@ -458,6 +458,7 @@ fn apply_byte_span_to_sibling(
         });
     }
     sibling.invalidate_fold_regions_cache();
+    super::multi_cursor::remap_secondary_after_edit(sibling, start, end, replacement.len());
 }
 
 /// Notify the `SharedDoc` after `origin` has already updated its own `doc`

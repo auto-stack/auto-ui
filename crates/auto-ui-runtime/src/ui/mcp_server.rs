@@ -2158,6 +2158,12 @@ fn tool_code_editor_input(args: serde_json::Value) -> serde_json::Value {
             let preedit = core.preedit();
             let caret = core.caret_rect().map(|r| serde_json::json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h}));
             let ime_area = crate::ui::code_editor::core::last_ime_area().map(|r| serde_json::json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h}));
+            let cursor_count = core.cursor_count();
+            let selections: Vec<serde_json::Value> = core
+                .multi_cursor_selections_snapshot()
+                .into_iter()
+                .map(|(l, c, a, h)| serde_json::json!({"line": l, "col": c, "anchor": a, "head": h}))
+                .collect();
             serde_json::json!({
                 "found": true,
                 "key": key,
@@ -2165,6 +2171,8 @@ fn tool_code_editor_input(args: serde_json::Value) -> serde_json::Value {
                 "text_len_bytes": bytes_len,
                 "line": line + 1,
                 "col": col + 1,
+                "cursor_count": cursor_count,
+                "selections": selections,
                 "sel_bytes": sel_bytes,
                 "sel_chars": sel_chars,
                 "sel_text": sel_preview,

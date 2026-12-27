@@ -623,6 +623,9 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
         if let Some(caret) = &list.caret {
             fill_quad(renderer, to_rect(bounds, caret.rect), to_color(caret.color));
         }
+        for extra in &list.extra_carets {
+            fill_quad(renderer, to_rect(bounds, extra.rect), to_color(extra.color));
+        }
 
         if let Some(preedit) = &list.preedit {
             renderer.fill_text(

@@ -357,7 +357,20 @@ pub(super) fn execute_line_edit(
     if has_sel && sel_end.0 > sel_start.0 && sel_end.1 == 0 {
         end_line = end_line.saturating_sub(1);
     }
-    let lines_affected = end_line - start_line + 1;
+    let effective_lines: Vec<usize> = if core.has_multi_cursor()
+        && matches!(op, "toggle_comment" | "indent" | "outdent")
+    {
+        let li_mc = LineIndex::build(&old_text);
+        let mc_ls = super::multi_cursor::selected_line_indices(core, &old_text, &li_mc);
+        if mc_ls.is_empty() {
+            (start_line..=end_line).collect()
+        } else {
+            mc_ls
+        }
+    } else {
+        (start_line..=end_line).collect()
+    };
+    let lines_affected = effective_lines.len();
     let mut new_anchor = anchor;
     let mut new_caret = caret;
 
@@ -378,11 +391,13 @@ pub(super) fn execute_line_edit(
                 obj["units"] = json!(COORD_UNITS);
                 return obj.to_string();
             };
-            let non_blank: Vec<usize> = (start_line..=end_line)
+            let non_blank: Vec<usize> = effective_lines
+                .iter()
+                .copied()
                 .filter(|&i| !lines[i].content.trim().is_empty())
                 .collect();
             let targets: Vec<usize> = if non_blank.is_empty() {
-                vec![start_line]
+                vec![effective_lines[0]]
             } else {
                 non_blank
             };
@@ -449,7 +464,7 @@ pub(super) fn execute_line_edit(
                 "\t".to_owned()
             };
             let old_lines: Vec<String> = (0..total).map(|i| lines[i].content.clone()).collect();
-            for i in start_line..=end_line {
+            for &i in &effective_lines {
                 if lines_affected > 1 && lines[i].content.is_empty() {
                     continue;
                 }
@@ -464,7 +479,7 @@ pub(super) fn execute_line_edit(
         }
         "outdent" => {
             let old_lines: Vec<String> = (0..total).map(|i| lines[i].content.clone()).collect();
-            for i in start_line..=end_line {
+            for &i in &effective_lines {
                 let c = &lines[i].content;
                 if c.starts_with('\t') {
                     lines[i].content = c[1..].to_owned();
@@ -575,7 +590,7 @@ pub(super) fn execute_line_edit(
             let _ = editor.finish_change();
             editor.set_selection(Selection::None);
             editor.start_change();
-            for i in start_line..=end_line {
+            for &i in &effective_lines {
                 let oc = &old_lines_raw[i].content;
                 let nc = &lines[i].content;
                 if oc == nc {

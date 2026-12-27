@@ -440,6 +440,55 @@ pub fn render(
             rect: Rect::new(text_rect.x + rect.x, text_rect.y + rect.y, rect.w, rect.h),
             color: theme.caret,
         });
+        // PLAN-042: render secondary selection quads and carets.
+        let extra_sels = super::multi_cursor::secondary_ranges_snapshot(core);
+        if !extra_sels.is_empty() {
+            let doc_snap = core.doc_snapshot();
+            let doc_text = doc_snap.to_string();
+            let li = super::search::LineIndex::build(&doc_text);
+            editor.with_buffer(|b| {
+                for sr in &extra_sels {
+                    let (sl, sc) = li.byte_to_line_col(&doc_text, sr.start());
+                    let (el, ec) = li.byte_to_line_col(&doc_text, sr.end());
+                    let (hl, hc) = li.byte_to_line_col(&doc_text, sr.head);
+                    for run in b.layout_runs() {
+                        if fold_map.is_hidden(run.line_i) {
+                            continue;
+                        }
+                        if sr.start() < sr.end() && run.line_i >= sl && run.line_i <= el {
+                            let lo = if run.line_i == sl { sc } else { 0 };
+                            let hi = if run.line_i == el { ec } else { run.text.len() };
+                            if hi > lo {
+                                if let (Some(x0), Some(x1)) = (index_x(&run, lo), index_x(&run, hi)) {
+                                    list.selection.push((
+                                        Rect::new(
+                                            text_rect.x + x0.min(x1),
+                                            proj(run.line_i, run.line_top),
+                                            (x1 - x0).abs().max(2.0),
+                                            run.line_height,
+                                        ),
+                                        theme.selection,
+                                    ));
+                                }
+                            }
+                        }
+                        if run.line_i == hl {
+                            if let Some(cx2) = index_x(&run, hc) {
+                                list.extra_carets.push(CaretDraw {
+                                    rect: Rect::new(
+                                        text_rect.x + cx2,
+                                        proj(run.line_i, run.line_top),
+                                        CARET_WIDTH,
+                                        config.font_size * 1.15,
+                                    ),
+                                    color: theme.caret,
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        }
         let preedit = core.preedit();
         if let Some(preedit) = preedit.filter(|p| !p.is_empty()) {
             let px = text_rect.x + cx as f32;

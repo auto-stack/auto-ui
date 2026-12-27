@@ -276,6 +276,17 @@ impl LineIndex {
         Self { starts }
     }
 
+    pub(super) fn line_count(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub(super) fn line_start_byte(&self, line_0: usize) -> usize {
+        self.starts
+            .get(line_0)
+            .copied()
+            .unwrap_or_else(|| *self.starts.last().unwrap_or(&0))
+    }
+
     pub(super) fn line_start(&self, line: usize) -> usize {
         self.starts.get(line).copied().unwrap_or(0)
     }
@@ -911,6 +922,11 @@ pub fn execute(key: &str, request_json: &str) -> String {
         }
         "view_focus" => {
             super::shared_doc::execute_view_focus(&core, &req_id, doc_id, gen, query_gen)
+        }
+        "mc_add_next" | "mc_select_all" | "mc_add_above" | "mc_add_below" | "mc_col_up"
+        | "mc_col_down" | "mc_col_left" | "mc_col_right" | "mc_column_select" | "mc_exit"
+        | "mc_state" => {
+            super::multi_cursor::execute_mc_action(&core, action, &req, &req_id, doc_id, gen, query_gen)
         }
         "clear" => {
             core.clear_search_session();

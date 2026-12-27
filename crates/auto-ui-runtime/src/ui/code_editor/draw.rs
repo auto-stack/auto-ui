@@ -161,6 +161,8 @@ pub struct EditorDrawList {
     /// even though the text revision is unchanged).
     pub fold_hidden: usize,
     pub caret: Option<CaretDraw>,
+    /// PLAN-042: secondary carets for multi-cursor views.
+    pub extra_carets: Vec<CaretDraw>,
     pub preedit: Option<PreeditDraw>,
     pub scrollbar_v: Option<ScrollbarDraw>,
     pub scrollbar_h: Option<ScrollbarDraw>,

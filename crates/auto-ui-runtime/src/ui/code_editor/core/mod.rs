@@ -15,6 +15,7 @@ pub mod fold;
 pub mod ape;
 pub(crate) mod ape_parser;
 pub mod m5;
+pub mod multi_cursor;
 pub mod search;
 pub mod shared_doc;
 pub mod structure;
@@ -495,6 +496,8 @@ pub struct CodeEditorCore {
     view_id: AtomicU64,
     /// PLAN-041: set once this view is unbound/closed; ignores late UI events.
     released: std::sync::atomic::AtomicBool,
+    /// PLAN-042: per-view multi-cursor and rectangular selection state.
+    multi_cursors: Mutex<multi_cursor::MultiCursorState>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -718,6 +721,7 @@ impl CodeEditorCore {
             shared: Mutex::new(None),
             view_id: AtomicU64::new(0),
             released: std::sync::atomic::AtomicBool::new(false),
+            multi_cursors: Mutex::new(multi_cursor::MultiCursorState::default()),
         };
         this.apply_config_locked(&config, font_system);
         this
@@ -733,6 +737,31 @@ impl CodeEditorCore {
 
     pub(crate) fn is_released(&self) -> bool {
         self.released.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn has_multi_cursor(&self) -> bool {
+        self.multi_cursors.lock().unwrap().has_secondary()
+    }
+
+    pub(crate) fn cursor_count(&self) -> usize {
+        1 + self.multi_cursors.lock().unwrap().secondary.len()
+    }
+
+    pub(crate) fn clear_multi_cursors(&self) {
+        self.multi_cursors.lock().unwrap().clear_cursors();
+    }
+
+    pub(crate) fn multi_cursor_selections_snapshot(&self) -> Vec<(usize, usize, usize, usize)> {
+        let text = self.doc_snapshot().to_string();
+        let li = search::LineIndex::build(&text);
+        let (_, _, all) = multi_cursor::all_selections_sorted(self, &text, &li);
+        all.into_iter()
+            .take(32)
+            .map(|r| {
+                let (l, c) = li.byte_to_line_col(&text, r.head);
+                (l + 1, c + 1, r.anchor, r.head)
+            })
+            .collect()
     }
 
     pub(crate) fn mark_released(&self) {
@@ -2105,10 +2134,23 @@ impl CodeEditorCore {
                     },
                 );
                 drop(editor);
+                let ime_caret_byte = if self.has_multi_cursor() {
+                    local_cap.as_ref().map(|c| c.3)
+                } else {
+                    None
+                };
                 if let Some(cap) = local_cap {
                     self.commit_localized_edit(cap, Some(font_system));
                 } else if let Some(old) = old {
                     self.push_delta_from_texts_opt(&old, &self.buffer_text(), true, Some(font_system));
+                }
+                if let Some(byte_at) = ime_caret_byte {
+                    multi_cursor::remap_secondary_after_edit(
+                        self,
+                        byte_at,
+                        byte_at,
+                        content.len(),
+                    );
                 }
                 CoreOutput {
                     text_changed: true,
@@ -2149,10 +2191,36 @@ impl CodeEditorCore {
             return CoreOutput::default();
         }
         if !Self::key_may_mutate(&key, text.as_deref(), modifiers) {
+            // PLAN-042: multi-cursor motions/copy while secondary cursors exist.
+            if self.has_multi_cursor() {
+                if let Some(out) = multi_cursor::handle_mc_key(
+                    self,
+                    font_system,
+                    key.clone(),
+                    text.as_deref(),
+                    modifiers,
+                    clipboard,
+                ) {
+                    return out;
+                }
+            }
             return self.handle_key_inner(font_system, key, text, modifiers, clipboard);
         }
         let is_history_chord = modifiers.control()
             && matches!(key, EditorKey::Char('z' | 'Z' | 'y' | 'Y'));
+        // PLAN-042: multi-cursor typing/delete/cut/paste as a single atomic batch.
+        if self.has_multi_cursor() && !is_history_chord {
+            if let Some(out) = multi_cursor::handle_mc_key(
+                self,
+                font_system,
+                key.clone(),
+                text.as_deref(),
+                modifiers,
+                clipboard,
+            ) {
+                return out;
+            }
+        }
         let local_cap = if is_history_chord {
             None
         } else {
@@ -2396,6 +2464,9 @@ impl CodeEditorCore {
                     'z' | 'Z' => {
                         if self.is_shared_history_active() {
                             let changed = shared_doc::execute_shared_history(self, modifiers.shift, Some(font_system));
+                            if changed {
+                                multi_cursor::sync_after_history(self, modifiers.shift);
+                            }
                             CoreOutput {
                                 text_changed: changed,
                                 cursor_changed: changed,
@@ -2404,6 +2475,7 @@ impl CodeEditorCore {
                         } else {
                             self.move_history(modifiers.shift);
                             shared_doc::mirror_single_view_history(self, modifiers.shift);
+                            multi_cursor::sync_after_history(self, modifiers.shift);
                             CoreOutput {
                                 text_changed: true,
                                 cursor_changed: true,
@@ -2414,6 +2486,9 @@ impl CodeEditorCore {
                     'y' | 'Y' => {
                         if self.is_shared_history_active() {
                             let changed = shared_doc::execute_shared_history(self, true, Some(font_system));
+                            if changed {
+                                multi_cursor::sync_after_history(self, true);
+                            }
                             CoreOutput {
                                 text_changed: changed,
                                 cursor_changed: changed,
@@ -2422,6 +2497,7 @@ impl CodeEditorCore {
                         } else {
                             self.move_history(true);
                             shared_doc::mirror_single_view_history(self, true);
+                            multi_cursor::sync_after_history(self, true);
                             CoreOutput {
                                 text_changed: true,
                                 cursor_changed: true,
@@ -2458,8 +2534,9 @@ impl CodeEditorCore {
 
         // PLAN-040: let Alt+Arrow* bubble cleanly to app-level line-move and
         // navigation-history shortcuts without shifting the editor caret first.
+        // PLAN-042: also bubble Ctrl+Alt+Arrow* (with/without Shift) for
+        // multi-cursor and rectangular column selection shortcuts.
         if modifiers.alt()
-            && !modifiers.control()
             && !modifiers.logo
             && matches!(
                 key,
@@ -2833,6 +2910,7 @@ impl CodeEditorCore {
             };
             editor.action(font_system, action);
         }
+        self.clear_multi_cursors();
         *self.drag.lock().unwrap() = Drag::Buffer;
         out.cursor_changed = true;
         out.captured()
@@ -3129,7 +3207,10 @@ impl CodeEditorCore {
 
     fn do_undo(&self) {
         if self.is_shared_history_active() {
-            let _ = shared_doc::execute_shared_history(self, false, None);
+            let changed = shared_doc::execute_shared_history(self, false, None);
+            if changed {
+                multi_cursor::sync_after_history(self, false);
+            }
             return;
         }
         // Plan 673 §4.3: native-driven edits join the same delta queue.
@@ -3137,17 +3218,22 @@ impl CodeEditorCore {
         self.move_history(false);
         shared_doc::mirror_single_view_history(self, false);
         self.push_delta_from_texts_opt(&old, &self.buffer_text(), false, None);
+        multi_cursor::sync_after_history(self, false);
     }
 
     fn do_redo(&self) {
         if self.is_shared_history_active() {
-            let _ = shared_doc::execute_shared_history(self, true, None);
+            let changed = shared_doc::execute_shared_history(self, true, None);
+            if changed {
+                multi_cursor::sync_after_history(self, true);
+            }
             return;
         }
         let old = self.edit_baseline();
         self.move_history(true);
         shared_doc::mirror_single_view_history(self, true);
         self.push_delta_from_texts_opt(&old, &self.buffer_text(), false, None);
+        multi_cursor::sync_after_history(self, true);
     }
 
     fn move_history(&self, redo: bool) {
@@ -3254,6 +3340,13 @@ impl CodeEditorCore {
     }
 
     fn do_copy(&self) -> bool {
+        if self.has_multi_cursor() {
+            let joined = multi_cursor::copy_multi_text(self);
+            if joined.is_empty() {
+                return false;
+            }
+            return crate::ui::clipboard::clipboard_set_confirmed(&joined);
+        }
         let Some(selection) = Self::selection_text_exact(&*self.editor_lock()).filter(|s| !s.is_empty()) else {
             return false;
         };
@@ -3261,6 +3354,21 @@ impl CodeEditorCore {
     }
 
     fn do_cut(&self, font_system: &mut FontSystem) -> bool {
+        if self.has_multi_cursor() {
+            struct HostClip;
+            impl EditorClipboard for HostClip {
+                fn read(&mut self) -> Option<String> {
+                    crate::ui::clipboard::clipboard_get()
+                }
+                fn write(&mut self, text: &str) {
+                    let _ = crate::ui::clipboard::clipboard_set_confirmed(text);
+                }
+                fn write_confirmed(&mut self, text: &str) -> bool {
+                    crate::ui::clipboard::clipboard_set_confirmed(text)
+                }
+            }
+            return multi_cursor::cut_multi(self, &mut HostClip, Some(font_system));
+        }
         let Some(selection) = Self::selection_text_exact(&*self.editor_lock()).filter(|s| !s.is_empty()) else {
             return false;
         };
@@ -3284,6 +3392,9 @@ impl CodeEditorCore {
         let Some(contents) = crate::ui::clipboard::clipboard_get().filter(|s| !s.is_empty()) else {
             return false;
         };
+        if self.has_multi_cursor() {
+            return multi_cursor::paste_multi(self, &contents, None);
+        }
         let old = self.edit_baseline();
         self.insert_paste_contents(&contents);
         self.bump_after_edit();
