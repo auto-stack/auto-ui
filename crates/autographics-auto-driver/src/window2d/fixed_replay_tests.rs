@@ -267,6 +267,79 @@ fn world_drag_ui_cancel_and_legacy_isolation() {
     .contains("world_input"));
 }
 
+#[test]
+fn world_camera_letterbox_preserves_access_to_edges() {
+    use WorldPointer::*;
+    let mut s = camera_probe();
+    s.world_resize([960, 480]);
+    for _ in 0..3 {
+        point(
+            &mut s,
+            &[cursor(165., 25.), MiddleDown, cursor(790., 25.), MiddleUp],
+        );
+    }
+    point(
+        &mut s,
+        &[
+            cursor(159., 25.),
+            LeftDown,
+            LeftUp,
+            cursor(161., 25.),
+            LeftDown,
+            LeftUp,
+        ],
+    );
+    for _ in 0..5 {
+        point(
+            &mut s,
+            &[cursor(790., 25.), MiddleDown, cursor(165., 25.), MiddleUp],
+        );
+    }
+    point(
+        &mut s,
+        &[
+            cursor(799., 25.),
+            LeftDown,
+            LeftUp,
+            cursor(800., 25.),
+            LeftDown,
+            LeftUp,
+        ],
+    );
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    let r = s.fixed_report().unwrap();
+    let xs = r.trace[0]
+        .commands
+        .iter()
+        .map(|c| c.arg.unwrap() % 256 - 128)
+        .collect::<Vec<_>>();
+    assert_eq!(xs, [-8, 23]);
+}
+
+#[test]
+fn world_drag_disabled_button_blocks_world_until_hidden() {
+    use WorldPointer::*;
+    let mut s = camera_probe();
+    s.ui_tree = Some(
+        serde_json::from_value(json!({"root":{
+            "id":"disabled","anchor":"center","min_size":[80,40],"focus_mode":"all",
+            "kind":{"type":"button","label":"Hold","disabled":true,"action_id":"pause"}
+        }}))
+        .unwrap(),
+    );
+    point(
+        &mut s,
+        &[cursor(160., 120.), Wheel { lines: 1.0 }, LeftDown, LeftUp],
+    );
+    assert_eq!(s.cam.height, 6.0);
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    assert!(s.fixed_report().unwrap().trace[0].commands.is_empty());
+    s.ui_tree.as_mut().unwrap().set_visible("disabled", false);
+    point(&mut s, &[LeftDown, LeftUp]);
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    assert_eq!(s.fixed_report().unwrap().trace[1].commands.len(), 1);
+}
+
 fn probe() -> Window2dSession {
     load(|_| {}, SCRIPT).unwrap()
 }

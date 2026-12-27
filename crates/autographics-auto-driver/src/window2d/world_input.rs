@@ -3,6 +3,7 @@ use super::super::{
     compute_stretch_viewport, TileMapV2Camera, UiTree2d, Window2dSession, WorldDisplayConfig,
 };
 use super::{FixedCommand, FixedSimulation, Input};
+use agp::gameplay2d::{ControlKind2d, UiRect2d};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -119,7 +120,7 @@ impl WorldController {
         }
     }
 
-    fn clamp(&self, cam: &mut TileMapV2Camera, tile: [f32; 2]) {
+    fn clamp(&self, cam: &mut TileMapV2Camera, tile: [f32; 2], visible: [f32; 4]) {
         let [left, top, right, bottom] = self.config.bounds;
         let fit = |v: f32, span: f32, min: f32, max: f32| {
             if span >= max - min {
@@ -128,18 +129,23 @@ impl WorldController {
                 v.clamp(min, max - span)
             }
         };
+        // The map fills the physical target. Only its unobscured portion
+        // must fit: clamping the entire target strands cells behind black bars.
+        let [x, y, w, h] = visible;
+        let dx = x * cam.width;
+        let dy = y * cam.height;
         cam.left = fit(
-            cam.left,
-            cam.width,
+            cam.left + dx,
+            w * cam.width,
             left as f32 * tile[0],
             right as f32 * tile[0],
-        );
+        ) - dx;
         cam.top = fit(
-            cam.top,
-            cam.height,
+            cam.top + dy,
+            h * cam.height,
             top as f32 * tile[1],
             bottom as f32 * tile[1],
-        );
+        ) - dy;
     }
 }
 
@@ -175,6 +181,25 @@ impl FixedSimulation {
 }
 
 impl Window2dSession {
+    fn world_visible_fraction(&self) -> [f32; 4] {
+        let [w, h] = self.viewport.map(|v| v.max(1) as f32);
+        let [x, y, rw, rh] = compute_stretch_viewport(
+            self.base_viewport,
+            self.viewport,
+            self.stretch_mode,
+            self.stretch_aspect,
+        )
+        .render_rect_px;
+        let l = (x / w).max(0.0);
+        let t = (y / h).max(0.0);
+        [
+            l,
+            t,
+            ((x + rw) / w).min(1.0) - l,
+            ((y + rh) / h).min(1.0) - t,
+        ]
+    }
+
     pub fn has_world_input(&self) -> bool {
         self.fixed.as_ref().is_some_and(|f| f.world.is_some())
     }
@@ -197,7 +222,8 @@ impl Window2dSession {
         {
             return Err("world_input requires square grid and finite camera".into());
         }
-        world.clamp(&mut self.cam, [grid.tile_w, grid.tile_h]);
+        let visible = self.world_visible_fraction();
+        world.clamp(&mut self.cam, [grid.tile_w, grid.tile_h], visible);
         Ok(())
     }
 
@@ -214,7 +240,9 @@ impl Window2dSession {
         self.viewport = size;
         self.cam.width = self.cam.height * (size[0] as f32 / size[1] as f32);
         self.cam.left = center - self.cam.width * 0.5;
-        world.clamp(&mut self.cam, [grid.tile_w, grid.tile_h]);
+        let visible = self.world_visible_fraction();
+        let world = self.fixed.as_ref().unwrap().world.as_ref().unwrap();
+        world.clamp(&mut self.cam, [grid.tile_w, grid.tile_h], visible);
     }
 
     fn world_ui_hit(&self, px: [f32; 2]) -> bool {
@@ -231,10 +259,29 @@ impl Window2dSession {
                 .tab_rects
                 .iter()
                 .any(|(_, _, _, r)| r.contains(point))
-            || layout
-                .scroll_extents
-                .keys()
-                .any(|id| layout.rects.get(id).is_some_and(|r| r.contains(point)))
+            || layout.draw_order.iter().rev().any(|id| {
+                // Disabled and non-focusable controls are still painted. Their
+                // visible region consumes world input, but an empty panel does not.
+                if !layout.rects.get(id).is_some_and(|r| r.contains(point)) {
+                    return false;
+                }
+                if let Some(&[x, y, w, h]) = layout.clip_rects.get(id) {
+                    if !(UiRect2d { x, y, w, h }).contains(point) {
+                        return false;
+                    }
+                }
+                tree.find(id).is_some_and(|node| {
+                    matches!(
+                        node.kind,
+                        ControlKind2d::Button { .. }
+                            | ControlKind2d::Slider { .. }
+                            | ControlKind2d::CheckBox { .. }
+                            | ControlKind2d::LineEdit { .. }
+                            | ControlKind2d::ItemSlot { .. }
+                            | ControlKind2d::ScrollContainer { .. }
+                    )
+                })
+            })
     }
 
     pub fn world_pointer(&mut self, event: WorldPointer) -> Result<(), String> {
@@ -288,6 +335,7 @@ impl Window2dSession {
             }
             return Ok(());
         }
+        let visible = self.world_visible_fraction();
         let f = self.fixed.as_mut().unwrap();
         f.check_running()?;
         let world = f.world.as_mut().unwrap();
@@ -306,7 +354,7 @@ impl Window2dSession {
                 let before = world.pan.replace(px).unwrap();
                 cam.left += (before[0] - px[0]) / w * cam.width;
                 cam.top += (before[1] - px[1]) / h * cam.height;
-                world.clamp(cam, tile);
+                world.clamp(cam, tile, visible);
             }
             Wheel { lines } if world.pan.is_none() && world.stroke.anchors.is_empty() => {
                 if !lines.is_finite() {
@@ -321,7 +369,7 @@ impl Window2dSession {
                     cam.left = point[0] - uv[0] * cam.width;
                     cam.top = point[1] - uv[1] * cam.height;
                     world.zoom = zoom;
-                    world.clamp(cam, tile);
+                    world.clamp(cam, tile, visible);
                 }
             }
             LeftDown | Move { .. } if world.pan.is_none() => {
