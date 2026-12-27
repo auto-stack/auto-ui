@@ -136,10 +136,23 @@ fn world_camera_pan_clamps_and_cancels() {
         &[cursor(20., 20.), MiddleDown, cursor(60., 60.), MiddleUp],
     );
     assert_eq!([s.cam.left, s.cam.top], [-1., -1.]);
+    // A diagonal straight across the button cancels the pan, even if
+    // coalesced to one move. Go around it to test the same corner limit.
+    point(
+        &mut s,
+        &[cursor(10., 10.), MiddleDown, cursor(310., 220.), MiddleUp],
+    );
+    assert_eq!([s.cam.left, s.cam.top], [-1., -1.]);
     for _ in 0..3 {
         point(
             &mut s,
-            &[cursor(10., 10.), MiddleDown, cursor(310., 220.), MiddleUp],
+            &[
+                cursor(10., 10.),
+                MiddleDown,
+                cursor(310., 10.),
+                cursor(310., 220.),
+                MiddleUp,
+            ],
         );
     }
     assert_eq!([s.cam.left, s.cam.top], [-8., -8.]);
