@@ -61,25 +61,62 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
     }
 }
 
-impl GpuDevice {
-    /// Create the host device (high-performance preference; falls back to any
-    /// adapter before giving up with `AdapterUnavailable`).
-    pub fn new() -> Result<Self, RendererError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let preferred = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-        }));
-        let adapter = match preferred {
-            Ok(a) => a,
-            Err(_) => block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+// wgpu 27 enumerates *all* enabled backends before ranking adapters. On Windows
+// enumeration itself calls D3D12CreateDevice, even for a Vulkan session. Vulkan
+// is first in wgpu's stable ordering, and a discrete GPU has the highest rank
+// for HighPerformance. Only that combination can safely skip the other backends.
+fn host_adapter() -> Result<(wgpu::Instance, wgpu::Adapter), RendererError> {
+    let preferred = wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        // Keep the native instance alive across successive hosts. Tearing it
+        // down between tests races driver work in vkDestroyInstance on Windows.
+        // Adapters, devices and queues remain per host.
+        static VULKAN: std::sync::LazyLock<wgpu::Instance> = std::sync::LazyLock::new(|| {
+            wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::VULKAN,
+                ..Default::default()
+            })
+        });
+        if let Ok(adapter) = block_on(VULKAN.request_adapter(&preferred)) {
+            if adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu {
+                return Ok((VULKAN.clone(), adapter));
+            }
+        }
+    }
+
+    // In particular, an integrated Vulkan adapter must not hide a discrete
+    // DX12 adapter. Retain the original ranking and software fallback.
+    #[cfg(target_os = "windows")]
+    let instance = {
+        static ALL: std::sync::LazyLock<wgpu::Instance> =
+            std::sync::LazyLock::new(wgpu::Instance::default);
+        ALL.clone()
+    };
+    #[cfg(not(target_os = "windows"))]
+    let instance = wgpu::Instance::default();
+    let adapter = block_on(instance.request_adapter(&preferred))
+        .or_else(|_| {
+            block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::LowPower,
                 force_fallback_adapter: true,
                 compatible_surface: None,
             }))
-            .map_err(|_| RendererError::AdapterUnavailable)?,
-        };
+        })
+        .map_err(|_| RendererError::AdapterUnavailable)?;
+    Ok((instance, adapter))
+}
+
+impl GpuDevice {
+    /// Create the host device (high-performance preference; falls back to any
+    /// adapter before giving up with `AdapterUnavailable`).
+    pub fn new() -> Result<Self, RendererError> {
+        let (instance, adapter) = host_adapter()?;
 
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("agp host"),
@@ -149,5 +186,35 @@ impl GpuDevice {
     /// Block until all queued GPU work is done (probe checkpoints).
     pub fn wait_idle(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_hosts_keep_distinct_devices_without_probing_unused_backends() {
+        let first = GpuDevice::new().expect("first host");
+        let info = first.adapter().get_info();
+        if info.backend == wgpu::Backend::Vulkan
+            && info.device_type == wgpu::DeviceType::DiscreteGpu
+        {
+            // Enumerating other backends must find nothing on this instance.
+            // A default all-backend instance would create DX12 devices here.
+            assert!(first
+                .instance()
+                .enumerate_adapters(wgpu::Backends::DX12 | wgpu::Backends::GL)
+                .is_empty());
+        }
+        let instance = first.instance().clone();
+        let token = first.token();
+        drop(first);
+        let second = std::thread::spawn(|| GpuDevice::new().expect("second host"))
+            .join()
+            .expect("host thread");
+        assert_eq!(second.instance(), &instance);
+        assert_ne!(second.token().ordinal, token.ordinal);
+        assert_eq!(second.token().adapter_digest, token.adapter_digest);
     }
 }
