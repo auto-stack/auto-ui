@@ -2474,6 +2474,7 @@ impl CodeEditorCore {
                             }
                         } else {
                             self.move_history(modifiers.shift);
+                            multi_cursor::restore_history_endings(self, modifiers.shift);
                             shared_doc::mirror_single_view_history(self, modifiers.shift);
                             multi_cursor::sync_after_history(self, modifiers.shift);
                             CoreOutput {
@@ -2496,6 +2497,7 @@ impl CodeEditorCore {
                             }
                         } else {
                             self.move_history(true);
+                            multi_cursor::restore_history_endings(self, true);
                             shared_doc::mirror_single_view_history(self, true);
                             multi_cursor::sync_after_history(self, true);
                             CoreOutput {
@@ -3216,6 +3218,7 @@ impl CodeEditorCore {
         // Plan 673 §4.3: native-driven edits join the same delta queue.
         let old = self.edit_baseline();
         self.move_history(false);
+        multi_cursor::restore_history_endings(self, false);
         shared_doc::mirror_single_view_history(self, false);
         self.push_delta_from_texts_opt(&old, &self.buffer_text(), false, None);
         multi_cursor::sync_after_history(self, false);
@@ -3231,6 +3234,7 @@ impl CodeEditorCore {
         }
         let old = self.edit_baseline();
         self.move_history(true);
+        multi_cursor::restore_history_endings(self, true);
         shared_doc::mirror_single_view_history(self, true);
         self.push_delta_from_texts_opt(&old, &self.buffer_text(), false, None);
         multi_cursor::sync_after_history(self, true);

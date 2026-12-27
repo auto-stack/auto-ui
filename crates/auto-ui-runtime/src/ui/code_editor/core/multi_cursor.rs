@@ -82,6 +82,12 @@ impl SelectionRange {
 pub(crate) struct HistorySelectionMeta {
     pub before: Vec<SelectionRange>,
     pub after: Vec<SelectionRange>,
+    /// Starting buffer line of the multi-cursor splice and per-line endings
+    /// (`0 = LF`, `1 = CRLF`, `2 = CR`) so single-view undo/redo preserves
+    /// exact line endings even though `cosmic_text::Editor` replays LF.
+    pub start_line: usize,
+    pub before_endings: Vec<u8>,
+    pub after_endings: Vec<u8>,
 }
 
 /// Per-view multi-cursor and rectangular selection state.
@@ -438,6 +444,75 @@ pub(crate) fn remap_secondary_after_edit(
     mc.column_head = None;
 }
 
+fn collect_line_endings(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    out.push(1);
+                    i += 2;
+                } else {
+                    out.push(2);
+                    i += 1;
+                }
+            }
+            b'\n' => {
+                out.push(0);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+fn apply_line_endings(b: &mut cosmic_text::Buffer, start_line: usize, endings: &[u8]) {
+    if b.lines.len() < start_line + endings.len() {
+        return;
+    }
+    for (offset, &code) in endings.iter().enumerate() {
+        let le = match code {
+            1 => cosmic_text::LineEnding::CrLf,
+            2 => cosmic_text::LineEnding::Cr,
+            _ => cosmic_text::LineEnding::Lf,
+        };
+        let _ = b.lines[start_line + offset].set_ending(le);
+    }
+}
+
+/// Restore exact line endings in the cosmic-text buffer right after a
+/// single-view `undo`/`redo` and before `buffer_text()` is sampled.
+pub(super) fn restore_history_endings(core: &CodeEditorCore, redo: bool) {
+    let target = {
+        let mc = core.multi_cursors.lock().unwrap();
+        let entry = if redo {
+            mc.redo_meta.last()
+        } else {
+            mc.undo_meta.last()
+        };
+        entry.map(|e| {
+            let endings = if redo {
+                &e.after_endings
+            } else {
+                &e.before_endings
+            };
+            (e.start_line, endings.clone())
+        })
+    };
+    let Some((start_line, endings)) = target else {
+        return;
+    };
+    if endings.iter().all(|&code| code == 0) {
+        return;
+    }
+    core.editor_lock().with_buffer_mut(|b| {
+        apply_line_endings(b, start_line, &endings);
+    });
+}
+
 /// Restore or clear multi-cursor state after an undo (`redo = false`) or redo (`redo = true`).
 pub(crate) fn sync_after_history(core: &CodeEditorCore, redo: bool) {
     let restored = {
@@ -566,6 +641,8 @@ pub(crate) fn apply_multi_edits(
     }
 
     let deleted = old_text[first_start..last_end].to_owned();
+    let before_endings = collect_line_endings(&deleted);
+    let after_endings = collect_line_endings(&spliced);
     let old_li = LineIndex::build(&old_text);
     let (sl, sc) = byte_to_line_col_0(&old_text, &old_li, first_start);
     let (el, ec) = byte_to_line_col_0(&old_text, &old_li, last_end);
@@ -584,6 +661,9 @@ pub(crate) fn apply_multi_edits(
         editor.set_cursor(start_cur);
         if !buf_insert.is_empty() {
             editor.insert_string(&buf_insert, None);
+        }
+        if after_endings.iter().any(|&code| code != 0) {
+            editor.with_buffer_mut(|b| apply_line_endings(b, sl, &after_endings));
         }
         let _ = editor.finish_change();
         editor.with_buffer_mut(|b| {
@@ -629,6 +709,9 @@ pub(crate) fn apply_multi_edits(
         mc.undo_meta.push(HistorySelectionMeta {
             before: before_sels,
             after: after_sels.clone(),
+            start_line: sl,
+            before_endings,
+            after_endings,
         });
         if mc.undo_meta.len() > MAX_HISTORY_META {
             let drop_n = mc.undo_meta.len() - MAX_HISTORY_META;
@@ -1710,5 +1793,66 @@ mod tests {
 
         let _ = call(skey, json!({"v":1,"action":"view_unbind","view_id":vid2}));
         let _ = m5::document_close(pkey);
+    }
+
+    #[test]
+    fn m7_mc_crlf_single_view_undo_redo() {
+        let _g = super::super::REGISTRY_TEST_LOCK.lock().unwrap();
+        let key = "m7-mc-crlf-sv";
+        let orig = "r1=foo\r\nr2=foo\r\nr3=foo\r\n";
+        let core = open_mc_doc(key, 207, 1, orig);
+        let li = LineIndex::build(orig);
+        let _ = apply_selections(&core, orig, &li, SelectionRange::new(3, 6), vec![]);
+
+        let r = call(
+            key,
+            json!({"v":1,"action":"mc_select_all","doc_id":207,"gen":1}),
+        );
+        assert_eq!(r["status"], "ok");
+        assert_eq!(r["cursor_count"], 3);
+
+        let mut fs = FontSystem::new();
+        let mut clip = NullClipboard;
+        core.handle_input(
+            &mut fs,
+            EditorInput::KeyPressed {
+                key: EditorKey::Char('X'),
+                text: Some("X".into()),
+                modifiers: EditorModifiers::none(),
+            },
+            &mut clip,
+        );
+        let expected = "r1=X\r\nr2=X\r\nr3=X\r\n";
+        assert_eq!(core.text(), expected);
+
+        let ctrl = EditorModifiers {
+            control: true,
+            shift: false,
+            alt: false,
+            logo: false,
+        };
+        core.handle_input(
+            &mut fs,
+            EditorInput::KeyPressed {
+                key: EditorKey::Char('z'),
+                text: None,
+                modifiers: ctrl,
+            },
+            &mut clip,
+        );
+        assert_eq!(core.text(), orig);
+
+        core.handle_input(
+            &mut fs,
+            EditorInput::KeyPressed {
+                key: EditorKey::Char('y'),
+                text: None,
+                modifiers: ctrl,
+            },
+            &mut clip,
+        );
+        assert_eq!(core.text(), expected);
+
+        let _ = m5::document_close(key);
     }
 }
