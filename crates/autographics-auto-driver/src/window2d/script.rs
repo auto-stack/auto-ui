@@ -45,6 +45,7 @@ impl Window2dSession {
             match action {
                 Game2dAction::AdvanceTicks { .. } | Game2dAction::QueueCommand(_)
                 | Game2dAction::Pause | Game2dAction::Resume | Game2dAction::SingleStep
+                | Game2dAction::WorldPointer { .. }
                 | Game2dAction::ResetSession => return Err("action requires simulation.mode = fixed_v1".into()),
                 Game2dAction::Move { dx, dy, steps, dt } => {
                     for _ in 0..*steps {

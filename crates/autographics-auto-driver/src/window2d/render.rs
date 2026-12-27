@@ -69,6 +69,7 @@ impl Window2dSession {
                     .map_err(|e| format!("MultiMesh2dPipeline: {e}"))?,
             );
         }
+        let ents = self.with_world_visuals(ents, &renderer)?;
         let trampler = ppos_opt.map(|[x, y]| {
             let pressure = (1.0 - self.player_elev.z / 0.45).clamp(0.0, 1.0);
             [x, y, 0.9, 0.32 * pressure]

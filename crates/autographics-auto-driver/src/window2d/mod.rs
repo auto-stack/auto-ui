@@ -113,7 +113,9 @@ pub use shadows::*;
 mod render;
 mod schema;
 mod fixed;
-pub use fixed::{FixedCommand, FixedRecording, FixedReport, Simulation2dConfig};
+mod world_display;
+pub use world_display::WorldDisplayConfig;
+pub use fixed::{FixedCommand, FixedRecording, FixedReport, Simulation2dConfig, WorldInputConfig, WorldPointer};
 mod script;
 pub(crate) mod script3_host;
 mod script_cmd;
@@ -1604,6 +1606,7 @@ impl Window2dSession {
         session.dispatch_node_scripts("ready", "", 0)?;
         session.refresh_trades();
         session.rebuild_meadow();
+        session.init_world_input()?;
         Ok(session)
     }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use agp::assets::PckAssetSource;
 use agp::input2d::{default_gamepad_backend, GamepadBackend};
 use agp::renderer::{GpuDevice, WindowTarget};
-use autographics_auto_driver::window2d::{Game2dAction, Window2dSession};
+use autographics_auto_driver::window2d::{Game2dAction, Window2dSession, WorldPointer};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -147,10 +147,14 @@ fn finish_fixed(session: &Window2dSession, args: &CliArgs) -> Result<(), String>
         }
         if args.window {
             if let Some(path) = &args.report {
-                let report = serde_json::json!({
+                let mut report = serde_json::json!({
                     "fixed": fixed,
                     "ui_actions_triggered": session.ui_actions_triggered,
                 });
+                if session.has_world_input() {
+                    let c = &session.cam;
+                    report["camera_rect"] = serde_json::json!([c.left, c.top, c.width, c.height]);
+                }
                 write_json(path, &report)?;
             }
         }
@@ -186,6 +190,7 @@ impl ApplicationHandler for Window2dApp {
             ));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         let size = window.inner_size();
+        self.session.world_resize([size.width, size.height]);
         let gpu = GpuDevice::new().expect("GpuDevice");
         let target = WindowTarget::new(&gpu, Arc::clone(&window), size.width.max(1), size.height.max(1))
             .expect("WindowTarget");
@@ -197,6 +202,45 @@ impl ApplicationHandler for Window2dApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let before = self.session.fixed_clock_state();
+        if self.session.has_world_input() {
+            use WorldPointer as P;
+            let pointer = match &event {
+                WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. }
+                    | WindowEvent::ScaleFactorChanged { .. } => {
+                    let _ = self.session.world_pointer(P::Leave);
+                    None
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.cursor_pos = [position.x as f32, position.y as f32];
+                    if self.focused { self.session.ui_hover(self.cursor_pos); }
+                    Some(P::Move { position: self.cursor_pos })
+                }
+                WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+                    (MouseButton::Left, ElementState::Pressed) => Some(P::LeftDown),
+                    (MouseButton::Left, ElementState::Released) => Some(P::LeftUp),
+                    (MouseButton::Middle, ElementState::Pressed) => Some(P::MiddleDown),
+                    (MouseButton::Middle, ElementState::Released) => Some(P::MiddleUp),
+                    (MouseButton::Right, ElementState::Pressed) => Some(P::Cancel),
+                    _ => return,
+                },
+                WindowEvent::MouseWheel { delta, .. } => Some(P::Wheel { lines: match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 120.0,
+                }}),
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.physical_key == PhysicalKey::Code(KeyCode::Escape) => Some(P::Cancel),
+                _ => None,
+            };
+            if let Some(input) = pointer {
+                if self.focused {
+                    if let Err(e) = self.session.world_pointer(input) { eprintln!("{e}"); }
+                    if before != self.session.fixed_clock_state() {
+                        self.last_tick = std::time::Instant::now();
+                    }
+                }
+                return;
+            }
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(focused) => self.focused = focused,
@@ -385,6 +429,7 @@ impl ApplicationHandler for Window2dApp {
             }
             WindowEvent::Resized(size) => {
                 self.session.viewport = [size.width.max(16), size.height.max(16)];
+                self.session.world_resize([size.width, size.height]);
                 if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
                     let _ = target.handle_resize(gpu, size.width, size.height);
                 }
