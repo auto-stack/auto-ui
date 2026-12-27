@@ -1537,6 +1537,49 @@ impl EditSession {
                     collapsed: false,
                 });
         }
+        // AC-03: Never drop members that did not fit on the current viewport;
+        // materialize them as Shortcut objects at deterministic overflow slots
+        // so `adapt_sheet_for_grid` preserves them in `staged` and restores
+        // them cleanly once grid space is available.
+        let overflow_base_col = self.cols.max(1);
+        for (idx, app_id) in preview.staged.iter().enumerate() {
+            let mut oid = format!("shortcut:{app_id}");
+            let mut suffix = 2usize;
+            while self.draft.objects.contains_key(&oid) {
+                oid = format!("shortcut:{app_id}#{suffix}");
+                suffix += 1;
+            }
+            self.draft.objects.insert(
+                oid.clone(),
+                DesktopObject {
+                    id: oid.clone(),
+                    kind: ObjectKind::Shortcut,
+                    source_ref: app_id.clone(),
+                    instance_id: format!("inst-{oid}"),
+                    config: ObjectConfig {
+                        title: app_id.clone(),
+                        bounds: SpanBounds::shortcut(),
+                        ..Default::default()
+                    },
+                    grant_ref: None,
+                    all_workspaces: false,
+                },
+            );
+            self.draft
+                .sheets
+                .get_mut(&self.sheet_key)
+                .unwrap()
+                .placements
+                .push(Placement {
+                    object_id: oid,
+                    col: overflow_base_col + idx,
+                    row: 0,
+                    w: 1,
+                    h: 1,
+                    locked: false,
+                    collapsed: false,
+                });
+        }
         Ok(preview)
     }
 
@@ -1707,6 +1750,7 @@ pub struct FolderListing {
 pub enum FolderProxyError {
     DesktopDirForbidden,
     PathEscapeForbidden,
+    IdentityMismatch,
     NotADirectory,
     GrantNotFound,
     Io(String),
@@ -1965,6 +2009,13 @@ pub fn resolve_folder_entry_readonly(
     }
     let root = fs::canonicalize(&grant.canonical_root)
         .map_err(|e| FolderProxyError::Io(e.to_string()))?;
+    // §5.3: Re-verify directory identity (dev, ino) & readability on every access.
+    if grant.dev != 0 || grant.ino != 0 {
+        let (dev, ino) = dir_identity(&root)?;
+        if dev != grant.dev || ino != grant.ino {
+            return Err(FolderProxyError::IdentityMismatch);
+        }
+    }
     let candidate = root.join(rel);
     let canon = fs::canonicalize(&candidate).map_err(|e| FolderProxyError::Io(e.to_string()))?;
     if !canon.starts_with(&root) {
@@ -2653,6 +2704,37 @@ fn merge_disjoint_or_conflict(
         }
         merged.dock_pinned = cand.dock_pinned.clone();
     }
+    if cand.single_click_open != base.single_click_open {
+        if disk.single_click_open != base.single_click_open
+            && disk.single_click_open != cand.single_click_open
+        {
+            return Err(PersistError::RevisionConflict {
+                expected: base.revision,
+                actual: disk.revision,
+            });
+        }
+        merged.single_click_open = cand.single_click_open;
+    }
+    if cand.hidden_ids != base.hidden_ids {
+        if disk.hidden_ids != base.hidden_ids && disk.hidden_ids != cand.hidden_ids {
+            return Err(PersistError::RevisionConflict {
+                expected: base.revision,
+                actual: disk.revision,
+            });
+        }
+        merged.hidden_ids = cand.hidden_ids.clone();
+    }
+    if cand.keep_legacy_order_used != base.keep_legacy_order_used {
+        if disk.keep_legacy_order_used != base.keep_legacy_order_used
+            && disk.keep_legacy_order_used != cand.keep_legacy_order_used
+        {
+            return Err(PersistError::RevisionConflict {
+                expected: base.revision,
+                actual: disk.revision,
+            });
+        }
+        merged.keep_legacy_order_used = cand.keep_legacy_order_used;
+    }
 
     // Merge objects key-by-key.
     let all_obj_keys: BTreeSet<String> = base
@@ -3118,5 +3200,104 @@ mod tests {
             }
             other => panic!("expected backup recovery, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn f03_dissolve_on_crowded_grid_preserves_staged_members() {
+        let mut doc = DesktopLayoutDoc::default();
+        let key = LayoutKey::new("u", 1, "narrow", "");
+        doc.ensure_sheet(&key, None);
+        let sheet_key = key.encode();
+        let mut sess = EditSession::start(&doc, sheet_key.clone(), 2, 2);
+        let showcase_id = "showcase:crowded".to_string();
+        sess.create_app_showcase(
+            showcase_id.clone(),
+            "Crowded".into(),
+            0,
+            0,
+            2,
+            2,
+            vec![
+                "011-calculator".into(),
+                "012-clock".into(),
+                "013-todo".into(),
+                "015-notes".into(),
+                "014-weather".into(),
+                "020-music-player".into(),
+            ],
+        )
+        .expect("create showcase");
+        let preview = sess.commit_dissolve(&showcase_id).expect("dissolve");
+        assert_eq!(preview.placed.len(), 4);
+        assert_eq!(preview.staged.len(), 2);
+        let committed = sess.finish().expect("finish");
+        let sheet = committed.sheets.get(&sheet_key).unwrap();
+        // All 6 members must exist as shortcuts — zero lost!
+        assert_eq!(sheet.placements.len(), 6);
+        let narrow = adapt_sheet_for_grid(sheet, 2, 2);
+        assert_eq!(narrow.visible.len(), 4);
+        assert_eq!(narrow.staged.len(), 2);
+        let wide = adapt_sheet_for_grid(sheet, 10, 4);
+        assert_eq!(wide.visible.len(), 6);
+        assert_eq!(wide.staged.len(), 0);
+    }
+
+    #[test]
+    fn f03_resolve_folder_entry_rejects_inode_swap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop = tmp.path().join("Desktop");
+        let folder = tmp.path().join("Docs");
+        let replacement = tmp.path().join("DocsNew");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), b"orig").unwrap();
+
+        let grant = authorize_folder_grant("g1".into(), &folder, &desktop).unwrap();
+        assert!(resolve_folder_entry_readonly(&grant, "a.txt").is_ok());
+
+        // Swap directory at same path -> new inode must be rejected.
+        fs::rename(&folder, &replacement).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), b"swapped").unwrap();
+        let err = resolve_folder_entry_readonly(&grant, "a.txt");
+        assert_eq!(err, Err(FolderProxyError::IdentityMismatch));
+    }
+
+    #[test]
+    fn f04_merge_disjoint_preserves_and_conflicts_top_level_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LayoutStore::new(tmp.path().join("desktop-layout.json"));
+        let base = store
+            .save_checked(
+                &DesktopLayoutDoc::default(),
+                &DesktopLayoutDoc::default(),
+                WriteFault::None,
+            )
+            .unwrap();
+
+        let mut w1 = base.clone();
+        w1.single_click_open = true;
+        let rev2 = store.save_checked(&base, &w1, WriteFault::None).unwrap();
+        assert!(rev2.single_click_open);
+
+        // Disjoint concurrent edit to hidden_ids + keep_legacy_order_used against stale base merges cleanly.
+        let mut w2 = base.clone();
+        w2.hidden_ids.push("015-notes".into());
+        w2.keep_legacy_order_used = true;
+        let rev3 = store.save_checked(&base, &w2, WriteFault::None).unwrap();
+        assert!(rev3.single_click_open);
+        assert_eq!(rev3.hidden_ids, vec!["015-notes".to_string()]);
+        assert!(rev3.keep_legacy_order_used);
+
+        // Conflicting concurrent edit to hidden_ids against stale base is rejected.
+        let mut w3 = base.clone();
+        w3.hidden_ids.push("011-calculator".into());
+        assert_eq!(
+            store.save_checked(&base, &w3, WriteFault::None),
+            Err(PersistError::RevisionConflict {
+                expected: base.revision,
+                actual: rev3.revision,
+            })
+        );
     }
 }
