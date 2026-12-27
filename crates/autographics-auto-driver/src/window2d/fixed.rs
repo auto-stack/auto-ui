@@ -633,6 +633,10 @@ impl Window2dSession {
     }
 
     pub(super) fn fixed_ui_action(&mut self, action: &str) -> Result<(), String> {
+        if action.is_empty() && self.has_world_input() {
+            // Focus-only widgets have no simulation command.
+            return Ok(());
+        }
         if action == "close_modal" {
             if let Some(tree) = &mut self.ui_tree {
                 if let Some(id) = tree.active_modal().map(|m| m.id.clone()) {

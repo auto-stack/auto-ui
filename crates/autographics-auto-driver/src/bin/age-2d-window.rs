@@ -227,8 +227,11 @@ impl ApplicationHandler for Window2dApp {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 120.0,
                 }}),
-                WindowEvent::KeyboardInput { event, .. }
-                    if event.physical_key == PhysicalKey::Code(KeyCode::Escape) => Some(P::Cancel),
+                WindowEvent::KeyboardInput { event, is_synthetic, .. }
+                    if event.physical_key == PhysicalKey::Code(KeyCode::Escape) => {
+                    if *is_synthetic || event.repeat || event.state != ElementState::Pressed { return; }
+                    Some(P::Cancel)
+                }
                 _ => None,
             };
             if let Some(input) = pointer {
