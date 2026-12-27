@@ -24,6 +24,10 @@ use agp::render2d::tileset::is_safe_relative;
 
 use super::schema::AutoScript2dConfig;
 
+#[path = "fixed_vm.rs"]
+mod fixed_vm;
+pub(super) use fixed_vm::FixedVm;
+
 const STANDARD_SCRIPT_HOOKS: &[&str] = &[
     "on_ready",
     "on_update_dx",
@@ -150,6 +154,8 @@ impl AutoScript2dHost {
                 &ns.on_signal,
                 &ns.on_ui_action,
                 &ns.on_tile_click,
+                &ns.on_fixed_command,
+                &ns.on_fixed_tick,
                 &ns.on_interact,
                 &ns.on_timer,
                 &ns.on_area_enter,

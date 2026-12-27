@@ -9,6 +9,21 @@ impl Window2dSession {
         actions: &[Game2dAction],
         out_dir: &Path,
     ) -> Result<Game2dReport, String> {
+        let report = self.run_script_report(gpu, actions, out_dir)?;
+        match self.fixed_error() {
+            Some(message) => Err(message.to_owned()),
+            None => Ok(report),
+        }
+    }
+
+    /// For diagnostic front ends that must save a failure report before exiting.
+    /// Inspect fixed.error before declaring the run successful.
+    pub fn run_script_report(
+        &mut self,
+        gpu: &GpuDevice,
+        actions: &[Game2dAction],
+        out_dir: &Path,
+    ) -> Result<Game2dReport, String> {
         fs::create_dir_all(out_dir)
             .map_err(|e| format!("game2d.out: {}: {e}", out_dir.display()))?;
         let mut target = OffscreenTarget::new(gpu, self.viewport[0], self.viewport[1])
@@ -20,7 +35,17 @@ impl Window2dSession {
         }
 
         for action in actions {
+            if self.is_fixed() && !matches!(action, Game2dAction::Capture { .. }) {
+                // Preserve the failed step's diagnostic for the CLI before exiting.
+                if self.run_fixed_action(action).is_err() {
+                    break;
+                }
+                continue;
+            }
             match action {
+                Game2dAction::AdvanceTicks { .. } | Game2dAction::QueueCommand(_)
+                | Game2dAction::Pause | Game2dAction::Resume | Game2dAction::SingleStep
+                | Game2dAction::ResetSession => return Err("action requires simulation.mode = fixed_v1".into()),
                 Game2dAction::Move { dx, dy, steps, dt } => {
                     for _ in 0..*steps {
                         self.step_player(*dx, *dy, *dt)?;
@@ -910,6 +935,7 @@ impl Window2dSession {
             .map(|m| m.id.clone())
             .collect();
         Ok(Game2dReport {
+            fixed: self.fixed_report(),
             title: self.title.clone(),
             raw_solid_tiles: self.raw_solid_tiles,
             merged_collider_count: self.merged_collider_count,
@@ -1054,7 +1080,7 @@ impl Window2dSession {
             baked_nav_polys: self.baked_nav_polys.len(),
             baked_occluder_polys: self.baked_occluder_polys.len(),
             scene_tile_instances: self.scene_tile_instances.len(),
-            script_loaded: self.auto_script.is_some(),
+            script_loaded: self.auto_script.is_some() || self.is_fixed(),
             script_module_count: self.auto_script.as_ref().map_or(0, |s| s.module_count()),
             script_entry_count: self.auto_script.as_ref().map_or(0, |s| s.entry_count()),
             script_ticks: self.script_ticks,
@@ -1137,8 +1163,8 @@ impl Window2dSession {
             loot_collected_count: self.loot_collected_count,
             mine_floor: self.mine_floor,
             script_kv: self.script_kv.clone(),
-            last_script_error: self.last_script_error.clone(),
-            script_error_count: self.script_error_count,
+            last_script_error: self.fixed_error().map(str::to_owned).or_else(|| self.last_script_error.clone()),
+            script_error_count: self.script_error_count + if self.fixed_error().is_some() { 1 } else { 0 },
             minimap_rendered: self.minimap_rendered,
             unified_ysort_items: self.unified_ysort_items,
             ui_drag_swaps: self.ui_drag_swaps,

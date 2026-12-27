@@ -23,6 +23,8 @@ struct CliArgs {
     out_dir: Option<PathBuf>,
     report: Option<PathBuf>,
     window: bool,
+    record: Option<PathBuf>,
+    replay: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -33,6 +35,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut out_dir = None;
     let mut report = None;
     let mut window = false;
+    let mut record = None;
+    let mut replay = None;
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -42,6 +46,8 @@ fn parse_args() -> Result<CliArgs, String> {
             "--out-dir" => out_dir = Some(PathBuf::from(args.next().ok_or("missing --out-dir")?)),
             "--report" => report = Some(PathBuf::from(args.next().ok_or("missing --report")?)),
             "--window" => window = true,
+            "--record" => record = Some(PathBuf::from(args.next().ok_or("missing --record")?)),
+            "--replay" => replay = Some(PathBuf::from(args.next().ok_or("missing --replay")?)),
             other => return Err(format!("unknown flag: {other}")),
         }
     }
@@ -50,7 +56,12 @@ fn parse_args() -> Result<CliArgs, String> {
         return Err("cannot pass both --project and --pck".into());
     }
 
+    if replay.is_some() && (window || script.is_some()) {
+        return Err("--replay cannot be combined with --window or --script".into());
+    }
     Ok(CliArgs {
+        record,
+        replay,
         project,
         pck,
         script,
@@ -61,7 +72,16 @@ fn parse_args() -> Result<CliArgs, String> {
 }
 
 fn run_headless_with_session(mut session: Window2dSession, args: &CliArgs) -> Result<(), String> {
-    let actions: Vec<Game2dAction> = if let Some(path) = &args.script {
+    let actions: Vec<Game2dAction> = if let Some(path) = &args.replay {
+        let data = fs::read(path).map_err(|e| format!("read replay {}: {e}", path.display()))?;
+        let recording = serde_json::from_slice(&data).map_err(|e| format!("parse replay: {e}"))?;
+        if let Err(e) = session.replay_fixed(recording) {
+            if session.fixed_error().is_none() {
+                return Err(e);
+            }
+        }
+        Vec::new()
+    } else if let Some(path) = &args.script {
         let bytes = fs::read(path).map_err(|e| format!("read script {}: {e}", path.display()))?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse script: {e}"))?
     } else if let Ok(bytes) = session.read_asset_bytes("actions.json") {
@@ -89,7 +109,7 @@ fn run_headless_with_session(mut session: Window2dSession, args: &CliArgs) -> Re
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("create out_dir {}: {e}", out_dir.display()))?;
     let gpu = GpuDevice::new().map_err(|e| format!("GpuDevice: {e}"))?;
-    let report = session.run_script(&gpu, &actions, &out_dir)?;
+    let report = session.run_script_report(&gpu, &actions, &out_dir)?;
     let report_json =
         serde_json::to_string_pretty(&report).map_err(|e| format!("serialize report: {e}"))?;
     let report_path = args
@@ -103,6 +123,37 @@ fn run_headless_with_session(mut session: Window2dSession, args: &CliArgs) -> Re
     fs::write(&report_path, &report_json)
         .map_err(|e| format!("write report {}: {e}", report_path.display()))?;
     println!("{report_json}");
+    finish_fixed(&session, args)
+}
+
+fn write_json(path: &std::path::Path, data: &impl serde::Serialize) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
+    fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn finish_fixed(session: &Window2dSession, args: &CliArgs) -> Result<(), String> {
+    if let Some(fixed) = session.fixed_report() {
+        if let Some(path) = &args.record {
+            if !fixed.error.as_ref().is_some_and(|e| e.hook == "input") {
+                write_json(path, &fixed.recording)?;
+            }
+        }
+        if args.window {
+            if let Some(path) = &args.report {
+                let report = serde_json::json!({
+                    "fixed": fixed,
+                    "ui_actions_triggered": session.ui_actions_triggered,
+                });
+                write_json(path, &report)?;
+            }
+        }
+        if let Some(err) = fixed.error {
+            return Err(err.message);
+        }
+    }
     Ok(())
 }
 
@@ -114,6 +165,8 @@ struct Window2dApp {
     gamepad: Box<dyn GamepadBackend>,
     last_tick: std::time::Instant,
     cursor_pos: [f32; 2],
+    focused: bool,
+    fault_shown: bool,
 }
 
 impl ApplicationHandler for Window2dApp {
@@ -139,8 +192,19 @@ impl ApplicationHandler for Window2dApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let before = self.session.fixed_clock_state();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => self.focused = focused,
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. }
+                if self.session.is_fixed() =>
+            {
+                if self.focused && state == ElementState::Pressed {
+                    if let Err(e) = self.session.ui_click(self.cursor_pos) {
+                        eprintln!("{e}");
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = [position.x as f32, position.y as f32];
                 self.session.ui_pointer_move(self.cursor_pos);
@@ -188,13 +252,33 @@ impl ApplicationHandler for Window2dApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
-                if dy.abs() > 0.01 && !self.session.ui_scroll(self.cursor_pos, dy) {
+                if dy.abs() > 0.01 && !self.session.ui_scroll(self.cursor_pos, dy) && !self.session.is_fixed() {
                     let next = if dy > 0.0 {
                         (self.session.hotbar_slot + 8) % 9
                     } else {
                         (self.session.hotbar_slot + 1) % 9
                     };
                     self.session.select_hotbar(next);
+                }
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } if self.session.is_fixed() => {
+                if !self.focused || event.repeat || is_synthetic || event.state != ElementState::Pressed {
+                    return;
+                }
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    let result = match code {
+                        KeyCode::Tab => { self.session.ui_focus_move([1, 0]); Ok(()) }
+                        KeyCode::Enter => self.session.ui_confirm().map(|_| ()),
+                        _ => {
+                            let raw = format!("{code:?}");
+                            let key = raw.strip_prefix("Digit").or_else(|| raw.strip_prefix("Key"))
+                                .unwrap_or(&raw).to_ascii_lowercase();
+                            self.session.fixed_key(&format!("key_{key}"))
+                        }
+                    };
+                    if let Err(e) = result {
+                        eprintln!("{e}");
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -303,22 +387,39 @@ impl ApplicationHandler for Window2dApp {
             }
             WindowEvent::RedrawRequested => {
                 let now = std::time::Instant::now();
-                let dt = (now - self.last_tick).as_secs_f32().clamp(0.0, 0.05);
+                let elapsed = now - self.last_tick;
+                let dt = elapsed.as_secs_f32().clamp(0.0, 0.05);
                 self.last_tick = now;
 
-                self.session.input_state.set_gamepad(self.gamepad.poll());
-                self.session.input_state.step(dt);
-                if self.session.input_state.is_action_just_pressed("hot_reload") {
-                    let _ = self.session.hot_reload();
+                if self.session.is_fixed() {
+                    if self.session.fixed_error().is_none() {
+                        if let Err(e) = self.session.feed_fixed(elapsed) {
+                            eprintln!("{e}");
+                        }
+                    }
+                    let error = self.session.fixed_error();
+                    if self.fault_shown != error.is_some() {
+                        self.fault_shown = error.is_some();
+                        if let Some(win) = &self.window {
+                            let status = error.unwrap_or(&self.session.title);
+                            win.set_title(&format!("AGE 2D — {status}"));
+                        }
+                    }
+                } else {
+                    self.session.input_state.set_gamepad(self.gamepad.poll());
+                    self.session.input_state.step(dt);
+                    if self.session.input_state.is_action_just_pressed("hot_reload") {
+                        let _ = self.session.hot_reload();
+                    }
+                    if self.session.input_state.consume_buffered("jump") {
+                        self.session.jump(None);
+                    }
+                    let mv = self
+                        .session
+                        .input_state
+                        .get_vector("move_left", "move_right", "move_up", "move_down");
+                    let _ = self.session.step_fixed(dt, mv, false);
                 }
-                if self.session.input_state.consume_buffered("jump") {
-                    self.session.jump(None);
-                }
-                let mv = self
-                    .session
-                    .input_state
-                    .get_vector("move_left", "move_right", "move_up", "move_down");
-                let _ = self.session.step_fixed(dt, mv, false);
 
                 if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
                     let format = target.format();
@@ -332,6 +433,9 @@ impl ApplicationHandler for Window2dApp {
             }
             _ => {}
         }
+        if before != self.session.fixed_clock_state() {
+            self.last_tick = std::time::Instant::now();
+        }
     }
 }
 
@@ -344,12 +448,12 @@ fn resolve_session_and_mode(args: &CliArgs) -> Result<(Window2dSession, bool), S
     }
     let exe = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     if let Some(embedded) = PckAssetSource::from_embedded_exe(&exe)? {
-        let open_window = args.window || (args.script.is_none() && args.out_dir.is_none() && args.report.is_none());
+        let open_window = args.window || (args.replay.is_none() && args.script.is_none() && args.out_dir.is_none() && args.report.is_none());
         return Ok((Window2dSession::load_embedded_pck(embedded)?, open_window));
     }
     if let Some(dir) = exe.parent() {
         if dir.join("project.json").is_file() {
-            let open_window = args.window || (args.script.is_none() && args.out_dir.is_none() && args.report.is_none());
+            let open_window = args.window || (args.replay.is_none() && args.script.is_none() && args.out_dir.is_none() && args.report.is_none());
             return Ok((Window2dSession::load(dir)?, open_window));
         }
     }
@@ -371,7 +475,12 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if (args.replay.is_some() || args.record.is_some()) && !session.is_fixed() {
+        eprintln!("error: --replay and --record require simulation.mode = fixed_v1");
+        std::process::exit(2);
+    }
     if open_window {
+        session.set_fixed_diagnostics(args.record.is_some(), args.report.is_some());
         session.enable_hardware_audio();
         let event_loop = EventLoop::new().expect("EventLoop");
         let mut app = Window2dApp {
@@ -382,8 +491,14 @@ fn main() {
             gamepad: default_gamepad_backend(),
             last_tick: std::time::Instant::now(),
             cursor_pos: [0.0, 0.0],
+            focused: true,
+            fault_shown: false,
         };
         event_loop.run_app(&mut app).expect("run_app");
+        if let Err(e) = finish_fixed(&app.session, &args) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
     } else if let Err(e) = run_headless_with_session(session, &args) {
         eprintln!("error: {e}");
         std::process::exit(1);

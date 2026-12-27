@@ -112,6 +112,8 @@ pub use environment::*;
 pub use shadows::*;
 mod render;
 mod schema;
+mod fixed;
+pub use fixed::{FixedCommand, FixedRecording, FixedReport, Simulation2dConfig};
 mod script;
 pub(crate) mod script3_host;
 mod script_cmd;
@@ -460,6 +462,7 @@ pub struct Window2dSession {
     pub ui_drag_swaps: usize,
     pub fixed_accum_sec: f32,
     pub fixed_ticks: u64,
+    fixed: Option<fixed::FixedSimulation>,
     pub pending_platformer_jump: bool,
     pub node_kinematics: BTreeMap<String, NodeKinematics2d>,
     pub script_timers: BTreeMap<String, f32>,
@@ -553,6 +556,7 @@ impl Window2dSession {
                 doc.schema
             ));
         }
+        let fixed = fixed::FixedSimulation::load(source.as_ref(), &doc, &bytes)?;
         let current_map = doc.initial_map.clone().unwrap_or_else(|| "main".to_string());
         let initial_zone_doc = doc.zones.get(&current_map).cloned();
         let default_environment = doc.environment.unwrap_or_else(|| {
@@ -1157,6 +1161,7 @@ impl Window2dSession {
             })
             .collect();
         let auto_script = match &doc.auto_scripts {
+            _ if fixed.is_some() => None,
             Some(cfg) => Some(AutoScript2dHost::compile_from_source(source.as_ref(), cfg)?),
             None => None,
         };
@@ -1508,6 +1513,7 @@ impl Window2dSession {
             ui_drag_swaps: 0,
             fixed_accum_sec: 0.0,
             fixed_ticks: 0,
+            fixed,
             pending_platformer_jump: false,
             node_kinematics: BTreeMap::new(),
             script_timers: BTreeMap::new(),
@@ -1619,6 +1625,8 @@ impl Window2dSession {
             "signal" => b.on_signal.is_some(),
             "ui_action" => b.on_ui_action.is_some(),
             "tile_click" => b.on_tile_click.is_some(),
+            "fixed_command" => b.on_fixed_command.is_some(),
+            "fixed_tick" => b.on_fixed_tick.is_some(),
             "interact" => b.on_interact.is_some(),
             "timer" => b.on_timer.is_some(),
             "area_enter" => b.on_area_enter.is_some(),
@@ -1646,6 +1654,9 @@ impl Window2dSession {
     }
 
     pub fn hot_reload(&mut self) -> Result<ReloadDelta, String> {
+        if self.is_fixed() {
+            return Err("fixed_v1: reload requires a new session".into());
+        }
         if self.asset_source.root_path().is_none() {
             return Ok(ReloadDelta::default());
         }
@@ -1765,6 +1776,11 @@ impl Window2dSession {
         move_dir: [f32; 2],
         jump: bool,
     ) -> Result<(), String> {
+        if self.fixed.is_some() {
+            let elapsed = std::time::Duration::try_from_secs_f32(dt)
+                .map_err(|_| "fixed_v1: invalid elapsed time")?;
+            return self.feed_fixed(elapsed);
+        }
         const FIXED_DT: f32 = 1.0 / 60.0;
         if jump {
             self.jump(None);
@@ -2913,6 +2929,9 @@ impl Window2dSession {
     }
 
     pub fn dispatch_ui_action(&mut self, action: &str) -> Result<(), String> {
+        if self.fixed.is_some() {
+            return self.fixed_ui_action(action);
+        }
         self.end_trade_preview();
         self.ui_actions_triggered.push(action.to_string());
         if self.trades.is_some() && self.trade_action(action)? {
