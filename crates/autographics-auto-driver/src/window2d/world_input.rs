@@ -1,6 +1,6 @@
 //! Opt-in presentation controller. Only released construction anchors enter the simulation.
 use super::super::{
-    compute_stretch_viewport, TileMapV2Camera, UiTree2d, Window2dSession, WorldDisplayConfig,
+    compute_stretch_viewport, frame_uv, TileMapV2Camera, Window2dSession, WorldDisplayConfig,
 };
 use super::{FixedCommand, FixedSimulation, Input};
 use agp::gameplay2d::{ControlKind2d, UiRect2d};
@@ -180,6 +180,35 @@ impl FixedSimulation {
     }
 }
 
+// Intersect the entire pointer segment with a visible rectangle. Windows may
+// coalesce moves, so checking just the last sampled point misses narrow controls.
+fn crosses_ui(from: [f32; 2], to: [f32; 2], rect: UiRect2d, clip: Option<[f32; 4]>) -> bool {
+    let mut lo = [rect.x, rect.y];
+    let mut hi = [rect.x + rect.w, rect.y + rect.h];
+    if let Some([x, y, w, h]) = clip {
+        lo = [lo[0].max(x), lo[1].max(y)];
+        hi = [hi[0].min(x + w), hi[1].min(y + h)];
+    }
+    let (mut enter, mut exit) = (0.0_f32, 1.0_f32);
+    for axis in 0..2 {
+        if hi[axis] <= lo[axis] {
+            return false;
+        }
+        let delta = to[axis] - from[axis];
+        if delta == 0.0 {
+            if !(lo[axis]..=hi[axis]).contains(&from[axis]) {
+                return false;
+            }
+        } else {
+            let a = (lo[axis] - from[axis]) / delta;
+            let b = (hi[axis] - from[axis]) / delta;
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+        }
+    }
+    enter <= exit
+}
+
 impl Window2dSession {
     fn world_visible_fraction(&self) -> [f32; 4] {
         let [w, h] = self.viewport.map(|v| v.max(1) as f32);
@@ -222,8 +251,18 @@ impl Window2dSession {
         {
             return Err("world_input requires square grid and finite camera".into());
         }
-        let visible = self.world_visible_fraction();
-        world.clamp(&mut self.cam, [grid.tile_w, grid.tile_h], visible);
+        if let Some(display) = &world.config.display {
+            let image = self
+                .atlas_images
+                .get(&display.atlas)
+                .ok_or_else(|| format!("unknown world display atlas {}", display.atlas))?;
+            for rect in [display.built_rect, display.preview_rect] {
+                frame_uv(rect, image.width, image.height, false)
+                    .map_err(|e| format!("world display: {e}"))?;
+            }
+        }
+        // Script playback and a freshly opened desktop window use the same projection.
+        self.world_resize(self.viewport);
         Ok(())
     }
 
@@ -245,7 +284,7 @@ impl Window2dSession {
         world.clamp(&mut self.cam, [grid.tile_w, grid.tile_h], visible);
     }
 
-    fn world_ui_hit(&self, px: [f32; 2]) -> bool {
+    fn world_ui_hit(&self, px: [f32; 2], previous: Option<[f32; 2]>) -> bool {
         let Some(tree) = &self.ui_tree else {
             return false;
         };
@@ -253,22 +292,20 @@ impl Window2dSession {
             return true;
         }
         let (vp, point) = self.logical_ui_viewport_and_point(px);
+        let start = previous
+            .map(|p| self.logical_ui_viewport_and_point(p).1)
+            .unwrap_or(point);
         let layout = tree.compute_layout(vp);
-        UiTree2d::hit_test(&layout, point).is_some()
-            || layout
-                .tab_rects
-                .iter()
-                .any(|(_, _, _, r)| r.contains(point))
+        let hit = |r: &UiRect2d| crosses_ui(start, point, *r, None);
+        layout.focusables.iter().any(|(_, _, r)| hit(r))
+            || layout.tab_rects.iter().any(|(_, _, _, r)| hit(r))
             || layout.draw_order.iter().rev().any(|id| {
                 // Disabled and non-focusable controls are still painted. Their
                 // visible region consumes world input, but an empty panel does not.
-                if !layout.rects.get(id).is_some_and(|r| r.contains(point)) {
+                if !layout.rects.get(id).is_some_and(|r| {
+                    crosses_ui(start, point, *r, layout.clip_rects.get(id).copied())
+                }) {
                     return false;
-                }
-                if let Some(&[x, y, w, h]) = layout.clip_rects.get(id) {
-                    if !(UiRect2d { x, y, w, h }).contains(point) {
-                        return false;
-                    }
                 }
                 tree.find(id).is_some_and(|node| {
                     matches!(
@@ -290,8 +327,20 @@ impl Window2dSession {
         let world = f.world.as_mut().ok_or("world_input is disabled")?;
         if matches!(event, Cancel | Leave) {
             world.cancel(matches!(event, Leave));
+            if matches!(event, Cancel) {
+                if let Some(tree) = &mut self.ui_tree {
+                    if tree.has_focused_line_edit() {
+                        tree.focused_id = None;
+                    }
+                }
+            }
             return Ok(());
         }
+        let previous = if world.pan.is_some() || !world.stroke.anchors.is_empty() {
+            world.pointer
+        } else {
+            None
+        };
         if let Move { position } = event {
             if !position.into_iter().all(f32::is_finite) {
                 world.cancel(true);
@@ -316,7 +365,7 @@ impl Window2dSession {
             world.cancel(false);
             return Ok(());
         }
-        if self.world_ui_hit(px) {
+        if self.world_ui_hit(px, previous) {
             self.fixed
                 .as_mut()
                 .unwrap()

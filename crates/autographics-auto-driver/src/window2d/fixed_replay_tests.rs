@@ -340,6 +340,107 @@ fn world_drag_disabled_button_blocks_world_until_hidden() {
     assert_eq!(s.fixed_report().unwrap().trace[1].commands.len(), 1);
 }
 
+#[test]
+fn world_camera_startup_matches_window_and_validates_atlas() {
+    use WorldPointer::*;
+    let project = |p: &mut Value| {
+        p["simulation"]["world_input"] = json!({
+            "bounds":[-8,-8,24,24],"footprint":[2,2],"command":"add2",
+            "min_zoom":0.5,"max_zoom":4
+        });
+        p["viewport"] = json!([640, 240]);
+        p["base_viewport"] = json!([320, 240]);
+        p["stretch_mode"] = json!("canvas_items");
+        p["stretch_aspect"] = json!("keep");
+    };
+    let mut s = load(project, SCRIPT).unwrap();
+    for i in 0..2 {
+        assert_eq!([s.cam.left, s.cam.width], [-4., 16.]);
+        point(&mut s, &[cursor(200., 40.), LeftDown, LeftUp]);
+        s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+        let r = s.fixed_report().unwrap();
+        assert_eq!(r.trace[i].commands[0].arg, Some(129 * 256 + 129));
+        s.world_resize([640, 240]);
+    }
+    for atlas in ["missing", "a"] {
+        let err = load(
+            |p| {
+                project(p);
+                p["simulation"]["world_input"]["display"] = json!({
+                    "owner_prefix":"owner/","atlas":atlas,
+                    "built_rect":[0,0,16,16],"preview_rect":[9999,0,16,16]
+                });
+            },
+            SCRIPT,
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("world display"), "{err}");
+    }
+}
+
+#[test]
+fn world_drag_sparse_pointer_does_not_cross_ui() {
+    use WorldPointer::*;
+    let mut s = camera_probe();
+    for (a, b) in [(80., 240.), (240., 80.)] {
+        point(
+            &mut s,
+            &[cursor(a, 120.), LeftDown, cursor(b, 120.), LeftUp],
+        );
+    }
+    point(
+        &mut s,
+        &[cursor(80., 40.), LeftDown, cursor(240., 40.), LeftUp],
+    );
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    let r = s.fixed_report().unwrap();
+    assert!(!r.paused);
+    assert_eq!(
+        r.trace[0]
+            .commands
+            .iter()
+            .map(|c| c.arg)
+            .collect::<Vec<_>>(),
+        [2, 4, 6].map(|x| Some(129 * 256 + 128 + x))
+    );
+}
+
+#[test]
+fn world_drag_text_focus_blocks_until_cancel() {
+    use WorldPointer::*;
+    let mut s = load(
+        |p| {
+            p["simulation"]["world_input"] = json!({
+                "bounds":[-8,-8,24,24],"footprint":[2,2],"command":"add2",
+                "min_zoom":0.5,"max_zoom":4
+            });
+            p["ui_tree"] = json!({"root":{"id":"text","anchor":"center","focus_mode":"all",
+            "kind":{"type":"line_edit"}}});
+        },
+        SCRIPT,
+    )
+    .unwrap();
+    assert!(s.has_focused_line_edit());
+    point(
+        &mut s,
+        &[
+            cursor(160., 120.),
+            LeftDown,
+            LeftUp,
+            cursor(20., 40.),
+            Wheel { lines: 1. },
+            LeftDown,
+            LeftUp,
+        ],
+    );
+    assert_eq!(s.cam.height, 6.);
+    point(&mut s, &[Cancel, LeftDown, LeftUp]);
+    assert!(!s.has_focused_line_edit());
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    assert_eq!(s.fixed_report().unwrap().trace[0].commands.len(), 1);
+}
+
 fn probe() -> Window2dSession {
     load(|_| {}, SCRIPT).unwrap()
 }
