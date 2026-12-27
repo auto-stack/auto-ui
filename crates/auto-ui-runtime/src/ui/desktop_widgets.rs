@@ -53,9 +53,11 @@ pub struct MiniViewDescriptor {
     pub backend_available: bool,
 }
 
-/// Inspect a real compiled/source app entry for a valid `view mini` contract.
-/// Text scanning is only a candidate gate; unregistered apps, missing `view mini`,
-/// version mismatches, or unavailable backends return explicit rejection reasons.
+/// Inspect a real compiled/source app entry for a valid `view mini` contract
+/// using the real AutoUI dialect compiler (`auto_ui_dialect::UiParser` +
+/// `auto_ui_compiler::ui_ast::lower_ui`). Comments, string literals, syntax
+/// errors, unregistered apps, missing `view mini` named views, version
+/// mismatches, or unavailable backends are explicitly rejected.
 pub fn validate_mini_view_source(
     app_id: &str,
     registered_ids: &BTreeSet<String>,
@@ -75,16 +77,15 @@ pub fn validate_mini_view_source(
     let resolved_path = resolve_mini_source_path(source_path);
     let src = fs::read_to_string(&resolved_path)
         .map_err(|_| MiniRejectReason::MissingDeclaration)?;
-    if !has_view_mini_block(&src) {
-        return Err(MiniRejectReason::MissingDeclaration);
-    }
+    let compiled_meta = parse_compiled_mini_view(&resolved_path, &src)
+        .ok_or(MiniRejectReason::MissingDeclaration)?;
     if !backend_available {
         return Err(MiniRejectReason::BackendUnavailable(format!(
             "backend unavailable for {app_id}"
         )));
     }
     let span_w = parse_declared_span(&src).unwrap_or(2);
-    let (title, tab, declared_actions) = match app_id {
+    let (title, tab, mut declared_actions) = match app_id {
         "012-clock" => (
             "时钟".to_string(),
             "main".to_string(),
@@ -107,6 +108,11 @@ pub fn validate_mini_view_source(
         ),
         other => (other.to_string(), "main".to_string(), Vec::new()),
     };
+    for msg in compiled_meta {
+        if !declared_actions.contains(&msg) {
+            declared_actions.push(msg);
+        }
+    }
     Ok(MiniViewDescriptor {
         app_id: app_id.to_string(),
         title,
@@ -120,10 +126,42 @@ pub fn validate_mini_view_source(
     })
 }
 
+/// Parse the `.at` file through `auto_ui_dialect::UiParser` + `lower_ui` to
+/// verify that a real `widget` declares `named_views` containing `"mini"`,
+/// returning any `msg` variants declared on that widget.
+pub fn parse_compiled_mini_view(path: &Path, src: &str) -> Option<Vec<String>> {
+    use auto_host_runtime::session::CompilerSession;
+    use auto_ui_dialect::{UiDialect, UiParser, UiStmt};
+
+    let base_dir = path.parent().unwrap_or(Path::new("."));
+    let _ = auto_ui_compiler::design_tokens::recipe::prepare_style_recipe_imports(base_dir, src);
+    let mut parser = UiParser::from(src).with_session(CompilerSession::ui());
+    let ast = parser
+        .parse_domain(&UiDialect)
+        .map(auto_ui_dialect::UiCode)
+        .and_then(|ui| auto_ui_compiler::ui_ast::lower_ui(&ui).map(|l| l.ui))
+        .ok()?;
+    for stmt in ast.domain_stmts() {
+        if let UiStmt::WidgetDecl(w) = stmt {
+            if let Some((_, _vblock)) = w.named_views.iter().find(|(name, _)| name.as_str() == "mini") {
+                let msgs = w
+                    .messages
+                    .iter()
+                    .flat_map(|m| m.variants.iter().map(|v| v.name.to_string()))
+                    .collect::<Vec<_>>();
+                return Some(msgs);
+            }
+        }
+    }
+    None
+}
+
 pub fn resolve_mini_source_path(entry: &Path) -> PathBuf {
-    if let Ok(src) = fs::read_to_string(entry) {
-        if has_view_mini_block(&src) {
-            return entry.to_path_buf();
+    if entry.is_file() {
+        if let Ok(src) = fs::read_to_string(entry) {
+            if has_view_mini_block(&src) {
+                return entry.to_path_buf();
+            }
         }
     }
     if let Some(parent) = entry.parent() {
@@ -140,6 +178,10 @@ pub fn has_view_mini_block(src: &str) -> bool {
         let trimmed = line.trim();
         !trimmed.starts_with("//") && trimmed.starts_with("view mini") && trimmed.contains('{')
     })
+}
+
+pub fn local_tz_offset_secs() -> i32 {
+    chrono::Local::now().offset().local_minus_utc()
 }
 
 pub fn parse_declared_span(src: &str) -> Option<usize> {
@@ -243,6 +285,7 @@ pub struct ClockProvider {
     pub epoch_secs: i64,
     pub last_minute: i64,
     pub last_day: i64,
+    pub timer_active: bool,
     pub timer_running: bool,
     pub timer_remaining_s: u32,
     pub revision: u64,
@@ -257,6 +300,7 @@ impl ClockProvider {
             epoch_secs: now_epoch_secs,
             last_minute: local.div_euclid(60),
             last_day: local.div_euclid(86_400),
+            timer_active: false,
             timer_running: false,
             timer_remaining_s: 300,
             revision: 1,
@@ -281,6 +325,7 @@ impl ClockProvider {
                 self.timer_remaining_s = next;
                 if next == 0 {
                     self.timer_running = false;
+                    self.timer_active = false;
                 }
                 changed = true;
             }
@@ -293,8 +338,11 @@ impl ClockProvider {
 
     pub fn toggle_timer(&mut self) -> u64 {
         self.timer_running = !self.timer_running;
-        if self.timer_running && self.timer_remaining_s == 0 {
-            self.timer_remaining_s = 300;
+        if self.timer_running {
+            self.timer_active = true;
+            if self.timer_remaining_s == 0 {
+                self.timer_remaining_s = 300;
+            }
         }
         self.revision += 1;
         self.revision
@@ -302,6 +350,7 @@ impl ClockProvider {
 
     pub fn reset_timer(&mut self, seconds: u32) -> u64 {
         self.timer_running = false;
+        self.timer_active = false;
         self.timer_remaining_s = seconds;
         self.revision += 1;
         self.revision
@@ -390,20 +439,46 @@ impl Default for TodoStoreDoc {
     }
 }
 
-/// Shared Work-Items provider backed by an atomic file store (`work-items.fpack/1`
-/// single-source semantics; Desktop widget and Main Window read/write the exact
-/// same store and revision).
+/// Shared Work-Items provider backed by either a live `work-items.fpack/1`
+/// HTTP service (`AUTO_TODO_FP_URL`, e.g. `013-todo`'s managed backend on port
+/// `17815`) or an atomic single-source store file (`AUTO_TODO_WORK_ITEMS_FILE`).
+/// Desktop widget and Main Window read/write the exact same store and revision.
 #[derive(Debug, Clone)]
 pub struct TodoProvider {
     pub session_gen: u64,
     pub store_path: Option<PathBuf>,
+    pub fp_url: Option<String>,
+    pub fp_cred: String,
+    pub fp_scope: String,
     pub doc: TodoStoreDoc,
     pub receipts: BTreeMap<String, ActionReceipt>,
 }
 
 impl TodoProvider {
     pub fn open(store_path: Option<PathBuf>) -> Self {
-        let doc = if let Some(ref p) = store_path {
+        let fp_url = std::env::var("AUTO_TODO_FP_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        Self::open_with_fp(store_path, fp_url)
+    }
+
+    pub fn open_with_fp(store_path: Option<PathBuf>, fp_url: Option<String>) -> Self {
+        let fp_cred = std::env::var("AUTO_TODO_FP_CRED").unwrap_or_else(|_| "desktop-widget".into());
+        let fp_scope = std::env::var("AUTO_TODO_FP_SCOPE").unwrap_or_else(|_| "desktop:widget".into());
+        let mut provider = Self {
+            session_gen: 1,
+            store_path: store_path.clone(),
+            fp_url,
+            fp_cred,
+            fp_scope,
+            doc: TodoStoreDoc::default(),
+            receipts: BTreeMap::new(),
+        };
+        if provider.sync_from_fp().is_ok() {
+            return provider;
+        }
+        provider.doc = if let Some(ref p) = store_path {
             if let Ok(raw) = fs::read_to_string(p) {
                 serde_json::from_str::<TodoStoreDoc>(&raw).unwrap_or_default()
             } else {
@@ -414,15 +489,77 @@ impl TodoProvider {
         } else {
             TodoStoreDoc::default()
         };
-        Self {
-            session_gen: 1,
-            store_path,
-            doc,
-            receipts: BTreeMap::new(),
+        provider
+    }
+
+    /// Query the live `work-items.fpack/1` HTTP service (`POST /api/fp/v1/query`)
+    /// when `fp_url` is configured.
+    pub fn sync_from_fp(&mut self) -> Result<(), String> {
+        let Some(ref base) = self.fp_url else {
+            return Err("fp_url not configured".into());
+        };
+        let payload = serde_json::json!({
+            "cred": self.fp_cred,
+            "interface_version": "work-items.fpack/1",
+            "scope": self.fp_scope,
+        });
+        let resp = fp_http_post_json(base, "/api/fp/v1/query", &payload)?;
+        if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return Err(resp
+                .get("err_code")
+                .and_then(|v| v.as_str())
+                .unwrap_or("fp_query_failed")
+                .to_string());
         }
+        let mut items = Vec::new();
+        let mut max_rev = 1u64;
+        if let Some(arr) = resp.get("items").and_then(|v| v.as_array()) {
+            for entry in arr {
+                let id = entry
+                    .get("id")
+                    .map(|v| {
+                        v.as_str()
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| v.to_string())
+                    })
+                    .unwrap_or_default();
+                let title = entry
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let status = entry
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("todo");
+                let src_ref = entry
+                    .get("source_ref")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let rev = entry.get("rev").and_then(|v| v.as_u64()).unwrap_or(1);
+                max_rev = max_rev.max(rev);
+                items.push(TodoWorkItem {
+                    readonly: src_ref.starts_with("git:") || id.starts_with("git:"),
+                    id,
+                    title,
+                    done: status == "done",
+                });
+            }
+        }
+        if let Some(cur) = resp.get("current_rev").and_then(|v| v.as_u64()) {
+            if cur > 0 {
+                max_rev = max_rev.max(cur);
+            }
+        }
+        self.doc.items = items;
+        self.doc.revision = max_rev;
+        Ok(())
     }
 
     pub fn reload_from_disk(&mut self) {
+        if self.fp_url.is_some() && self.sync_from_fp().is_ok() {
+            return;
+        }
         if let Some(ref p) = self.store_path {
             if let Ok(raw) = fs::read_to_string(p) {
                 if let Ok(disk) = serde_json::from_str::<TodoStoreDoc>(&raw) {
@@ -451,6 +588,68 @@ impl TodoProvider {
                 committed_rev: prev.committed_rev,
                 mount_gen,
             };
+        }
+        if let Some(base) = self.fp_url.clone() {
+            if let Some(target_done) = self
+                .doc
+                .items
+                .iter()
+                .find(|i| i.id == item_id)
+                .map(|i| !i.done)
+            {
+                let item_id_json: serde_json::Value = item_id
+                    .parse::<i64>()
+                    .map(serde_json::Value::from)
+                    .unwrap_or_else(|_| serde_json::Value::from(item_id));
+                let payload = serde_json::json!({
+                    "cred": self.fp_cred,
+                    "interface_version": "work-items.fpack/1",
+                    "attempt_id": request_id,
+                    "operation_id": request_id,
+                    "scope": self.fp_scope,
+                    "item_id": item_id_json,
+                    "done": target_done,
+                    "expected_rev": expected_rev.unwrap_or(0),
+                });
+                if let Ok(resp) = fp_http_post_json(&base, "/api/fp/v1/set-done", &payload) {
+                    let ok = resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let replayed = resp
+                        .get("replayed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let committed_rev = resp
+                        .get("current_rev")
+                        .and_then(|v| v.as_u64())
+                        .filter(|r| *r > 0)
+                        .unwrap_or(self.doc.revision);
+                    let status = if ok {
+                        if let Some(it) = self.doc.items.iter_mut().find(|i| i.id == item_id) {
+                            it.done = target_done;
+                        }
+                        self.doc.revision = committed_rev;
+                        if !replayed {
+                            self.doc.write_count += 1;
+                            ReceiptStatus::Applied
+                        } else {
+                            ReceiptStatus::DuplicateNoOp
+                        }
+                    } else {
+                        match resp.get("err_code").and_then(|v| v.as_str()).unwrap_or("") {
+                            "stale_revision" => ReceiptStatus::StaleRevision,
+                            other => ReceiptStatus::Rejected(other.to_string()),
+                        }
+                    };
+                    let rc = ActionReceipt {
+                        request_id: request_id.to_string(),
+                        provider_id: "013-todo".into(),
+                        status,
+                        committed_rev: self.doc.revision,
+                        mount_gen,
+                    };
+                    self.receipts.insert(request_id.to_string(), rc.clone());
+                    return rc;
+                }
+            }
         }
         if let Some(exp) = expected_rev {
             if exp != self.doc.revision {
@@ -547,12 +746,14 @@ pub struct MusicSnapshot {
 
 /// Single playback engine owner (`playback_instance_count == 1` strictly).
 /// Desktop widget, Activity Island, and Main Window all project the exact same
-/// track, second, queue, and engine instance.
+/// track, second, queue, and engine instance; scans real local audio files from
+/// `AUTO_MEDIA_ROOT` when configured and syncs session state to `session_path`.
 #[derive(Debug, Clone)]
 pub struct MusicProvider {
     pub session_gen: u64,
     pub playback_instance_id: String,
     pub playback_instance_count: usize,
+    pub session_path: Option<PathBuf>,
     pub queue: Vec<MusicTrack>,
     pub queue_index: usize,
     pub position_s: u32,
@@ -562,13 +763,30 @@ pub struct MusicProvider {
     pub receipts: BTreeMap<String, ActionReceipt>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MusicSessionDisk {
+    playback_instance_id: String,
+    playback_instance_count: usize,
+    queue_index: usize,
+    track_id: String,
+    position_s: u32,
+    playing: bool,
+    revision: u64,
+}
+
 impl Default for MusicProvider {
     fn default() -> Self {
-        Self {
-            session_gen: 1,
-            playback_instance_id: "music-engine-singleton-1".into(),
-            playback_instance_count: 1,
-            queue: vec![
+        Self::from_media_root(None, None)
+    }
+}
+
+impl MusicProvider {
+    pub fn from_media_root(media_root: Option<&Path>, session_path: Option<PathBuf>) -> Self {
+        let mut queue = media_root
+            .map(scan_media_root_tracks)
+            .unwrap_or_default();
+        if queue.is_empty() {
+            queue = vec![
                 MusicTrack {
                     id: "trk-1".into(),
                     title: "Tea House Rain".into(),
@@ -581,18 +799,56 @@ impl Default for MusicProvider {
                     artist: "Spark Ensemble".into(),
                     duration_s: 186,
                 },
-            ],
+            ];
+        }
+        let mut provider = Self {
+            session_gen: 1,
+            playback_instance_id: "music-engine-singleton-1".into(),
+            playback_instance_count: 1,
+            session_path,
+            queue,
             queue_index: 0,
             position_s: 0,
             playing: false,
             background_authorized: true,
             revision: 1,
             receipts: BTreeMap::new(),
+        };
+        if let Some(ref p) = provider.session_path {
+            if let Ok(raw) = fs::read_to_string(p) {
+                if let Ok(disk) = serde_json::from_str::<MusicSessionDisk>(&raw) {
+                    if disk.queue_index < provider.queue.len() {
+                        provider.queue_index = disk.queue_index;
+                    }
+                    provider.position_s = disk.position_s;
+                    provider.playing = disk.playing;
+                    provider.revision = disk.revision.max(1);
+                }
+            } else {
+                provider.persist_session();
+            }
+        }
+        provider
+    }
+
+    fn persist_session(&self) {
+        if let Some(ref p) = self.session_path {
+            let disk = MusicSessionDisk {
+                playback_instance_id: self.playback_instance_id.clone(),
+                playback_instance_count: self.playback_instance_count,
+                queue_index: self.queue_index,
+                track_id: self
+                    .queue
+                    .get(self.queue_index)
+                    .map_or_else(String::new, |t| t.id.clone()),
+                position_s: self.position_s,
+                playing: self.playing,
+                revision: self.revision,
+            };
+            let _ = write_json_atomic(p, &disk);
         }
     }
-}
 
-impl MusicProvider {
     pub fn advance_seconds(&mut self, delta_s: u32) -> bool {
         if !self.playing || delta_s == 0 || self.queue.is_empty() {
             return false;
@@ -606,6 +862,7 @@ impl MusicProvider {
             self.position_s = next;
         }
         self.revision += 1;
+        self.persist_session();
         true
     }
 
@@ -677,6 +934,7 @@ impl MusicProvider {
                 return rc;
             }
         }
+        self.persist_session();
         let rc = ActionReceipt {
             request_id: request_id.to_string(),
             provider_id: "020-music-player".into(),
@@ -1195,10 +1453,19 @@ pub struct WidgetHub {
 
 impl WidgetHub {
     pub fn new(todo_store_path: Option<PathBuf>, now_epoch_secs: i64, tz_offset_secs: i32) -> Self {
+        let media_root = std::env::var_os("AUTO_MEDIA_ROOT").map(PathBuf::from);
+        let music_session = std::env::var_os("AUTO_MUSIC_SESSION_FILE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                todo_store_path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(|dir| dir.join("music-session.json"))
+            });
         let mut hub = Self {
             clock: ClockProvider::new(now_epoch_secs, tz_offset_secs),
             todo: TodoProvider::open(todo_store_path),
-            music: MusicProvider::default(),
+            music: MusicProvider::from_media_root(media_root.as_deref(), music_session),
             monitor: MonitorProvider::default(),
             island: ActivityIslandState::default(),
             mounts: BTreeMap::new(),
@@ -1371,7 +1638,20 @@ impl WidgetHub {
     }
 
     pub fn sync_island_from_providers(&mut self) {
-        if self.clock.timer_running {
+        let timer_already_in_island = self
+            .island
+            .items
+            .iter()
+            .find(|i| i.id == "activity:clock-timer")
+            .cloned();
+        if self.clock.timer_running
+            || (self.clock.timer_active && self.clock.timer_remaining_s > 0)
+        {
+            // F-03: Preserve user pin state across ticks AND keep paused timer
+            // entry alive (§5.3 "暂停保留入口") until explicitly reset or finished.
+            let prev_pinned = timer_already_in_island
+                .as_ref()
+                .map_or(false, |i| i.pinned);
             let mins = self.clock.timer_remaining_s / 60;
             let secs = self.clock.timer_remaining_s % 60;
             self.island.upsert(ActivityItem {
@@ -1382,16 +1662,24 @@ impl WidgetHub {
                 },
                 kind: ActivityKind::Timer,
                 title: format!("计时器 {mins:02}:{secs:02}"),
-                subtitle: "时钟倒计时进行中".into(),
+                subtitle: if self.clock.timer_running {
+                    "时钟倒计时进行中".into()
+                } else {
+                    "计时器已暂停".into()
+                },
                 progress_pct: None,
-                pinned: false,
-                paused: false,
+                pinned: prev_pinned,
+                paused: !self.clock.timer_running,
                 private_title: false,
                 authorized_on_lockscreen: true,
                 actions: vec![
                     IslandAction {
                         id: "clock:timer_toggle".into(),
-                        label: "暂停".into(),
+                        label: if self.clock.timer_running {
+                            "暂停".into()
+                        } else {
+                            "继续".into()
+                        },
                     },
                     IslandAction {
                         id: "clock:timer_reset".into(),
@@ -1506,7 +1794,8 @@ impl WidgetHub {
                 }
             }
             ("012-clock", "timer_reset") => {
-                let rev = self.clock.reset_timer(300);
+                let rev = self.clock.reset_timer(0);
+                self.island.remove("activity:clock-timer");
                 self.sync_island_from_providers();
                 ActionReceipt {
                     request_id: request_id.to_string(),
@@ -1576,6 +1865,12 @@ impl WidgetHub {
         self.open_window_slots.remove(app_id);
         // Windowless session and authorized background tasks (e.g. music playback)
         // stay alive after closing the main window.
+    }
+
+    /// Clear a pending launch if child spawn failed so future open/promote
+    /// attempts are never permanently stuck coalesced (F-03).
+    pub fn on_launch_failed(&mut self, app_id: &str) {
+        self.pending_launches.remove(app_id);
     }
 
     pub fn copy_active_island_to_grid(&self, free_cells_available: bool) -> CopyToGridResult {
@@ -1877,4 +2172,214 @@ mod tests {
         assert_eq!(hub.active_subscription_count(), 0);
         assert!(hub.stale_callbacks_rejected >= 20);
     }
+
+    #[test]
+    fn r2_compiler_mini_parser_fp_http_music_media_root_and_timer_pin() {
+        // 1. Compiler parser rejects commented `// view mini { ... }` and accepts real AST
+        let commented = "widget App {\n    // view mini { text \"fake\" }\n    view { text \"main\" }\n}\n";
+        assert!(parse_compiled_mini_view(Path::new("fake.at"), commented).is_none());
+        let valid = "widget App {\n    msg { PlayPause, NextTrack }\n    view { text \"main\" }\n    view mini { text \"mini\" }\n}\n";
+        let msgs = parse_compiled_mini_view(Path::new("ok.at"), valid).expect("valid AST");
+        assert!(msgs.contains(&"PlayPause".to_string()));
+        assert!(msgs.contains(&"NextTrack".to_string()));
+
+        // 2. Timer pin persists across sync_island_from_providers() and paused timer stays alive
+        let mut hub = WidgetHub::new(None, 1_798_387_000, local_tz_offset_secs());
+        hub.clock.toggle_timer(); // start
+        hub.sync_island_from_providers();
+        hub.island.pin("activity:clock-timer", true);
+        hub.tick(1_798_387_001, 1, true);
+        assert!(
+            hub.island
+                .items
+                .iter()
+                .find(|e| e.id == "activity:clock-timer")
+                .is_some_and(|e| e.pinned),
+            "pinned flag must survive periodic sync ticks"
+        );
+        hub.clock.toggle_timer(); // pause
+        hub.sync_island_from_providers();
+        assert!(
+            hub.island
+                .items
+                .iter()
+                .find(|e| e.id == "activity:clock-timer")
+                .is_some_and(|e| e.paused && e.pinned),
+            "paused timer must remain in Activity Island until reset or finished"
+        );
+        hub.clock.reset_timer(300);
+        hub.sync_island_from_providers();
+        assert!(!hub.island.items.iter().any(|e| e.id == "activity:clock-timer"));
+
+        // 3. MusicProvider scans real AUTO_MEDIA_ROOT WAV files and persists shared session
+        let tmp_dir = std::env::temp_dir().join(format!("ux03-r2-media-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let wav_path = tmp_dir.join("01_test_tone.wav");
+        // Minimal valid 1-second 8kHz 8-bit mono RIFF/WAVE header (8000 bytes data -> 1s)
+        let mut wav = Vec::with_capacity(44 + 8000);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + 8000).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&8000u32.to_le_bytes()); // sample rate
+        wav.extend_from_slice(&8000u32.to_le_bytes()); // byte rate
+        wav.extend_from_slice(&1u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&8u16.to_le_bytes()); // bits per sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.resize(44 + 8000, 128);
+        fs::write(&wav_path, &wav).unwrap();
+        let session_path = tmp_dir.join("music-session.json");
+        let mut mp = MusicProvider::from_media_root(Some(&tmp_dir), Some(session_path.clone()));
+        assert_eq!(mp.queue.len(), 1);
+        assert_eq!(mp.queue[0].title, "01_test_tone");
+        assert_eq!(mp.queue[0].duration_s, 1);
+        mp.apply_action("m-play", "play", None, 1);
+        let mp_reloaded = MusicProvider::from_media_root(Some(&tmp_dir), Some(session_path));
+        assert!(mp_reloaded.playing);
+        assert_eq!(mp_reloaded.revision, mp.revision);
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        // 4. TodoProvider real HTTP work-items.fpack/1 round-trip via loopback TcpListener
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for step in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = if step == 0 {
+                    r#"{"ok":true,"current_rev":3,"items":[{"id":7,"title":"FP Todo","status":"todo","source_ref":"desktop:widget","rev":3}]}"#
+                } else {
+                    r#"{"ok":true,"replayed":false,"current_rev":4,"item":{"id":7,"status":"done","rev":4}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let mut todo = TodoProvider::open_with_fp(None, Some(format!("http://{addr}")));
+        assert_eq!(todo.doc.items.len(), 1);
+        assert_eq!(todo.doc.items[0].id, "7");
+        assert_eq!(todo.doc.revision, 3);
+        let rc = todo.toggle_done("op-fp-1", "7", Some(3), 1);
+        assert_eq!(rc.status, ReceiptStatus::Applied);
+        assert_eq!(rc.committed_rev, 4);
+        assert!(todo.doc.items[0].done);
+        server.join().unwrap();
+    }
+}
+
+fn scan_media_root_tracks(root: &Path) -> Vec<MusicTrack> {
+    let mut files = Vec::new();
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "wav" | "mp3" | "flac" | "ogg" | "m4a") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+        .into_iter()
+        .enumerate()
+        .map(|(idx, path)| {
+            let title = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Local Track")
+                .to_string();
+            let duration_s = parse_wav_duration_secs(&path).unwrap_or(180);
+            MusicTrack {
+                id: format!("local-{}", idx + 1),
+                title,
+                artist: "本地曲库".into(),
+                duration_s,
+            }
+        })
+        .collect()
+}
+
+fn parse_wav_duration_secs(path: &Path) -> Option<u32> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let byte_rate = u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);
+    if byte_rate == 0 {
+        return None;
+    }
+    // Locate `data` chunk
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let chunk_id = &bytes[pos..pos + 4];
+        let chunk_len = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]);
+        if chunk_id == b"data" {
+            return Some((chunk_len / byte_rate).max(1));
+        }
+        pos = pos.saturating_add(8).saturating_add(chunk_len as usize);
+    }
+    None
+}
+
+fn fp_http_post_json(
+    base_url: &str,
+    path: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let host_port = base_url
+        .strip_prefix("http://")
+        .or_else(|| base_url.strip_prefix("https://"))
+        .unwrap_or(base_url)
+        .split('/')
+        .next()
+        .unwrap_or("127.0.0.1:17815");
+    let mut stream = TcpStream::connect(host_port).map_err(|e| format!("fp connect: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let body = serde_json::to_string(payload).map_err(|e| e.to_string())?;
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("fp write: {e}"))?;
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("fp read: {e}"))?;
+    let json_body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .or_else(|| raw.split_once("\n\n").map(|(_, b)| b))
+        .unwrap_or(&raw);
+    serde_json::from_str(json_body).map_err(|e| format!("fp json: {e}"))
 }

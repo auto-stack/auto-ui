@@ -100,6 +100,7 @@ pub(super) enum DesktopHostMsg {
     IslandDismiss,
     IslandAction(String),
     IslandPinActive,
+    IslandCopyToGrid,
     Focus(bool),
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     KeysReleasedAway(u64, BTreeSet<u64>),
@@ -152,6 +153,9 @@ pub(crate) enum DesktopBusCmd {
     DesktopIconsReset,
     IslandToggle,
     IslandAction(String),
+    IslandPrivacy(String, bool),
+    WidgetUnmount(String),
+    WidgetDisconnect(String, bool),
     Other,
 }
 
@@ -236,6 +240,23 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         }
         (Some("island_action"), Some(act)) if !act.is_empty() => {
             DesktopBusCmd::IslandAction(act.to_string())
+        }
+        (Some("island_privacy"), Some(spec)) => {
+            if let Some((flag, val)) = spec.split_once(':') {
+                DesktopBusCmd::IslandPrivacy(flag.to_string(), val == "1" || val == "true")
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
+        (Some("widget_unmount"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::WidgetUnmount(id.to_string())
+        }
+        (Some("widget_disconnect"), Some(spec)) => {
+            if let Some((id, val)) = spec.split_once(':') {
+                DesktopBusCmd::WidgetDisconnect(id.to_string(), val == "1" || val == "true")
+            } else {
+                DesktopBusCmd::Other
+            }
         }
         _ => DesktopBusCmd::Other,
     }
@@ -531,18 +552,27 @@ impl DesktopHostState {
             .iter()
             .filter(|e| e.desktop_visible)
             .filter(|e| app_declares_mini(&e.entry))
-            .map(|e| DashboardFace {
-                id: e.id.clone(),
-                title: e.display_title().to_string(),
-                icon: e.icon.clone(),
-                status: String::new(),
-                span: "2".to_string(),
-                tab: if e.category == "system" {
-                    "system"
-                } else {
-                    "main"
+            .map(|e| {
+                // F-02: Honor actual `// dashboard span: N` declared in the app's
+                // resolved `app.at` source (e.g. 012-clock & 013-todo = 3).
+                let resolved = crate::ui::desktop_widgets::resolve_mini_source_path(&e.entry);
+                let declared_span = std::fs::read_to_string(&resolved)
+                    .ok()
+                    .and_then(|src| crate::ui::desktop_widgets::parse_declared_span(&src))
+                    .unwrap_or(2);
+                DashboardFace {
+                    id: e.id.clone(),
+                    title: e.display_title().to_string(),
+                    icon: e.icon.clone(),
+                    status: String::new(),
+                    span: declared_span.to_string(),
+                    tab: if e.category == "system" {
+                        "system"
+                    } else {
+                        "main"
+                    }
+                    .to_string(),
                 }
-                .to_string(),
             })
             .collect();
         eprintln!("[session] dashboard widgets: {}", widgets.len());
@@ -551,7 +581,8 @@ impl DesktopHostState {
             eprintln!("[session] wallpaper: {path}");
         }
         let grid = DesktopGridState::boot(viewport, 1.0, &config, &registry, &widgets);
-        let widgets_host = DesktopWidgetsHost::boot(&registry, config.dark_theme, 1);
+        let widgets_host =
+            DesktopWidgetsHost::boot(&registry, config.dark_theme, 1, opts.fullscreen);
         crate::syslog!(
             crate::ui::syslog::SyslogLevel::Info,
             "host",
@@ -776,6 +807,23 @@ impl DesktopHostState {
                         }
                         return self.sync_focused_ime();
                     }
+                    if modifiers.alt()
+                        && matches!(
+                            key,
+                            iced::keyboard::Key::Named(
+                                iced::keyboard::key::Named::ArrowRight
+                                    | iced::keyboard::key::Named::ArrowLeft
+                            )
+                        )
+                    {
+                        let fwd = matches!(
+                            key,
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight)
+                        );
+                        self.widgets_host
+                            .cycle_island(fwd, self.ws.current, self.trace_ux);
+                        return self.sync_focused_ime();
+                    }
                 }
                 self.keyboard(&kb);
                 return self.sync_focused_ime();
@@ -896,12 +944,25 @@ impl DesktopHostState {
                 }
                 return self.sync_focused_ime();
             }
+            DesktopHostMsg::IslandCopyToGrid => {
+                let _ = self.widgets_host.copy_active_island_to_grid_live(
+                    &mut self.grid,
+                    self.ws.current,
+                    &self.config.wallpaper_path,
+                    self.trace_ux,
+                );
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
             DesktopHostMsg::Live(input) => {
                 self.live(&input);
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::PointerMoved(x, y) => {
                 self.cursor = (x, y);
+                // F-03: Hovering over the Activity Island freezes selection live.
+                self.widgets_host.hub.island.hovered =
+                    self.widgets_host.island_contains(x, y, self.viewport.width);
                 if self.grid.has_active_drag() {
                     let _ = self.grid.update_drag_pointer(
                         x,
@@ -920,18 +981,16 @@ impl DesktopHostState {
                 if self.pointer(Some((button, true))) {
                     return self.sync_focused_ime();
                 }
-                if conn_dashboard_visible(self)
-                    && !self.dashboard_contains(self.cursor.0, self.cursor.1)
+                // F-02: Clicks INSIDE the Activity Island (collapsed or expanded)
+                // belong exclusively to the island's top-layer Iced buttons and
+                // MUST NEVER fall through to underlying widgets or BG_WID!
+                if self
+                    .widgets_host
+                    .island_contains(self.cursor.0, self.cursor.1, self.viewport.width)
                 {
-                    self.dismiss_panel();
-                    self.ws.consume_release(button);
                     return self.sync_focused_ime();
                 }
-                if self.widgets_host.hub.island.expanded
-                    && !self
-                        .widgets_host
-                        .island_contains(self.cursor.0, self.cursor.1, self.viewport.width)
-                {
+                if self.widgets_host.hub.island.expanded {
                     if let Some(slot) =
                         self.widgets_host.dismiss_island(self.ws.current, self.trace_ux)
                     {
@@ -940,23 +999,14 @@ impl DesktopHostState {
                     self.ws.consume_release(button);
                     return self.sync_focused_ime();
                 }
+                if conn_dashboard_visible(self)
+                    && !self.dashboard_contains(self.cursor.0, self.cursor.1)
+                {
+                    self.dismiss_panel();
+                    self.ws.consume_release(button);
+                    return self.sync_focused_ime();
+                }
                 if matches!(button, MouseButton::Left) {
-                    if let Some(id) = self.dashboard_card_at(self.cursor.0, self.cursor.1) {
-                        if self.grid.is_editing() {
-                            self.grid.record_suppressed_business_click(
-                                &id,
-                                self.ws.current,
-                                &self.config.wallpaper_path,
-                                self.trace_ux,
-                            );
-                            self.ws.consume_release(button);
-                            return self.sync_focused_ime();
-                        }
-                        self.dismiss_panel();
-                        self.launch_or_activate(&id);
-                        self.ws.consume_release(button);
-                        return self.sync_focused_ime();
-                    }
                     if !self.has_panel() && self.hit_window().is_none() {
                         let occ = self.occluding_window_rects();
                         if let Some(hit) = self.widgets_host.hit_widget_button(
@@ -970,13 +1020,24 @@ impl DesktopHostState {
                             if self.grid.is_editing() {
                                 let app = match &hit {
                                     desktop_widgets_host::WidgetHit::Action(a, _, _)
-                                    | desktop_widgets_host::WidgetHit::Open(a) => a.as_str(),
+                                    | desktop_widgets_host::WidgetHit::Open(a)
+                                    | desktop_widgets_host::WidgetHit::Retry(a)
+                                    | desktop_widgets_host::WidgetHit::BlankConsumed(a) => {
+                                        a.as_str()
+                                    }
                                 };
+                                // F-02: Freeze business clicks during edit mode,
+                                // while allowing >=6px widget drag pickup on the grid.
                                 self.grid.record_suppressed_business_click(
                                     app,
                                     self.ws.current,
                                     &self.config.wallpaper_path,
                                     self.trace_ux,
+                                );
+                                self.grid.begin_drag(
+                                    format!("widget:{app}"),
+                                    self.cursor.0,
+                                    self.cursor.1,
                                 );
                             } else {
                                 match hit {
@@ -985,6 +1046,13 @@ impl DesktopHostState {
                                             &app,
                                             &act,
                                             arg.as_deref(),
+                                            self.ws.current,
+                                            self.trace_ux,
+                                        );
+                                    }
+                                    desktop_widgets_host::WidgetHit::Retry(app) => {
+                                        self.widgets_host.retry_disconnected(
+                                            &app,
                                             self.ws.current,
                                             self.trace_ux,
                                         );
@@ -1002,10 +1070,14 @@ impl DesktopHostState {
                                             }
                                             crate::ui::desktop_widgets::OpenOrPromoteAction::CoalescedPendingLaunch => {}
                                             _ => {
-                                                let _ = self.launch_or_activate(&app);
+                                                let (status, _) = self.launch_or_activate(&app);
+                                                if status != "ok" && status != "focused" {
+                                                    self.widgets_host.hub.on_launch_failed(&app);
+                                                }
                                             }
                                         }
                                     }
+                                    desktop_widgets_host::WidgetHit::BlankConsumed(_) => {}
                                 }
                             }
                             self.ws.consume_release(button);
@@ -1045,6 +1117,24 @@ impl DesktopHostState {
                 );
             }
             DesktopHostMsg::PointerReleased(button) => {
+                if matches!(button, MouseButton::Left) && self.grid.has_active_drag() {
+                    if let Some((ref drag_id, _, _, _)) = self.grid.drag_origin {
+                        if drag_id.starts_with("widget:") {
+                            let id_owned = drag_id.clone();
+                            if self.grid.drop_at(
+                                &id_owned,
+                                self.cursor.0,
+                                self.cursor.1,
+                                self.ws.current,
+                                &self.config.wallpaper_path,
+                                self.trace_ux,
+                            ) {
+                                self.push_desktop_surface();
+                            }
+                            return Task::none();
+                        }
+                    }
+                }
                 if self.pointer(Some((button, false))) {
                     return Task::none();
                 }
@@ -1131,14 +1221,17 @@ impl DesktopHostState {
                 // 3b. PLAN-119 (UX-03): Live desktop widget & Activity Island tick
                 // with occlusion/workspace gating (0 redraws while hidden).
                 let occ = self.occluding_window_rects();
-                let _ = self.widgets_host.on_tick(
+                if self.widgets_host.on_tick(
                     self.ws.current,
                     self.config.dark_theme,
                     &occ,
                     &self.grid.metrics,
                     self.scale,
                     &self.grid,
-                );
+                ) {
+                    #[cfg(feature = "desktop-rq-present")]
+                    iced_wgpu::window::compositor::desktop_redraw(true);
+                }
 
                 for slot in crate::ui::session::take_pending_closes() {
                     self.close_slot(slot);
@@ -1871,11 +1964,12 @@ impl DesktopHostState {
                     self.dock_pinned.retain(|x| x != &id);
                 }
                 DesktopBusCmd::DashboardClose => {
+                    self.widgets_host.visible_on_desktop = false;
                     self.set_dashboard_visible(false);
                 }
                 DesktopBusCmd::DashboardToggle => {
-                    let visible = !conn_dashboard_visible(self);
-                    self.set_dashboard_visible(visible);
+                    self.widgets_host.visible_on_desktop = !self.widgets_host.visible_on_desktop;
+                    self.set_dashboard_visible(false);
                 }
                 DesktopBusCmd::RefreshDesktopIcons => {
                     self.push_desktop_surface();
@@ -1977,6 +2071,18 @@ impl DesktopHostState {
                 DesktopBusCmd::IslandAction(act) => {
                     self.widgets_host
                         .dispatch_island_action(&act, self.ws.current, self.trace_ux);
+                }
+                DesktopBusCmd::IslandPrivacy(flag, on) => {
+                    self.widgets_host
+                        .set_privacy_flag(&flag, on, self.ws.current, self.trace_ux);
+                }
+                DesktopBusCmd::WidgetUnmount(id) => {
+                    self.widgets_host
+                        .unmount_widget(&id, self.ws.current, self.trace_ux);
+                }
+                DesktopBusCmd::WidgetDisconnect(id, disc) => {
+                    self.widgets_host
+                        .set_disconnected(&id, disc, self.ws.current, self.trace_ux);
                 }
                 DesktopBusCmd::WallpaperPick
                 | DesktopBusCmd::DesktopIconDragStart(_)
@@ -2898,29 +3004,9 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 }));
             }
         }
-        if conn.dashboard_visible {
-            if let Some(dash_list) = conn.face_drawlist(DASHBOARD_WID) {
-                let r = dashboard_rect();
-                let cards = state.dashboard_cards();
-                let panel: Element<'a, DesktopHostMsg> = Stack::with_children(vec![
-                    drawlist_element(&shell_layer(dash_list, true)),
-                    cards,
-                ])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
-                let dash = container(
-                    container(panel)
-                        .width(Length::Fixed(r.w))
-                        .height(Length::Fixed(r.h)),
-                )
-                .width(Length::Fill)
-                .height(Length::Fixed(r.y + r.h))
-                .align_x(Alignment::Center)
-                .align_y(iced::alignment::Vertical::Bottom);
-                layers.push(dash.into());
-            }
-        }
+        // PLAN-119 (F-01 / DEBT-024): Retired legacy above-window static
+        // `dashboard_cards()` overlay. Independent live widgets render strictly
+        // in the desktop layer below `window_layers`.
         if state.ws.switcher.is_some() {
             if let Some(list) = conn.face_drawlist(SWITCHER_WID) {
                 layers.push(drawlist_element(&shell_layer(list, true)));
@@ -3033,7 +3119,7 @@ impl DesktopHostState {
             widgets: Vec::new(),
             wallpaper: None,
             grid: DesktopGridState::for_test(Size::new(1280., 800.)),
-            widgets_host: DesktopWidgetsHost::boot(&[], true, 1),
+            widgets_host: DesktopWidgetsHost::boot(&[], true, 1, false),
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -3366,8 +3452,8 @@ mod tests {
 
     #[test]
     fn widgets_host_live_views_island_and_occlusion_gating() {
-        let grid = DesktopGridState::for_test(Size::new(1280.0, 800.0));
-        let mut wh = DesktopWidgetsHost::boot(&[], true, 1);
+        let mut grid = DesktopGridState::for_test(Size::new(1280.0, 800.0));
+        let mut wh = DesktopWidgetsHost::boot(&[], true, 1, false);
         assert_eq!(wh.descriptors.len(), 4);
         assert!(wh
             .desktop_widgets_view(&grid.metrics, 1.0, &grid, true)
@@ -3379,32 +3465,72 @@ mod tests {
         // Expand island holding focus slot 5 -> dismiss restores slot 5.
         assert_eq!(wh.toggle_island(Some(5), 1, false), None);
         assert!(wh.hub.island.expanded);
+        // F-02: Island contains checks expanded bounds strictly.
+        assert!(wh.island_contains(640.0, 62.0, 1280.0));
         assert_eq!(wh.dismiss_island(1, false), Some(5));
+        // F-03: Paused timer stays in island & preserves pinned flag across ticks.
+        wh.dispatch_widget_action("012-clock", "timer_toggle", None, 1, false);
+        wh.hub.island.pin("activity:clock-timer", true);
+        wh.dispatch_widget_action("012-clock", "timer_toggle", None, 1, false);
+        let t_item = wh
+            .hub
+            .island
+            .items
+            .iter()
+            .find(|i| i.id == "activity:clock-timer")
+            .expect("paused timer must remain in island");
+        assert!(t_item.paused);
+        assert!(t_item.pinned);
         // Occlude all widgets by a full-viewport window -> tick subscriptions drop to 0.
         let cover = [iced::Rectangle::new(iced::Point::ORIGIN, Size::new(1280.0, 800.0))];
         wh.sync_context(1, true, &cover, &grid.metrics, 1.0, &grid, false);
         assert_eq!(wh.hub.active_subscription_count(), 0);
-        // Uncover + flip theme -> all 4 resubscribe with fresh rev!
+        // Workspace 2 hides workspace-1 widgets cleanly (`widget_rects` empty!).
+        wh.sync_context(2, true, &[], &grid.metrics, 1.0, &grid, false);
+        assert!(wh.widget_rects(&grid.metrics, 1.0, &grid).is_empty());
+        // Uncover on workspace 1 + flip theme -> all 4 resubscribe with fresh rev!
         wh.sync_context(1, false, &[], &grid.metrics, 1.0, &grid, false);
         assert_eq!(wh.hub.active_subscription_count(), 4);
-        // Z-order hit-testing parity: uncovered hits Todo toggle, occluded returns None.
+        // Z-order hit-testing parity: uncovered hits Todo toggle, occluded returns None,
+        // blank double-click opens window, disconnected click retries.
         let rects = wh.widget_rects(&grid.metrics, 1.0, &grid);
         let (_, todo_rect) = rects.iter().find(|(id, _)| id == "013-todo").unwrap();
         assert!(matches!(
-            wh.hit_widget_button(todo_rect.x + 24.0, todo_rect.y + 42.0, &grid.metrics, 1.0, &grid, &[]),
+            wh.hit_widget_button(todo_rect.x + 24.0, todo_rect.y + 44.0, &grid.metrics, 1.0, &grid, &[]),
             Some(desktop_widgets_host::WidgetHit::Action(ref a, ref act, _))
                 if a == "013-todo" && act == "toggle_done"
         ));
         assert!(wh
             .hit_widget_button(
                 todo_rect.x + 24.0,
-                todo_rect.y + 42.0,
+                todo_rect.y + 44.0,
                 &grid.metrics,
                 1.0,
                 &grid,
                 &cover,
             )
             .is_none());
+        let (_, clk_rect) = rects.iter().find(|(id, _)| id == "012-clock").unwrap();
+        assert!(matches!(
+            wh.hit_widget_button(clk_rect.x + 20.0, clk_rect.y + 90.0, &grid.metrics, 1.0, &grid, &[]),
+            Some(desktop_widgets_host::WidgetHit::BlankConsumed(ref a)) if a == "012-clock"
+        ));
+        assert!(matches!(
+            wh.hit_widget_button(clk_rect.x + 20.0, clk_rect.y + 90.0, &grid.metrics, 1.0, &grid, &[]),
+            Some(desktop_widgets_host::WidgetHit::Open(ref a)) if a == "012-clock"
+        ));
+        wh.set_disconnected("012-clock", true, 1, false);
+        assert!(matches!(
+            wh.hit_widget_button(clk_rect.x + 20.0, clk_rect.y + 70.0, &grid.metrics, 1.0, &grid, &[]),
+            Some(desktop_widgets_host::WidgetHit::Retry(ref a)) if a == "012-clock"
+        ));
+        // F-03: Copy active island activity to grid.
+        let k1 = grid.active_key(1, "");
+        grid.doc.ensure_sheet(&k1, None);
+        assert_eq!(
+            wh.copy_active_island_to_grid_live(&mut grid, 1, "", false),
+            crate::ui::desktop_widgets::CopyToGridResult::Copied
+        );
     }
 
     #[test]
