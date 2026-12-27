@@ -207,7 +207,7 @@ impl Rail<'_> {
         }
         let (headline, sub, status) = if p.paused {
             ("Paused", "N step    O resume", AMBER)
-        } else if full {
+        } else if full || p.nodes.iter().any(|n| n.blocked == 3) {
             ("Depot full", "Ship ore to restart the line.", AMBER)
         } else if p.nodes.iter().any(|n| n.blocked == 1) {
             ("Line disconnected", "Check the marked outputs.", CORAL)
