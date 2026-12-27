@@ -87,19 +87,23 @@ struct SaveMemo {
 
 /// Whether a normalized registry key belongs to an explicitly managed doc.
 pub(crate) fn is_managed_key(normalized_key: &str) -> bool {
-    DOC_META.lock().unwrap().contains_key(normalized_key)
+    let doc_key = super::shared_doc::resolve_doc_key(normalized_key);
+    DOC_META.lock().unwrap().contains_key(&doc_key)
 }
 
 pub(crate) fn clear_meta(normalized_key: &str) {
-    DOC_META.lock().unwrap().remove(normalized_key);
+    let doc_key = super::shared_doc::resolve_doc_key(normalized_key);
+    DOC_META.lock().unwrap().remove(&doc_key);
+    LOADED_REV.lock().unwrap().remove(&doc_key);
 }
 
 /// Read-only `(doc_id, gen, loaded)` lookup for managed documents (PLAN-035).
 pub(crate) fn meta_identity(normalized_key: &str) -> Option<(i64, i64, bool)> {
+    let doc_key = super::shared_doc::resolve_doc_key(normalized_key);
     DOC_META
         .lock()
         .unwrap()
-        .get(normalized_key)
+        .get(&doc_key)
         .map(|m| (m.doc_id, m.gen, m.loaded))
 }
 
@@ -120,12 +124,11 @@ fn ensure_core(key: &str) -> Arc<CodeEditorCore> {
 }
 
 fn get_core(key: &str) -> Option<Arc<CodeEditorCore>> {
-    let normalized = normalize_payload_key(key);
-    CODE_EDITORS.lock().unwrap().get(&normalized).cloned()
+    super::shared_doc::resolve_doc_core(key)
 }
 
 fn meta_clone(key: &str) -> Option<DocMeta> {
-    let normalized = normalize_payload_key(key);
+    let normalized = super::shared_doc::resolve_doc_key(key);
     let guard = DOC_META.lock().unwrap();
     guard.get(&normalized).map(|m| DocMeta {
         doc_id: m.doc_id,
@@ -278,39 +281,61 @@ pub fn document_open(key: &str, meta_json: &str) -> bool {
     let path = json_str(&request, "path").unwrap_or("").to_string();
     let normalized = normalize_payload_key(key);
     let core = ensure_core(key);
-    let mut metas = DOC_META.lock().unwrap();
-    let existing = metas.get(&normalized).map(|m| (m.doc_id, m.gen));
-    if existing.is_some() && existing != Some((doc_id, gen)) {
-        // A fresh document generation: clear any previous content so a
-        // reused key can never inherit another document's body/history.
-        ensure_font_system_call();
-        with_font_system(|fs| {
-            core.rewrite("", fs);
-        });
-        core.bump_after_edit();
-        let _ = core.take_deltas();
-        core.clear_search_session();
-        *core.last_external.lock().unwrap() = Some(String::new());
-        let mut meta = DocMeta::new(doc_id, gen, path.clone());
-        meta.loaded = path.is_empty();
-        metas.insert(normalized, meta);
-    } else if existing.is_none() {
-        // First registration of an existing core (e.g. a view-created seed
-        // editor): adopt its content rather than clearing it.
-        let mut meta = DocMeta::new(doc_id, gen, path.clone());
-        meta.loaded = path.is_empty();
-        metas.insert(normalized, meta);
-    } else if let Some(meta) = metas.get_mut(&normalized) {
-        meta.path = path;
+    let mut is_new_gen = false;
+    {
+        let mut metas = DOC_META.lock().unwrap();
+        let existing = metas.get(&normalized).map(|m| (m.doc_id, m.gen));
+        if existing.is_some() && existing != Some((doc_id, gen)) {
+            is_new_gen = true;
+            // A fresh document generation: clear any previous content so a
+            // reused key can never inherit another document's body/history.
+            ensure_font_system_call();
+            with_font_system(|fs| {
+                core.rewrite("", fs);
+            });
+            core.bump_after_edit();
+            let _ = core.take_deltas();
+            core.clear_search_session();
+            *core.last_external.lock().unwrap() = Some(String::new());
+            let mut meta = DocMeta::new(doc_id, gen, path.clone());
+            meta.loaded = path.is_empty();
+            metas.insert(normalized.clone(), meta);
+        } else if existing.is_none() {
+            // First registration of an existing core (e.g. a view-created seed
+            // editor): adopt its content rather than clearing it.
+            let mut meta = DocMeta::new(doc_id, gen, path.clone());
+            meta.loaded = path.is_empty();
+            metas.insert(normalized.clone(), meta);
+        } else if let Some(meta) = metas.get_mut(&normalized) {
+            meta.path = path;
+        }
+    }
+    if is_new_gen {
+        super::shared_doc::reset_doc_for_new_generation(&normalized, &core);
+    } else {
+        let _ = super::shared_doc::ensure_doc_for_primary(&normalized, &core);
     }
     true
 }
 
 /// Release a managed document. Returns true when a registration existed.
+/// When another bound view still survives, only this view is unbound and
+/// `DOC_META` / backing files stay alive until the last view closes.
 pub fn document_close(key: &str) -> bool {
     let normalized = normalize_payload_key(key);
+    if super::shared_doc::unbind_or_close_for_m5(&normalized) {
+        return true;
+    }
+    let doc_key = super::shared_doc::resolve_doc_key(&normalized);
     let mut removed = false;
-    let meta = DOC_META.lock().unwrap().remove(&normalized);
+    let removed_norm = DOC_META.lock().unwrap().remove(&normalized);
+    let meta = if removed_norm.is_some() {
+        removed_norm
+    } else {
+        DOC_META.lock().unwrap().remove(&doc_key)
+    };
+    LOADED_REV.lock().unwrap().remove(&normalized);
+    LOADED_REV.lock().unwrap().remove(&doc_key);
     if let Some(meta) = meta {
         removed = true;
         // Clean up a restored paged document's backing copy once the core
@@ -336,17 +361,23 @@ pub fn document_close(key: &str) -> bool {
 /// Read-only document state (revision/paged/loaded/stamp) for the front.
 pub fn document_state(key: &str) -> String {
     let normalized = normalize_payload_key(key);
-    let Some(core) = CODE_EDITORS.lock().unwrap().get(&normalized).cloned() else {
+    let Some(core) = get_core(key) else {
         return json!({"v":1,"status":"ok","exists":false}).to_string();
     };
     let meta = meta_clone(key);
     let revision = core.revision();
+    let (doc_key, view_id, view_count, is_shared) = super::shared_doc::view_stats_for_key(&normalized);
     let mut obj = json!({
         "v": 1,
         "status": "ok",
         "exists": true,
         "revision": revision,
         "paged": core.is_paged(),
+        "doc_key": doc_key,
+        "view_key": normalized,
+        "view_id": view_id,
+        "view_count": view_count,
+        "is_shared": is_shared,
     });
     if let Some(meta) = meta {
         obj["doc_id"] = json!(meta.doc_id);
@@ -545,7 +576,7 @@ pub fn document_load(key: &str, request_json: &str) -> String {
     };
     let request_id_owned = json_req_id(&request);
     let request_id = request_id_owned.as_str();
-    let normalized = normalize_payload_key(key);
+    let normalized = super::shared_doc::resolve_doc_key(key);
     let Some(core) = get_core(key) else {
         return reply_rejected("unknown_key", "editor is not registered", request_id).to_string();
     };
@@ -625,6 +656,7 @@ pub fn document_load(key: &str, request_json: &str) -> String {
                         core.bump_after_edit();
                         let _ = core.take_deltas();
                         *core.last_external.lock().unwrap() = Some(String::new());
+                        super::shared_doc::notify_shared_rewrite(&core, text, core.revision());
                         let (eol, trailing) = detect_eol_bytes(&raw);
                         let mut obj = json!({
                             "v": 1,
@@ -795,7 +827,7 @@ pub fn document_save(key: &str, request_json: &str) -> String {
         Err(e) => return reply_rejected("invalid_request", &format!("bad JSON: {e}"), "").to_string(),
     };
     let request_id = json_req_id(&request);
-    let normalized = normalize_payload_key(key);
+    let normalized = super::shared_doc::resolve_doc_key(key);
     let Some(core) = get_core(key) else {
         return reply_rejected("unknown_key", "editor is not registered", &request_id).to_string();
     };
@@ -1690,6 +1722,7 @@ fn draft_restore(request: &Value) -> String {
             core.bump_after_edit();
             let _ = core.take_deltas();
             *core.last_external.lock().unwrap() = Some(String::new());
+            super::shared_doc::notify_shared_rewrite(&core, text, core.revision());
             chosen = Some((body_path, meta.len(), hash, false, ver));
             break;
         }

@@ -3212,10 +3212,12 @@ pub(super) fn ape_lsp_format_json(
 }
 
 pub(super) fn ape_doc_event_json(key: &str, kind: &str, file_path: &str) -> String {
+    let norm = super::normalize_payload_key(key);
+    let canonical_key = super::shared_doc::resolve_doc_key(&norm);
     let Some(h) = host() else {
         return serde_json::json!({
             "ok": false,
-            "key": key,
+            "key": canonical_key,
             "kind": kind,
             "file_path": file_path,
             "revision": 0,
@@ -3227,11 +3229,10 @@ pub(super) fn ape_doc_event_json(key: &str, kind: &str, file_path: &str) -> Stri
         })
         .to_string();
     };
-    let norm = super::normalize_payload_key(key);
-    let Some(core) = super::CODE_EDITORS.lock().unwrap().get(&norm).cloned() else {
+    let Some(core) = super::shared_doc::resolve_doc_core(&norm) else {
         return serde_json::json!({
             "ok": false,
-            "key": key,
+            "key": canonical_key,
             "kind": kind,
             "file_path": file_path,
             "revision": 0,
@@ -3254,7 +3255,7 @@ pub(super) fn ape_doc_event_json(key: &str, kind: &str, file_path: &str) -> Stri
         &h.lsp_sessions,
         &h.doc_events,
         &core,
-        key,
+        &canonical_key,
         kind,
         file_path,
         &ws,

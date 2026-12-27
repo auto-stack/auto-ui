@@ -619,17 +619,19 @@ pub(super) fn apply_span_edit(
     }
 
     // Update the authoritative Rope directly (preserves exact CRLF bytes in doc).
+    let deleted = text[first_start..last_end].to_owned();
     core.doc
         .lock()
         .unwrap()
         .replace_bytes(first_start, last_end, spliced);
-    core.revision.fetch_add(1, Ordering::Relaxed);
+    let new_rev = core.revision.fetch_add(1, Ordering::Relaxed) + 1;
     core.push_delta(TextDelta {
         start: first_start,
         end: last_end,
         replacement: spliced.to_owned(),
     });
     core.ape_diagnostics.lock().unwrap().clear();
+    super::shared_doc::notify_shared_edit(core, first_start, last_end, deleted, spliced, new_rev, true);
     // Do NOT call `core.mark_external_dirty()` here: `code_editor_search`
     // returns structured edit status to the caller (matching `m5::apply_edits`),
     // so deferring a widget `external_dirty` `on_change` would duplicate
@@ -639,6 +641,18 @@ pub(super) fn apply_span_edit(
 // ---------------------------------------------------------------------------
 // JSON envelope helpers
 // ---------------------------------------------------------------------------
+
+pub(super) fn json_i64_pub(v: Option<&Value>) -> Option<i64> {
+    json_i64(v)
+}
+
+pub(super) fn json_u64_pub(v: Option<&Value>) -> Option<u64> {
+    json_u64(v)
+}
+
+pub(super) fn json_req_id_pub(v: &Value) -> String {
+    json_req_id(v)
+}
 
 fn json_i64(v: Option<&Value>) -> Option<i64> {
     match v {
@@ -771,7 +785,8 @@ fn fill_cursor_and_stats(
 
 fn check_identity(key: &str, req_doc_id: Option<i64>, req_gen: Option<i64>) -> Result<(i64, i64), (&'static str, &'static str)> {
     let normalized = normalize_payload_key(key);
-    if let Some((doc_id, gen, loaded)) = m5::meta_identity(&normalized) {
+    let doc_key = super::shared_doc::resolve_doc_key(&normalized);
+    if let Some((doc_id, gen, loaded)) = m5::meta_identity(&doc_key) {
         if let Some(rd) = req_doc_id {
             if rd != doc_id {
                 return Err(("stale_document", "document identity mismatch"));
@@ -850,10 +865,32 @@ pub fn execute(key: &str, request_json: &str) -> String {
     let req_doc_id = json_i64(req.get("doc_id"));
     let req_gen = json_i64(req.get("gen"));
 
+    // PLAN-041: view_bind may create a brand-new view_key, so dispatch before lookup.
+    if action == "view_bind" {
+        return super::shared_doc::execute_view_bind(key, &req, &req_id, query_gen);
+    }
+
     let normalized = normalize_payload_key(key);
+    if action == "view_unbind" {
+        let (doc_id, gen) = match check_identity(key, req_doc_id, req_gen) {
+            Ok(pair) => pair,
+            Err(_) => (req_doc_id.unwrap_or(0), req_gen.unwrap_or(0)),
+        };
+        return super::shared_doc::execute_view_unbind(key, &req, &req_id, doc_id, gen, query_gen);
+    }
+
     let Some(core) = CODE_EDITORS.lock().unwrap().get(&normalized).cloned() else {
-        return base_reply("rejected", "unknown_key", "editor is not registered", &req_id, req_doc_id.unwrap_or(0), req_gen.unwrap_or(0), query_gen, 0).to_string();
+        let code = if json_u64(req.get("view_id")).map_or(false, super::shared_doc::is_view_released) {
+            "view_released"
+        } else {
+            "unknown_key"
+        };
+        return base_reply("rejected", code, "editor is not registered", &req_id, req_doc_id.unwrap_or(0), req_gen.unwrap_or(0), query_gen, 0).to_string();
     };
+
+    if let Err((code, msg)) = super::shared_doc::check_view_guard(&core, &req) {
+        return base_reply("rejected", code, msg, &req_id, req_doc_id.unwrap_or(0), req_gen.unwrap_or(0), query_gen, core.revision()).to_string();
+    }
 
     let (doc_id, gen) = match check_identity(key, req_doc_id, req_gen) {
         Ok(pair) => pair,
@@ -866,6 +903,15 @@ pub fn execute(key: &str, request_json: &str) -> String {
     let rev = core.revision();
 
     match action {
+        "view_state" => {
+            super::shared_doc::execute_view_state(&core, &req_id, doc_id, gen, query_gen)
+        }
+        "view_deltas" => {
+            super::shared_doc::execute_view_deltas(&core, &req, &req_id, doc_id, gen, query_gen)
+        }
+        "view_focus" => {
+            super::shared_doc::execute_view_focus(&core, &req_id, doc_id, gen, query_gen)
+        }
         "clear" => {
             core.clear_search_session();
             let (text, _wb, base_line, doc_bytes, is_paged) = snapshot_text(&core);

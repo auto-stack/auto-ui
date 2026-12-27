@@ -16,6 +16,7 @@ pub mod ape;
 pub(crate) mod ape_parser;
 pub mod m5;
 pub mod search;
+pub mod shared_doc;
 pub mod structure;
 pub mod symbols;
 pub mod highlight;
@@ -488,6 +489,12 @@ pub struct CodeEditorCore {
     /// by any wholesale buffer rewrite (`rewrite`) — those paths rebuild
     /// the doc as an in-memory rope.
     paged: Mutex<Option<PagedWindowState>>,
+    /// PLAN-041: shared document owner (history, changelog, sibling views).
+    shared: Mutex<Option<Arc<shared_doc::SharedDoc>>>,
+    /// PLAN-041: monotonic view identifier allocated on bind/open.
+    view_id: AtomicU64,
+    /// PLAN-041: set once this view is unbound/closed; ignores late UI events.
+    released: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -708,9 +715,50 @@ impl CodeEditorCore {
             fold_map: Mutex::new(Arc::new(fold::FoldMap::default())),
             lang_hl_cache: Mutex::new(None),
             caret_follow: Mutex::new(None),
+            shared: Mutex::new(None),
+            view_id: AtomicU64::new(0),
+            released: std::sync::atomic::AtomicBool::new(false),
         };
         this.apply_config_locked(&config, font_system);
         this
+    }
+
+    pub(crate) fn view_id(&self) -> u64 {
+        self.view_id.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_view_id(&self, id: u64) {
+        self.view_id.store(id, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_released(&self) -> bool {
+        self.released.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn mark_released(&self) {
+        self.released.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn shared_doc(&self) -> Option<Arc<shared_doc::SharedDoc>> {
+        self.shared.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_shared_doc(&self, sd: Option<Arc<shared_doc::SharedDoc>>) {
+        *self.shared.lock().unwrap() = sd;
+    }
+
+    pub(crate) fn is_shared_history_active(&self) -> bool {
+        self.shared_doc()
+            .map(|sd| sd.is_shared_mode())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn delta_queue_len(&self) -> usize {
+        self.delta_queue.lock().unwrap().len()
+    }
+
+    pub(crate) fn invalidate_fold_regions_cache(&self) {
+        *self.fold_regions_cache.lock().unwrap() = None;
     }
 
     /// PLAN-037 T-07: O(1) document byte length without materializing text.
@@ -919,7 +967,7 @@ impl CodeEditorCore {
             return;
         }
         self.rewrite(text, font_system);
-        self.revision.fetch_add(1, Ordering::Relaxed);
+        let new_rev = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         // Plan 673 §4: a whole-document rewrite is one full-replace delta
         // (old_len measured from the pre-rewrite text; the equality guard
         // above already guarantees the text changed).
@@ -928,6 +976,7 @@ impl CodeEditorCore {
             end: current.len(),
             replacement: text.to_string(),
         });
+        shared_doc::notify_shared_rewrite(self, text, new_rev);
     }
 
     /// Plan 673 §4.3 structured write (agent/programmatic edit). Splices
@@ -969,13 +1018,15 @@ impl CodeEditorCore {
             // to rewrite, nothing to queue.
             return true;
         }
+        let deleted = old[start..end].to_owned();
         self.rewrite(&new, font_system);
-        self.revision.fetch_add(1, Ordering::Relaxed);
+        let new_rev = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         self.push_delta(TextDelta {
             start,
             end,
             replacement: replacement.to_string(),
         });
+        shared_doc::notify_shared_edit(self, start, end, deleted, replacement, new_rev, true);
         true
     }
 
@@ -1002,7 +1053,8 @@ impl CodeEditorCore {
             eprintln!("code_editor_edit: offsets [{start}, {end}) are not char boundaries");
             return false;
         }
-        if doc.slice_bytes(start, end) == *replacement {
+        let deleted = doc.slice_bytes(start, end).into_owned();
+        if deleted == *replacement {
             // Valid but effect-free — nothing to rewrite, nothing to queue.
             return true;
         }
@@ -1040,12 +1092,13 @@ impl CodeEditorCore {
                 st.window_bytes = text.len();
             }
         }
-        self.revision.fetch_add(1, Ordering::Relaxed);
+        let new_rev = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         self.push_delta(TextDelta {
             start,
             end,
             replacement: replacement.to_string(),
         });
+        shared_doc::notify_shared_edit(self, start, end, deleted, replacement, new_rev, true);
         true
     }
 
@@ -1250,9 +1303,15 @@ impl CodeEditorCore {
     /// Callers pass `old` = the pre-edit ROPE text and `new` = the post-edit
     /// BUFFER text (`buffer_text()`), so the rope stays the diff baseline.
     fn push_delta_from_texts(&self, old: &str, new: &str) {
+        self.push_delta_from_texts_opt(old, new, true);
+    }
+
+    fn push_delta_from_texts_opt(&self, old: &str, new: &str, record_history: bool) {
         let Some(d) = Self::derive_interval(old, new) else {
             return;
         };
+        let deleted = old[d.start..d.end].to_owned();
+        let new_rev = self.revision();
         // PLAN-728: on a paged core `old`/`new` are WINDOW texts — the
         // derived interval is window-local, so it applies at window_base
         // in the full document, and the queued delta carries full-document
@@ -1263,23 +1322,31 @@ impl CodeEditorCore {
             st.window_bytes = (st.window_bytes as isize + d.replacement.len() as isize
                 - (d.end - d.start) as isize) as usize;
             drop(paged);
+            let abs_start = base + d.start;
+            let abs_end = base + d.end;
+            let rep = d.replacement.clone();
             self.doc
                 .lock()
                 .unwrap()
-                .replace_bytes(base + d.start, base + d.end, &d.replacement);
+                .replace_bytes(abs_start, abs_end, &d.replacement);
             self.push_delta(TextDelta {
-                start: base + d.start,
-                end: base + d.end,
+                start: abs_start,
+                end: abs_end,
                 replacement: d.replacement,
             });
+            shared_doc::notify_shared_edit(self, abs_start, abs_end, deleted, &rep, new_rev, record_history);
         } else {
             drop(paged);
+            let abs_start = d.start;
+            let abs_end = d.end;
+            let rep = d.replacement.clone();
             // The delta interval IS the rope edit — O(log n) locate + O(k).
             self.doc
                 .lock()
                 .unwrap()
-                .replace_bytes(d.start, d.end, &d.replacement);
+                .replace_bytes(abs_start, abs_end, &d.replacement);
             self.push_delta(d);
+            shared_doc::notify_shared_edit(self, abs_start, abs_end, deleted, &rep, new_rev, record_history);
         }
     }
 
@@ -1359,8 +1426,10 @@ impl CodeEditorCore {
         let Some(d) = Self::derive_interval(&pre_slice, &post_slice) else {
             return;
         };
+        let deleted = pre_slice[d.start..d.end].to_owned();
         let doc_start = start_byte + d.start;
         let doc_end = start_byte + d.end;
+        let rep = d.replacement.clone();
         self.doc
             .lock()
             .unwrap()
@@ -1370,6 +1439,7 @@ impl CodeEditorCore {
             end: doc_end,
             replacement: d.replacement,
         });
+        shared_doc::notify_shared_edit(self, doc_start, doc_end, deleted, &rep, self.revision(), true);
     }
 
     /// PLAN-728: the pre-edit baseline for the commit funnels — the FULL
@@ -1883,6 +1953,9 @@ impl CodeEditorCore {
         input: EditorInput,
         clipboard: &mut dyn EditorClipboard,
     ) -> CoreOutput {
+        if self.is_released() {
+            return CoreOutput::default();
+        }
         match input {
             EditorInput::FocusGained => {
                 self.focused.store(true, Ordering::Relaxed);
@@ -2079,10 +2152,13 @@ impl CodeEditorCore {
             let out = self.handle_key_inner(font_system, key, text, modifiers, clipboard);
             self.commit_localized_edit(cap);
             out
+        } else if is_history_chord && self.is_shared_history_active() {
+            // PLAN-041: shared history chords apply, broadcast, and emit deltas inside execute_shared_history.
+            self.handle_key_inner(font_system, key, text, modifiers, clipboard)
         } else {
             let old = self.edit_baseline();
             let out = self.handle_key_inner(font_system, key, text, modifiers, clipboard);
-            self.push_delta_from_texts(&old, &self.buffer_text());
+            self.push_delta_from_texts_opt(&old, &self.buffer_text(), !is_history_chord);
             out
         }
     }
@@ -2308,19 +2384,39 @@ impl CodeEditorCore {
                         }
                     }
                     'z' | 'Z' => {
-                        self.move_history(modifiers.shift);
-                        CoreOutput {
-                            text_changed: true,
-                            cursor_changed: true,
-                            ..CoreOutput::default()
+                        if self.is_shared_history_active() {
+                            let changed = shared_doc::execute_shared_history(self, modifiers.shift);
+                            CoreOutput {
+                                text_changed: changed,
+                                cursor_changed: changed,
+                                ..CoreOutput::default()
+                            }
+                        } else {
+                            self.move_history(modifiers.shift);
+                            shared_doc::mirror_single_view_history(self, modifiers.shift);
+                            CoreOutput {
+                                text_changed: true,
+                                cursor_changed: true,
+                                ..CoreOutput::default()
+                            }
                         }
                     }
                     'y' | 'Y' => {
-                        self.move_history(true);
-                        CoreOutput {
-                            text_changed: true,
-                            cursor_changed: true,
-                            ..CoreOutput::default()
+                        if self.is_shared_history_active() {
+                            let changed = shared_doc::execute_shared_history(self, true);
+                            CoreOutput {
+                                text_changed: changed,
+                                cursor_changed: changed,
+                                ..CoreOutput::default()
+                            }
+                        } else {
+                            self.move_history(true);
+                            shared_doc::mirror_single_view_history(self, true);
+                            CoreOutput {
+                                text_changed: true,
+                                cursor_changed: true,
+                                ..CoreOutput::default()
+                            }
                         }
                     }
                     'a' | 'A' => {
@@ -3022,16 +3118,26 @@ impl CodeEditorCore {
     // context has no iced clipboard handle to pass as EditorClipboard.
 
     fn do_undo(&self) {
+        if self.is_shared_history_active() {
+            let _ = shared_doc::execute_shared_history(self, false);
+            return;
+        }
         // Plan 673 §4.3: native-driven edits join the same delta queue.
         let old = self.edit_baseline();
         self.move_history(false);
-        self.push_delta_from_texts(&old, &self.buffer_text());
+        shared_doc::mirror_single_view_history(self, false);
+        self.push_delta_from_texts_opt(&old, &self.buffer_text(), false);
     }
 
     fn do_redo(&self) {
+        if self.is_shared_history_active() {
+            let _ = shared_doc::execute_shared_history(self, true);
+            return;
+        }
         let old = self.edit_baseline();
         self.move_history(true);
-        self.push_delta_from_texts(&old, &self.buffer_text());
+        shared_doc::mirror_single_view_history(self, true);
+        self.push_delta_from_texts_opt(&old, &self.buffer_text(), false);
     }
 
     fn move_history(&self, redo: bool) {
@@ -3867,8 +3973,8 @@ pub fn code_editor_reveal_range(key: &str, request_json: &str) -> String {
 /// keystroke).
 pub fn code_editor_set_text(key: &str, text: &str) -> bool {
     let key = normalize_payload_key(key);
-    let map = CODE_EDITORS.lock().unwrap();
-    if let Some(core) = map.get(&key) {
+    let core = CODE_EDITORS.lock().unwrap().get(&key).cloned();
+    if let Some(core) = core {
         let mut last = core.last_external.lock().unwrap();
         if last.as_deref() == Some(text) {
             return false;
@@ -4049,33 +4155,31 @@ pub fn code_editor_find(key: &str) -> bool {
 /// on readonly viewers (menu undo would mutate).
 pub fn code_editor_undo(key: &str) -> bool {
     let key = normalize_payload_key(key);
-    let map = CODE_EDITORS.lock().unwrap();
-    map.get(&key)
-        .map(|core| {
-            if core.is_readonly() {
-                return false;
-            }
-            core.do_undo();
-            core.mark_external_dirty();
-            true
-        })
-        .unwrap_or(false)
+    let core = CODE_EDITORS.lock().unwrap().get(&key).cloned();
+    core.map(|core| {
+        if core.is_readonly() {
+            return false;
+        }
+        core.do_undo();
+        core.mark_external_dirty();
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// Plan 418: programmatic redo (mirrors the Ctrl+Y arm of handle_key).
 pub fn code_editor_redo(key: &str) -> bool {
     let key = normalize_payload_key(key);
-    let map = CODE_EDITORS.lock().unwrap();
-    map.get(&key)
-        .map(|core| {
-            if core.is_readonly() {
-                return false;
-            }
-            core.do_redo();
-            core.mark_external_dirty();
-            true
-        })
-        .unwrap_or(false)
+    let core = CODE_EDITORS.lock().unwrap().get(&key).cloned();
+    core.map(|core| {
+        if core.is_readonly() {
+            return false;
+        }
+        core.do_redo();
+        core.mark_external_dirty();
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// Plan 418: select all text (mirrors the Ctrl+A arm of handle_key).

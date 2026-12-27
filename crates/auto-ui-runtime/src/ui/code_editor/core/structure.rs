@@ -600,17 +600,20 @@ pub(super) fn execute_line_edit(
                 b.set_redraw(true);
             });
         });
+        let deleted = old_text[first_start..last_end].to_owned();
         core.doc
             .lock()
             .unwrap()
             .replace_bytes(first_start, last_end, spliced);
         core.bump_after_edit();
+        let new_rev = core.revision();
         core.push_delta(super::TextDelta {
             start: first_start,
             end: last_end,
             replacement: spliced.to_owned(),
         });
         core.ape_diagnostics.lock().unwrap().clear();
+        super::shared_doc::notify_shared_edit(core, first_start, last_end, deleted, spliced, new_rev, true);
     } else {
         with_font_system(|fs| {
             apply_span_edit(core, &old_text, &li, first_start, last_end, spliced, fs);
