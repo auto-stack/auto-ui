@@ -277,3 +277,191 @@ widget AlertBox {
     assert!(out.source.contains("0x2563ebu"));
     assert!(out.source.contains("lv_obj_set_style_radius(ui->btn_ok, 14, 0);"));
 }
+
+#[test]
+fn form_selection_and_group_widgets_compile_to_lvgl_v9() {
+    let src = r##"
+widget FormGallery {
+    msg {
+        ToggleAuto(bool),
+        EditName(int),
+        PickProfile(int),
+        PickHour(int),
+        PickMode(int),
+        PickUnit(int),
+        SetTemp(int)
+    }
+    model {
+        var auto_sync bool = true
+        var user_name str = "Tab5"
+        var profile int = 1
+        var hour int = 8
+        var mode int = 1
+        var unit int = 0
+        var temp int = 24
+    }
+    view {
+        col {
+            style: "p-4 gap-3"
+            checkbox (id: "chk_sync", label: "Auto Sync", checked: .auto_sync) {
+                onchange: .ToggleAuto
+            }
+            input (id: "inp_name", value: .user_name, placeholder: "Device name", max_len: 32) {
+                style: "w-[300px]"
+                onchange: .EditName
+            }
+            textarea (id: "ta_note", placeholder: "Notes...") {
+                style: "w-[300px] h-[90px]"
+            }
+            select (id: "dd_profile", options: "Eco,Balanced,Performance", value: .profile) {
+                onchange: .PickProfile
+            }
+            roller (id: "rol_hour", options: "06:00,07:00,08:00,09:00", rows: 3, value: .hour) {
+                onchange: .PickHour
+            }
+            radio-group (id: "rg_mode", value: .mode) {
+                onchange: .PickMode
+                radio-item (id: "r_eco", value: 0, label: "Eco") {}
+                radio-item (id: "r_bal", value: 1, label: "Balanced") {}
+            }
+            toggle-group (id: "tg_unit", value: .unit) {
+                onchange: .PickUnit
+                toggle-item (id: "t_c", value: 0, label: "C") {}
+                toggle-item (id: "t_f", value: 1, label: "F") {}
+            }
+            arc (id: "arc_temp", min: 16, max: 32, value: .temp, indicator: "#38bdf8") {
+                style: "w-[140px] h-[140px]"
+                onchange: .SetTemp
+            }
+            spinner (id: "spn_busy") { style: "w-[40px] h-[40px]" }
+        }
+    }
+}
+"##;
+    let out = transpile_lvgl_split_aura(src, LvglConfig::default()).expect("FormGallery compile");
+    assert!(out.source.contains("lv_checkbox_create("));
+    assert!(out.source.contains("lv_checkbox_set_text(ui->chk_sync, \"Auto Sync\");"));
+    assert!(out.source.contains("lv_textarea_create("));
+    assert!(out.source.contains("lv_textarea_set_one_line(ui->inp_name, true);"));
+    assert!(out.source.contains("lv_textarea_set_max_length(ui->inp_name, 32u);"));
+    assert!(out.source.contains("lv_dropdown_create("));
+    assert!(out.source.contains("\"Eco\\nBalanced\\nPerformance\""));
+    assert!(out.source.contains("lv_dropdown_set_selected(ui->dd_profile, (uint32_t)(m->profile));"));
+    assert!(out.source.contains("lv_roller_create("));
+    assert!(out.source.contains("lv_roller_set_visible_row_count(ui->rol_hour, 3u);"));
+    assert!(out.source.contains("form_gallery_evt_pairs[]"));
+    assert!(out.source.contains("LV_RADIUS_CIRCLE, LV_PART_INDICATOR"));
+    assert!(out.source.contains("LV_OBJ_FLAG_CHECKABLE"));
+    assert!(out.source.contains("lv_arc_create("));
+    assert!(out.source.contains("lv_arc_get_value(target)"));
+    assert!(out.source.contains("lv_spinner_create("));
+    assert!(!out.header.contains("<stdio.h>"));
+}
+
+#[test]
+fn layout_data_display_and_overlay_widgets_compile_to_lvgl_v9() {
+    let src = r##"
+widget DataGallery {
+    msg { SwitchTab(int), OpenItem(int), ToggleSec(int), CloseModal }
+    model {
+        var active_tab int = 0
+        var cpu_pct int = 42
+        var sec_open bool = true
+        var modal_open bool = false
+    }
+    view {
+        screen {
+            id: "main_scr"
+            style: "bg-[#0f172a]"
+            tabs (id: "tv_main", bar_size: 48, active: .active_tab) {
+                style: "w-full h-full"
+                onchange: .SwitchTab
+                tab (id: "tab_overview", title: "Overview") {
+                    style: "p-4 gap-3"
+                    row {
+                        style: "w-full h-[56px] items-center gap-3"
+                        avatar (id: "av_user", text: "AO", size: 44) {}
+                        icon (id: "ico_wifi", name: "wifi", size: 24) { style: "text-[#38bdf8]" }
+                        badge (id: "bdg_ok", text: "Online", variant: "success") {}
+                        spacer {}
+                        badge (id: "bdg_cpu", text: f"CPU ${.cpu_pct}%", variant: "primary") {}
+                    }
+                    separator {}
+                    grid (id: "g_cards", cols: 2, gap: 16) {
+                        style: "w-full"
+                        card {
+                            style: "p-4 rounded-xl bg-[#1e293b]"
+                            chart (id: "cht_cpu", type: "line", min: 0, max: 100, points: [20, 35, 50, 42], value: .cpu_pct, color: "#38bdf8") {
+                                style: "w-[460px] h-[200px]"
+                            }
+                        }
+                        card {
+                            style: "p-4 rounded-xl bg-[#1e293b]"
+                            table (id: "tbl_tasks", col_width: 180) {
+                                table-row {
+                                    table-cell (text: "Task") {}
+                                    table-cell (text: "Load") {}
+                                }
+                                table-row {
+                                    table-cell (text: "UI") {}
+                                    table-cell (text: f"${.cpu_pct}%") {}
+                                }
+                            }
+                        }
+                    }
+                }
+                tab (id: "tab_more", title: "More") {
+                    style: "p-4 gap-3"
+                    scroll (id: "scr_area") {
+                        style: "w-full h-[480px] gap-3"
+                        list (id: "lst_nav") {
+                            style: "w-[360px] h-[200px]"
+                            list-header (text: "Devices") {}
+                            list-item (id: "li_p4", icon: "settings", text: "ESP32-P4", arg: 1) {
+                                onclick: .OpenItem
+                            }
+                        }
+                        calendar (id: "cal_now", year: 2026, month: 12, day: 27) {
+                            style: "w-[320px] h-[280px]"
+                        }
+                        accordion (id: "acc_info") {
+                            accordion-item (id: "acc_sec0", title: "System Info", open: .sec_open, arg: 0) {
+                                ontoggle: .ToggleSec
+                                text "AutoOS RTOS + LVGL v9.2.2" {}
+                            }
+                        }
+                    }
+                }
+            }
+            dialog (id: "dlg_confirm", title: "Confirm", open: .modal_open) {
+                text "Apply changes?" {}
+                button "Close" { id: "btn_close_dlg", onclick: .CloseModal }
+            }
+            toast (id: "toast_ok", open: .modal_open) {
+                text "Saved" {}
+            }
+        }
+    }
+}
+"##;
+    let out = transpile_lvgl_split_aura(src, LvglConfig::default()).expect("DataGallery compile");
+    assert!(out.header.contains("lv_chart_series_t *cht_cpu_ser;"));
+    assert!(out.source.contains("lv_tabview_create("));
+    assert!(out.source.contains("lv_tabview_add_tab(ui->tv_main, \"Overview\")"));
+    assert!(out.source.contains("lv_tabview_set_active(ui->tv_main, (uint32_t)(m->active_tab), LV_ANIM_OFF);"));
+    assert!(out.source.contains("LV_SYMBOL_WIFI"));
+    assert!(out.source.contains("LV_LAYOUT_GRID"));
+    assert!(out.source.contains("lv_obj_set_grid_dsc_array(ui->g_cards,"));
+    assert!(out.source.contains("lv_chart_create("));
+    assert!(out.source.contains("lv_chart_set_next_value(ui->cht_cpu, ui->cht_cpu_ser, (int32_t)(m->cpu_pct));"));
+    assert!(out.source.contains("lv_table_create("));
+    assert!(out.source.contains("lv_table_set_cell_value_fmt(ui->tbl_tasks, 1u, 1u, \"%d%%\", (int)m->cpu_pct);"));
+    assert!(out.source.contains("lv_list_create("));
+    assert!(out.source.contains("lv_list_add_button(ui->lst_nav, LV_SYMBOL_SETTINGS, \"ESP32-P4\")"));
+    assert!(out.source.contains("lv_calendar_create("));
+    assert!(out.source.contains("lv_calendar_header_arrow_create(ui->cal_now);"));
+    assert!(out.source.contains("lv_obj_add_flag(ui->scr_area, LV_OBJ_FLAG_SCROLLABLE);"));
+    assert!(out.source.contains("ui->acc_sec0_body"));
+    assert!(out.source.contains("ui->dlg_confirm"));
+    assert!(out.source.contains("ui->toast_ok"));
+}

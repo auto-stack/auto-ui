@@ -1,17 +1,20 @@
 //! LVGL v9 C11 Backend Generator (`a2lvgl`, M-05).
 //!
 //! Compiles an AURA `AuraWidget` into portable, freestanding C11 targeting LVGL v9:
-//! - **Static zero-rebuild widget tree**: every `lv_obj_t *` handle is stored in a
-//!   fixed `struct <Name>Ui` (named from `id:` props when present, else `n0..nK`).
-//!   State updates never destroy or re-allocate LVGL objects.
+//! - **Static zero-rebuild widget tree**: every `lv_obj_t *` handle (and chart series
+//!   `lv_chart_series_t *`) is stored in a fixed `struct <Name>Ui` (named from `id:`
+//!   props when present, else deterministic `n0..nK`). State updates never destroy or
+//!   re-allocate LVGL objects.
 //! - **Compile-time `DIRTY_*` bitmask**: each `model` field maps to a bit in
-//!   `uint32_t mask`. Dynamic labels, bars/sliders/switches, conditional styles
-//!   (e.g. dark/light theme), visibility toggles, and multi-screen loads are emitted
-//!   into `<prefix>_apply_dirty()` guarded by the exact bits of the fields they read.
+//!   `uint32_t mask`. Dynamic labels, bars/sliders/switches/checkboxes/arcs/dropdowns/
+//!   rollers/inputs/tabviews/tables/calendars/charts/radios/accordions/modals,
+//!   conditional styles (e.g. dark/light theme), visibility toggles, and multi-screen
+//!   loads are emitted into `<prefix>_apply_dirty()` guarded by the exact bits of the
+//!   fields they read.
 //! - **Integer event bridge**: `msg { ... }` variants compile to a sequential integer
-//!   enum (`1..=N`). Widget callbacks (`onclick`, `onchange`) invoke a single
-//!   lightweight event sink `(int32_t event_id, int32_t arg, void *ctx)` suitable for
-//!   enqueuing directly into an RTOS bounded FIFO (e.g. `core/app_shell.at`).
+//!   enum (`1..=N`). Widget callbacks (`onclick`, `onchange`, `onsubmit`, `ontoggle`)
+//!   invoke a lightweight event sink `(int32_t event_id, int32_t arg, void *ctx)`
+//!   suitable for enqueuing directly into an RTOS bounded FIFO (e.g. `core/app_shell.at`).
 //! - **Freestanding C11 clean**: generated `.h` / `.c` include only `<stdbool.h>`,
 //!   `<stddef.h>`, `<stdint.h>`, and `"lvgl.h"` (zero `stdio.h`, `stdlib.h`, or
 //!   FreeRTOS headers), passing `-std=c11 -ffreestanding -Wall -Werror` on Host GCC,
@@ -19,12 +22,16 @@
 
 pub mod expr;
 pub mod style;
+pub mod widgets;
 
 use self::expr::{
     body_last_expr, c_field_type, c_ident, c_str_lit, cond_str_to_c, eval_const_int,
     eval_const_str, expr_to_c, fstr_to_fmt, interpolated_to_fmt, to_lower_snake, to_upper_snake,
 };
 use self::style::{parse_color_prop, style_str_to_lvgl_stmts};
+use self::widgets::{
+    badge_variant_colors, chart_type_enum, icon_name_to_lv_symbol, normalize_lvgl_options,
+};
 use crate::aura::{
     aura_events_get_base, AuraNode, AuraPropValue, AuraTextContent, AuraWidget, Type,
 };
@@ -123,6 +130,14 @@ struct ScreenSwitch {
     deps: BTreeSet<String>,
 }
 
+/// Context passed down from a `radio-group` / `toggle-group` to its child items.
+#[derive(Clone)]
+struct GroupCtx {
+    val_c: String,
+    val_deps: BTreeSet<String>,
+    event_enum: Option<String>,
+}
+
 struct WidgetLowerer {
     struct_name: String,
     prefix: String,
@@ -136,18 +151,32 @@ struct WidgetLowerer {
     event_map: HashMap<String, String>,
     /// Static `lv_obj_t *` handle fields inside `<Name>Ui` (preserving declaration order).
     handles: Vec<String>,
+    /// Static `lv_chart_series_t *` series fields inside `<Name>Ui`.
+    chart_series: Vec<String>,
     used_handles: HashSet<String>,
     next_auto_id: usize,
+    /// File-scope static `const int32_t` grid descriptor arrays (`name`, `elements`).
+    static_decls: Vec<String>,
+    /// File-scope static event+arg pairs (`.rodata`) for clicks with integer arguments.
+    evt_pairs: Vec<(String, i32)>,
     /// Init statements executed once inside `<prefix>_init`.
     init_lines: Vec<String>,
     /// Dirty-bitmask-guarded updates executed inside `<prefix>_apply_dirty`.
     dirty_updates: Vec<DirtyUpdate>,
     /// Top-level screen switch branches (if multi-screen).
     screen_switches: Vec<ScreenSwitch>,
-    /// Whether any widget uses click / slider / switch callbacks (avoids unused static fns under -Werror).
+    /// Active radio-group / toggle-group context stack.
+    group_ctx: Option<GroupCtx>,
+    /// Callback usage flags (only emit used static callbacks so -Wall -Werror stays clean).
     uses_click_cb: bool,
+    uses_click_arg_cb: bool,
     uses_slider_cb: bool,
-    uses_switch_cb: bool,
+    uses_checked_cb: bool,
+    uses_dropdown_cb: bool,
+    uses_roller_cb: bool,
+    uses_tabview_cb: bool,
+    uses_arc_cb: bool,
+    uses_textarea_cb: bool,
 }
 
 impl WidgetLowerer {
@@ -202,14 +231,24 @@ impl WidgetLowerer {
             events,
             event_map,
             handles: Vec::new(),
+            chart_series: Vec::new(),
             used_handles: HashSet::new(),
             next_auto_id: 0,
+            static_decls: Vec::new(),
+            evt_pairs: Vec::new(),
             init_lines: Vec::new(),
             dirty_updates: Vec::new(),
             screen_switches: Vec::new(),
+            group_ctx: None,
             uses_click_cb: false,
+            uses_click_arg_cb: false,
             uses_slider_cb: false,
-            uses_switch_cb: false,
+            uses_checked_cb: false,
+            uses_dropdown_cb: false,
+            uses_roller_cb: false,
+            uses_tabview_cb: false,
+            uses_arc_cb: false,
+            uses_textarea_cb: false,
         };
 
         lowerer.lower_root(&widget.view_tree)?;
@@ -225,8 +264,9 @@ impl WidgetLowerer {
                 return clean;
             }
         }
+        let clean_fb = c_ident(fallback_prefix);
         loop {
-            let cand = format!("{}_{}", fallback_prefix, self.next_auto_id);
+            let cand = format!("{}_{}", clean_fb, self.next_auto_id);
             self.next_auto_id += 1;
             if !self.used_handles.contains(&cand) {
                 self.used_handles.insert(cand.clone());
@@ -234,6 +274,24 @@ impl WidgetLowerer {
                 return cand;
             }
         }
+    }
+
+    fn alloc_chart_series(&mut self, base_handle: &str) -> String {
+        let mut cand = format!("{}_ser", base_handle);
+        while self.used_handles.contains(&cand) {
+            cand = format!("{}_ser_{}", base_handle, self.next_auto_id);
+            self.next_auto_id += 1;
+        }
+        self.used_handles.insert(cand.clone());
+        self.chart_series.push(cand.clone());
+        cand
+    }
+
+    fn alloc_evt_pair(&mut self, enum_ident: String, arg: i32) -> usize {
+        self.uses_click_arg_cb = true;
+        let idx = self.evt_pairs.len();
+        self.evt_pairs.push((enum_ident, arg));
+        idx
     }
 
     fn resolve_event_enum(&mut self, raw_handler: &str) -> String {
@@ -245,7 +303,6 @@ impl WidgetLowerer {
         if let Some(existing) = self.event_map.get(stripped) {
             return existing.clone();
         }
-        // Auto-register undeclared handler variants so standalone snippets still compile.
         let next_id = (self.events.len() as i32) + 1;
         let enum_ident = format!("{}_EVT_{}", self.upper_prefix, to_upper_snake(stripped));
         self.event_map
@@ -255,16 +312,32 @@ impl WidgetLowerer {
         enum_ident
     }
 
-    fn extract_id_prop(props: &HashMap<String, AuraPropValue>) -> Option<String> {
-        match props.get("id") {
+    fn extract_str_prop(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<String> {
+        match props.get(key) {
             Some(AuraPropValue::Expr(e)) => eval_const_str(e),
             _ => None,
         }
     }
 
+    fn extract_int_prop(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<i32> {
+        match props.get(key) {
+            Some(AuraPropValue::Expr(e)) => eval_const_int(e),
+            _ => None,
+        }
+    }
+
+    fn extract_bool_prop(props: &HashMap<String, AuraPropValue>, key: &str) -> Option<bool> {
+        match props.get(key) {
+            Some(AuraPropValue::Expr(Expr::Bool(b))) => Some(*b),
+            _ => None,
+        }
+    }
+
+    fn extract_id_prop(props: &HashMap<String, AuraPropValue>) -> Option<String> {
+        Self::extract_str_prop(props, "id")
+    }
+
     fn lower_root(&mut self, root: &AuraNode) -> GenResult<()> {
-        // Multi-screen detection: a root container (`fragment`, `col`, `screens`, `div`)
-        // whose children are all top-level `if` screen branches (or `screen` elements).
         if let AuraNode::Element {
             tag,
             props,
@@ -289,16 +362,12 @@ impl WidgetLowerer {
             }
             if tag == "screen" {
                 let handle = self.lower_element(root, "NULL", true)?;
-                self.screen_switches.push(ScreenSwitch {
-                    cond_c: "true".to_string(),
-                    screen_field: handle,
-                    deps: BTreeSet::new(),
-                });
+                self.init_lines
+                    .push(format!("lv_screen_load(ui->{});", handle));
                 return Ok(());
             }
         }
 
-        // Single-screen widget: create one root screen (`root`) and mount the view inside it.
         let root_handle = self.alloc_handle(Some("root"), "scr");
         self.init_lines
             .push(format!("ui->{} = lv_obj_create(NULL);", root_handle));
@@ -384,7 +453,6 @@ impl WidgetLowerer {
             } => {
                 let mut deps = BTreeSet::new();
                 let cond_c = cond_str_to_c(condition, &self.field_set, &mut deps);
-                // Static zero-rebuild visibility toggling via LV_OBJ_FLAG_HIDDEN.
                 for child in then_body {
                     let handle = self.lower_child_for_visibility(child, parent_expr)?;
                     let obj = format!("ui->{}", handle);
@@ -479,16 +547,16 @@ impl WidgetLowerer {
         };
 
         let id_prop = Self::extract_id_prop(props);
-        let tag_l = tag.as_str();
+        let tag_l = tag.to_ascii_lowercase();
 
-        match tag_l {
+        match tag_l.as_str() {
+            // ======================== Text / Headings ========================
             "text" | "label" | "h1" | "h2" | "h3" | "h4" | "p" | "span" => {
                 let handle = self.alloc_handle(id_prop.as_deref(), "lbl");
                 let obj = format!("ui->{}", handle);
                 self.init_lines
                     .push(format!("{} = lv_label_create({});", obj, parent_expr));
-                // Heading defaults before user style overrides.
-                match tag_l {
+                match tag_l.as_str() {
                     "h1" => self.init_lines.push(format!(
                         "lv_obj_set_style_text_font({}, &lv_font_montserrat_32, 0);",
                         obj
@@ -500,41 +568,75 @@ impl WidgetLowerer {
                     _ => {}
                 }
                 self.apply_style_props(&obj, props);
-                // Label text may come from `text:` / `arg0` prop OR first `AuraNode::Text` child.
-                if let Some(AuraPropValue::Expr(expr)) = props.get("text").or_else(|| props.get("arg0")) {
+                if let Some(AuraPropValue::Expr(expr)) =
+                    props.get("text").or_else(|| props.get("arg0"))
+                {
                     self.apply_label_expr(&obj, expr);
                 } else if let Some(AuraNode::Text(content)) = children.first() {
                     self.apply_text_content(&obj, content);
                 }
                 Ok(handle)
             }
+
+            // ======================== Icon (LV_SYMBOL_*) ========================
+            "icon" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "ico");
+                let obj = format!("ui->{}", handle);
+                let name = Self::extract_str_prop(props, "name")
+                    .or_else(|| Self::extract_str_prop(props, "arg0"))
+                    .unwrap_or_else(|| "bullet".to_string());
+                let sym = icon_name_to_lv_symbol(&name);
+                self.init_lines
+                    .push(format!("{} = lv_label_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_label_set_text({}, {});", obj, sym));
+                if let Some(sz) = Self::extract_int_prop(props, "size") {
+                    let font = if sz >= 28 {
+                        "&lv_font_montserrat_32"
+                    } else if sz >= 20 {
+                        "&lv_font_montserrat_24"
+                    } else if sz >= 16 {
+                        "&lv_font_montserrat_16"
+                    } else {
+                        "&lv_font_montserrat_14"
+                    };
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_text_font({}, {}, 0);", obj, font));
+                }
+                self.apply_style_props(&obj, props);
+                Ok(handle)
+            }
+
+            // ======================== Button ========================
             "button" => {
                 let handle = self.alloc_handle(id_prop.as_deref(), "btn");
                 let obj = format!("ui->{}", handle);
                 self.init_lines
                     .push(format!("{} = lv_button_create({});", obj, parent_expr));
-                self.init_lines.push(format!(
-                    "lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);",
-                    obj
-                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
                 self.apply_style_props(&obj, props);
 
-                // Wire onclick -> integer event sink.
                 if let Some(ev) = aura_events_get_base(events, "onclick") {
                     let enum_ident = self.resolve_event_enum(&ev.handler);
-                    self.uses_click_cb = true;
-                    self.init_lines.push(format!(
-                        "lv_obj_add_event_cb({}, {}_on_click, LV_EVENT_CLICKED, (void *)(intptr_t){});",
-                        obj, self.prefix, enum_ident
-                    ));
-                    self.init_lines.push(format!("lv_obj_set_user_data({}, ui);", obj));
+                    if let Some(arg_val) = Self::extract_int_prop(props, "arg") {
+                        let pair_idx = self.alloc_evt_pair(enum_ident, arg_val);
+                        self.init_lines.push(format!(
+                            "lv_obj_add_event_cb({}, {}_on_click_arg, LV_EVENT_CLICKED, (void *)&{}_evt_pairs[{}]);",
+                            obj, self.prefix, self.prefix, pair_idx
+                        ));
+                    } else {
+                        self.uses_click_cb = true;
+                        self.init_lines.push(format!(
+                            "lv_obj_add_event_cb({}, {}_on_click, LV_EVENT_CLICKED, (void *)(intptr_t){});",
+                            obj, self.prefix, enum_ident
+                        ));
+                    }
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
                 }
 
-                // Inner button label: explicit label_id or `<handle>_lbl`.
-                let lbl_pref = id_prop
-                    .as_deref()
-                    .map(|s| format!("{}_lbl", s))
-                    .or_else(|| Some(format!("{}_lbl", handle)));
+                let lbl_pref = Some(format!("{}_lbl", handle));
                 let lbl_handle = self.alloc_handle(lbl_pref.as_deref(), "blbl");
                 let lbl_obj = format!("ui->{}", lbl_handle);
                 self.init_lines
@@ -545,7 +647,11 @@ impl WidgetLowerer {
                 ));
                 self.init_lines.push(format!("lv_obj_center({});", lbl_obj));
 
-                if let Some(AuraPropValue::Expr(expr)) = props.get("label").or_else(|| props.get("text")).or_else(|| props.get("arg0")) {
+                if let Some(AuraPropValue::Expr(expr)) = props
+                    .get("label")
+                    .or_else(|| props.get("text"))
+                    .or_else(|| props.get("arg0"))
+                {
                     self.apply_label_expr(&lbl_obj, expr);
                 } else if let Some(AuraNode::Text(content)) = children.first() {
                     self.apply_text_content(&lbl_obj, content);
@@ -556,44 +662,1291 @@ impl WidgetLowerer {
                 }
                 Ok(handle)
             }
+
+            // ======================== Checkbox ========================
+            "checkbox" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "chk");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_checkbox_create({});", obj, parent_expr));
+                let label = Self::extract_str_prop(props, "label")
+                    .or_else(|| Self::extract_str_prop(props, "text"))
+                    .or_else(|| Self::extract_str_prop(props, "arg0"))
+                    .unwrap_or_default();
+                if !label.is_empty() {
+                    self.init_lines.push(format!(
+                        "lv_checkbox_set_text({}, {});",
+                        obj,
+                        c_str_lit(&label)
+                    ));
+                }
+                self.apply_style_props(&obj, props);
+                if let Some(AuraPropValue::Expr(chk_expr)) =
+                    props.get("checked").or_else(|| props.get("value"))
+                {
+                    let mut deps = BTreeSet::new();
+                    let cond_c = expr_to_c(chk_expr, &self.field_set, &mut deps);
+                    let lines = vec![
+                        format!("if ({}) {{", cond_c),
+                        format!("    lv_obj_add_state({}, LV_STATE_CHECKED);", obj),
+                        "} else {".to_string(),
+                        format!("    lv_obj_remove_state({}, LV_STATE_CHECKED);", obj),
+                        "}".to_string(),
+                    ];
+                    if deps.is_empty() {
+                        self.init_lines.extend(lines);
+                    } else {
+                        self.dirty_updates.push(DirtyUpdate { deps, lines });
+                    }
+                }
+                if let Some(ev) = aura_events_get_base(events, "onchange")
+                    .or_else(|| aura_events_get_base(events, "onclick"))
+                {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    self.uses_checked_cb = true;
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_checked, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
+                        obj, self.prefix, enum_ident
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                }
+                Ok(handle)
+            }
+
+            // ======================== Input / Textarea ========================
+            "input" | "textarea" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "ta");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_textarea_create({});", obj, parent_expr));
+                if tag_l == "input" {
+                    self.init_lines
+                        .push(format!("lv_textarea_set_one_line({}, true);", obj));
+                }
+                if let Some(ph) = Self::extract_str_prop(props, "placeholder") {
+                    self.init_lines.push(format!(
+                        "lv_textarea_set_placeholder_text({}, {});",
+                        obj,
+                        c_str_lit(&ph)
+                    ));
+                }
+                if Self::extract_bool_prop(props, "password") == Some(true)
+                    || Self::extract_str_prop(props, "type").as_deref() == Some("password")
+                {
+                    self.init_lines
+                        .push(format!("lv_textarea_set_password_mode({}, true);", obj));
+                }
+                if let Some(max_len) = Self::extract_int_prop(props, "max_len") {
+                    if max_len > 0 {
+                        self.init_lines.push(format!(
+                            "lv_textarea_set_max_length({}, {}u);",
+                            obj, max_len
+                        ));
+                    }
+                }
+                self.apply_style_props(&obj, props);
+                if let Some(AuraPropValue::Expr(val_expr)) =
+                    props.get("value").or_else(|| props.get("text"))
+                {
+                    if let Some(s) = eval_const_str(val_expr) {
+                        self.init_lines.push(format!(
+                            "lv_textarea_set_text({}, {});",
+                            obj,
+                            c_str_lit(&s)
+                        ));
+                    } else {
+                        let mut deps = BTreeSet::new();
+                        let val_c = expr_to_c(val_expr, &self.field_set, &mut deps);
+                        let call = format!(
+                            "lv_textarea_set_text({0}, ({1}) ? ({1}) : \"\");",
+                            obj, val_c
+                        );
+                        if deps.is_empty() {
+                            self.init_lines.push(call);
+                        } else {
+                            self.dirty_updates.push(DirtyUpdate {
+                                deps,
+                                lines: vec![call],
+                            });
+                        }
+                    }
+                }
+                if let Some(ev) = aura_events_get_base(events, "onchange") {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    self.uses_textarea_cb = true;
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_textarea, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
+                        obj, self.prefix, enum_ident
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                }
+                if let Some(ev) = aura_events_get_base(events, "onsubmit") {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    self.uses_textarea_cb = true;
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_textarea, LV_EVENT_READY, (void *)(intptr_t){});",
+                        obj, self.prefix, enum_ident
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                }
+                Ok(handle)
+            }
+
+            // ======================== Select / Dropdown ========================
+            "select" | "dropdown" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "dd");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_dropdown_create({});", obj, parent_expr));
+                let opts = self.collect_options(props, children);
+                if !opts.is_empty() {
+                    self.init_lines.push(format!(
+                        "lv_dropdown_set_options({}, {});",
+                        obj,
+                        c_str_lit(&opts)
+                    ));
+                }
+                self.apply_style_props(&obj, props);
+                if let Some(AuraPropValue::Expr(val_expr)) =
+                    props.get("value").or_else(|| props.get("selected"))
+                {
+                    let mut deps = BTreeSet::new();
+                    let val_c = expr_to_c(val_expr, &self.field_set, &mut deps);
+                    let call = format!(
+                        "lv_dropdown_set_selected({}, (uint32_t)({}));",
+                        obj, val_c
+                    );
+                    if deps.is_empty() {
+                        self.init_lines.push(call);
+                    } else {
+                        self.dirty_updates.push(DirtyUpdate {
+                            deps,
+                            lines: vec![call],
+                        });
+                    }
+                }
+                if let Some(ev) = aura_events_get_base(events, "onchange") {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    self.uses_dropdown_cb = true;
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_dropdown, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
+                        obj, self.prefix, enum_ident
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                }
+                Ok(handle)
+            }
+
+            // ======================== Roller ========================
+            "roller" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "rol");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_roller_create({});", obj, parent_expr));
+                let opts = self.collect_options(props, children);
+                let mode = if Self::extract_bool_prop(props, "infinite") == Some(true) {
+                    "LV_ROLLER_MODE_INFINITE"
+                } else {
+                    "LV_ROLLER_MODE_NORMAL"
+                };
+                if !opts.is_empty() {
+                    self.init_lines.push(format!(
+                        "lv_roller_set_options({}, {}, {});",
+                        obj,
+                        c_str_lit(&opts),
+                        mode
+                    ));
+                }
+                if let Some(rows) = Self::extract_int_prop(props, "rows") {
+                    if rows > 0 {
+                        self.init_lines.push(format!(
+                            "lv_roller_set_visible_row_count({}, {}u);",
+                            obj, rows
+                        ));
+                    }
+                }
+                self.apply_style_props(&obj, props);
+                if let Some(AuraPropValue::Expr(val_expr)) =
+                    props.get("value").or_else(|| props.get("selected"))
+                {
+                    let mut deps = BTreeSet::new();
+                    let val_c = expr_to_c(val_expr, &self.field_set, &mut deps);
+                    let call = format!(
+                        "lv_roller_set_selected({}, (uint32_t)({}), LV_ANIM_OFF);",
+                        obj, val_c
+                    );
+                    if deps.is_empty() {
+                        self.init_lines.push(call);
+                    } else {
+                        self.dirty_updates.push(DirtyUpdate {
+                            deps,
+                            lines: vec![call],
+                        });
+                    }
+                }
+                if let Some(ev) = aura_events_get_base(events, "onchange") {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    self.uses_roller_cb = true;
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_roller, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
+                        obj, self.prefix, enum_ident
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                }
+                Ok(handle)
+            }
+
+            // ======================== Tabs (lv_tabview) ========================
+            "tabs" | "tabview" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "tv");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_tabview_create({});", obj, parent_expr));
+                if let Some(bar_sz) = Self::extract_int_prop(props, "bar_size") {
+                    self.init_lines
+                        .push(format!("lv_tabview_set_tab_bar_size({}, {});", obj, bar_sz));
+                }
+                self.apply_style_props(&obj, props);
+                for (tab_idx, child) in children.iter().enumerate() {
+                    if let AuraNode::Element {
+                        tag: ctag,
+                        props: cprops,
+                        children: cchildren,
+                        ..
+                    } = child
+                    {
+                        let ct = ctag.to_ascii_lowercase();
+                        if matches!(ct.as_str(), "tab" | "tabscontent" | "tab-page") {
+                            let title = Self::extract_str_prop(cprops, "title")
+                                .or_else(|| Self::extract_str_prop(cprops, "label"))
+                                .or_else(|| Self::extract_str_prop(cprops, "arg0"))
+                                .unwrap_or_else(|| format!("Tab {}", tab_idx + 1));
+                            let tab_id = Self::extract_id_prop(cprops);
+                            let page_handle = self.alloc_handle(tab_id.as_deref(), "tab");
+                            let page_obj = format!("ui->{}", page_handle);
+                            self.init_lines.push(format!(
+                                "{} = lv_tabview_add_tab({}, {});",
+                                page_obj,
+                                obj,
+                                c_str_lit(&title)
+                            ));
+                            self.init_lines.push(format!(
+                                "lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);",
+                                page_obj
+                            ));
+                            self.apply_style_props(&page_obj, cprops);
+                            for gc in cchildren {
+                                self.lower_node(gc, &page_obj)?;
+                            }
+                            continue;
+                        }
+                    }
+                    self.lower_node(child, &obj)?;
+                }
+                if let Some(AuraPropValue::Expr(val_expr)) =
+                    props.get("value").or_else(|| props.get("active"))
+                {
+                    let mut deps = BTreeSet::new();
+                    let val_c = expr_to_c(val_expr, &self.field_set, &mut deps);
+                    let call = format!(
+                        "lv_tabview_set_active({}, (uint32_t)({}), LV_ANIM_OFF);",
+                        obj, val_c
+                    );
+                    if deps.is_empty() {
+                        self.init_lines.push(call);
+                    } else {
+                        self.dirty_updates.push(DirtyUpdate {
+                            deps,
+                            lines: vec![call],
+                        });
+                    }
+                }
+                if let Some(ev) = aura_events_get_base(events, "onchange") {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    self.uses_tabview_cb = true;
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_tabview, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
+                        obj, self.prefix, enum_ident
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                }
+                Ok(handle)
+            }
+
+            // ======================== List & List Items ========================
+            "list" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "list");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_list_create({});", obj, parent_expr));
+                self.apply_style_props(&obj, props);
+                for child in children {
+                    if let AuraNode::Element {
+                        tag: ctag,
+                        props: cprops,
+                        events: cevents,
+                        children: cchildren,
+                        ..
+                    } = child
+                    {
+                        let ct = ctag.to_ascii_lowercase();
+                        if ct == "list-header" || ct == "listheader" {
+                            let txt = Self::extract_str_prop(cprops, "text")
+                                .or_else(|| Self::extract_str_prop(cprops, "label"))
+                                .or_else(|| Self::extract_str_prop(cprops, "arg0"))
+                                .unwrap_or_default();
+                            let h = self.alloc_handle(Self::extract_id_prop(cprops).as_deref(), "lhdr");
+                            self.init_lines.push(format!(
+                                "ui->{} = lv_list_add_text({}, {});",
+                                h,
+                                obj,
+                                c_str_lit(&txt)
+                            ));
+                            continue;
+                        }
+                        if ct == "list-item" || ct == "listitem" {
+                            let txt = Self::extract_str_prop(cprops, "text")
+                                .or_else(|| Self::extract_str_prop(cprops, "label"))
+                                .or_else(|| Self::extract_str_prop(cprops, "arg0"))
+                                .or_else(|| {
+                                    cchildren.first().and_then(|c| match c {
+                                        AuraNode::Text(AuraTextContent::Literal(s)) => Some(s.clone()),
+                                        _ => None,
+                                    })
+                                })
+                                .unwrap_or_default();
+                            let icon_c = Self::extract_str_prop(cprops, "icon")
+                                .map(|n| icon_name_to_lv_symbol(&n))
+                                .unwrap_or("NULL");
+                            let h = self.alloc_handle(Self::extract_id_prop(cprops).as_deref(), "litem");
+                            let item_obj = format!("ui->{}", h);
+                            self.init_lines.push(format!(
+                                "{} = lv_list_add_button({}, {}, {});",
+                                item_obj,
+                                obj,
+                                icon_c,
+                                c_str_lit(&txt)
+                            ));
+                            self.apply_style_props(&item_obj, cprops);
+                            if let Some(ev) = aura_events_get_base(cevents, "onclick") {
+                                let enum_ident = self.resolve_event_enum(&ev.handler);
+                                if let Some(arg_val) = Self::extract_int_prop(cprops, "arg") {
+                                    let pair_idx = self.alloc_evt_pair(enum_ident, arg_val);
+                                    self.init_lines.push(format!(
+                                        "lv_obj_add_event_cb({}, {}_on_click_arg, LV_EVENT_CLICKED, (void *)&{}_evt_pairs[{}]);",
+                                        item_obj, self.prefix, self.prefix, pair_idx
+                                    ));
+                                } else {
+                                    self.uses_click_cb = true;
+                                    self.init_lines.push(format!(
+                                        "lv_obj_add_event_cb({}, {}_on_click, LV_EVENT_CLICKED, (void *)(intptr_t){});",
+                                        item_obj, self.prefix, enum_ident
+                                    ));
+                                }
+                                self.init_lines
+                                    .push(format!("lv_obj_set_user_data({}, ui);", item_obj));
+                            }
+                            continue;
+                        }
+                    }
+                    self.lower_node(child, &obj)?;
+                }
+                Ok(handle)
+            }
+
+            // ======================== Scroll / ScrollArea ========================
+            "scroll" | "scroll-area" | "scrollarea" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "scrbox");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_add_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
+                self.apply_style_props(&obj, props);
+                for child in children {
+                    self.lower_node(child, &obj)?;
+                }
+                Ok(handle)
+            }
+
+            // ======================== Grid (LV_LAYOUT_GRID) ========================
+            "grid" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "grid");
+                let obj = format!("ui->{}", handle);
+                let cols = Self::extract_int_prop(props, "cols").unwrap_or(2).max(1) as usize;
+                let item_count = children.len().max(1);
+                let rows = Self::extract_int_prop(props, "rows")
+                    .map(|r| r.max(1) as usize)
+                    .unwrap_or_else(|| (item_count + cols - 1) / cols);
+
+                let col_arr = format!("{}_gcols_{}", self.prefix, handle);
+                let row_arr = format!("{}_grows_{}", self.prefix, handle);
+                let col_items = vec!["LV_GRID_FR(1)"; cols].join(", ");
+                let row_items = vec!["LV_GRID_CONTENT"; rows].join(", ");
+                self.static_decls.push(format!(
+                    "static const int32_t {}[] = {{ {}, LV_GRID_TEMPLATE_LAST }};",
+                    col_arr, col_items
+                ));
+                self.static_decls.push(format!(
+                    "static const int32_t {}[] = {{ {}, LV_GRID_TEMPLATE_LAST }};",
+                    row_arr, row_items
+                ));
+
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_layout({}, LV_LAYOUT_GRID);", obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_grid_dsc_array({}, {}, {});",
+                    obj, col_arr, row_arr
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_TRANSP, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 0, 0);", obj));
+                if let Some(gap) = Self::extract_int_prop(props, "gap") {
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_pad_gap({}, {}, 0);", obj, gap));
+                }
+                self.apply_style_props(&obj, props);
+
+                for (idx, child) in children.iter().enumerate() {
+                    let c_pos = (idx % cols) as i32;
+                    let r_pos = (idx / cols) as i32;
+                    let (col_pos, row_pos, col_span, row_span) =
+                        if let AuraNode::Element { props: cp, .. } = child {
+                            (
+                                Self::extract_int_prop(cp, "col").unwrap_or(c_pos),
+                                Self::extract_int_prop(cp, "row").unwrap_or(r_pos),
+                                Self::extract_int_prop(cp, "col_span").unwrap_or(1),
+                                Self::extract_int_prop(cp, "row_span").unwrap_or(1),
+                            )
+                        } else {
+                            (c_pos, r_pos, 1, 1)
+                        };
+                    let child_h = self.lower_child_for_visibility(child, &obj)?;
+                    self.init_lines.push(format!(
+                        "lv_obj_set_grid_cell(ui->{}, LV_GRID_ALIGN_STRETCH, {}, {}, LV_GRID_ALIGN_START, {}, {});",
+                        child_h, col_pos, col_span, row_pos, row_span
+                    ));
+                }
+                Ok(handle)
+            }
+
+            // ======================== Separator / Divider / Spacer ========================
+            "separator" | "divider" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "sep");
+                let obj = format!("ui->{}", handle);
+                let vertical = Self::extract_bool_prop(props, "vertical") == Some(true)
+                    || Self::extract_str_prop(props, "orientation").as_deref() == Some("vertical");
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_radius({}, 0, 0);", obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_bg_color({}, lv_color_hex(0x334155u), 0);",
+                    obj
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
+                if vertical {
+                    self.init_lines
+                        .push(format!("lv_obj_set_size({}, 1, LV_PCT(100));", obj));
+                } else {
+                    self.init_lines
+                        .push(format!("lv_obj_set_size({}, LV_PCT(100), 1);", obj));
+                }
+                self.apply_style_props(&obj, props);
+                Ok(handle)
+            }
+            "spacer" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "spc");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_TRANSP, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 0, 0);", obj));
+                if !props.contains_key("style") && !props.contains_key("w") && !props.contains_key("h")
+                {
+                    self.init_lines
+                        .push(format!("lv_obj_set_flex_grow({}, 1);", obj));
+                }
+                self.apply_style_props(&obj, props);
+                Ok(handle)
+            }
+
+            // ======================== Badge / Chip / Tag ========================
+            "badge" | "chip" | "tag" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "bdg");
+                let obj = format!("ui->{}", handle);
+                let variant =
+                    Self::extract_str_prop(props, "variant").unwrap_or_else(|| "secondary".into());
+                let (bg_hex, fg_hex) = badge_variant_colors(&variant);
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_size({}, LV_SIZE_CONTENT, LV_SIZE_CONTENT);", obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_bg_color({}, lv_color_hex(0x{:06x}u), 0);",
+                    obj, bg_hex
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_radius({}, LV_RADIUS_CIRCLE, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_hor({}, 14, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_ver({}, 6, 0);", obj));
+                self.apply_style_props(&obj, props);
+
+                let lbl_h = self.alloc_handle(Some(&format!("{}_lbl", handle)), "bdgl");
+                let lbl_obj = format!("ui->{}", lbl_h);
+                self.init_lines
+                    .push(format!("{} = lv_label_create({});", lbl_obj, obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_text_font({}, &lv_font_montserrat_16, 0);",
+                    lbl_obj
+                ));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_text_color({}, lv_color_hex(0x{:06x}u), 0);",
+                    lbl_obj, fg_hex
+                ));
+                self.init_lines.push(format!("lv_obj_center({});", lbl_obj));
+                if let Some(AuraPropValue::Expr(expr)) = props
+                    .get("text")
+                    .or_else(|| props.get("label"))
+                    .or_else(|| props.get("arg0"))
+                {
+                    self.apply_label_expr(&lbl_obj, expr);
+                } else if let Some(AuraNode::Text(content)) = children.first() {
+                    self.apply_text_content(&lbl_obj, content);
+                }
+                Ok(handle)
+            }
+
+            // ======================== Avatar ========================
+            "avatar" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "avt");
+                let obj = format!("ui->{}", handle);
+                let sz = Self::extract_int_prop(props, "size").unwrap_or(48);
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_size({}, {}, {});", obj, sz, sz));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_radius({}, LV_RADIUS_CIRCLE, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 0, 0);", obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_bg_color({}, lv_color_hex(0x2563ebu), 0);",
+                    obj
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
+                self.apply_style_props(&obj, props);
+
+                let lbl_h = self.alloc_handle(Some(&format!("{}_lbl", handle)), "avtl");
+                let lbl_obj = format!("ui->{}", lbl_h);
+                self.init_lines
+                    .push(format!("{} = lv_label_create({});", lbl_obj, obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_text_font({}, &lv_font_montserrat_16, 0);",
+                    lbl_obj
+                ));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_text_color({}, lv_color_hex(0xffffffu), 0);",
+                    lbl_obj
+                ));
+                self.init_lines.push(format!("lv_obj_center({});", lbl_obj));
+                if let Some(AuraPropValue::Expr(expr)) = props
+                    .get("text")
+                    .or_else(|| props.get("initials"))
+                    .or_else(|| props.get("arg0"))
+                {
+                    self.apply_label_expr(&lbl_obj, expr);
+                } else if let Some(AuraNode::Text(content)) = children.first() {
+                    self.apply_text_content(&lbl_obj, content);
+                }
+                Ok(handle)
+            }
+
+            // ======================== Dialog / Modal / Toast ========================
+            "dialog" | "alert-dialog" | "alertdialog" | "modal" | "toast" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "dlg");
+                let obj = format!("ui->{}", handle);
+                let is_toast = tag_l == "toast";
+                // Static overlay mounted on parent (or lv_layer_top() when top: true).
+                let mount = if Self::extract_bool_prop(props, "top") == Some(true) {
+                    "lv_layer_top()"
+                } else {
+                    parent_expr
+                };
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, mount));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                if is_toast {
+                    self.init_lines
+                        .push(format!("lv_obj_set_size({}, LV_SIZE_CONTENT, LV_SIZE_CONTENT);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_align({}, LV_ALIGN_BOTTOM_MID, 0, -24);", obj));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_bg_color({}, lv_color_hex(0x0f172au), 0);",
+                        obj
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_radius({}, 12, 0);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_pad_hor({}, 24, 0);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_pad_ver({}, 12, 0);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_ROW);", obj));
+                    self.apply_style_props(&obj, props);
+                    for child in children {
+                        self.lower_node(child, &obj)?;
+                    }
+                } else {
+                    // Backdrop dimming overlay + centered modal card.
+                    self.init_lines
+                        .push(format!("lv_obj_set_size({}, LV_PCT(100), LV_PCT(100));", obj));
+                    self.init_lines.push(format!("lv_obj_center({});", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_radius({}, 0, 0);", obj));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_bg_color({}, lv_color_hex(0x000000u), 0);",
+                        obj
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_60, 0);", obj));
+
+                    let card_h = self.alloc_handle(Some(&format!("{}_card", handle)), "dlgc");
+                    let card_obj = format!("ui->{}", card_h);
+                    self.init_lines
+                        .push(format!("{} = lv_obj_create({});", card_obj, obj));
+                    self.init_lines.push(format!(
+                        "lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);",
+                        card_obj
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_size({}, 520, LV_SIZE_CONTENT);", card_obj));
+                    self.init_lines
+                        .push(format!("lv_obj_center({});", card_obj));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);",
+                        card_obj
+                    ));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_bg_color({}, lv_color_hex(0x1e293bu), 0);",
+                        card_obj
+                    ));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);",
+                        card_obj
+                    ));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_border_color({}, lv_color_hex(0x3b82f6u), 0);",
+                        card_obj
+                    ));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_border_width({}, 2, 0);",
+                        card_obj
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_radius({}, 16, 0);", card_obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_pad_all({}, 24, 0);", card_obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_pad_row({}, 16, 0);", card_obj));
+                    self.apply_style_props(&card_obj, props);
+
+                    if let Some(title) = Self::extract_str_prop(props, "title") {
+                        let th = self.alloc_handle(Some(&format!("{}_title", handle)), "dlgt");
+                        let tobj = format!("ui->{}", th);
+                        self.init_lines
+                            .push(format!("{} = lv_label_create({});", tobj, card_obj));
+                        self.init_lines.push(format!(
+                            "lv_obj_set_style_text_font({}, &lv_font_montserrat_24, 0);",
+                            tobj
+                        ));
+                        self.init_lines.push(format!(
+                            "lv_obj_set_style_text_color({}, lv_color_hex(0xf8fafcu), 0);",
+                            tobj
+                        ));
+                        self.init_lines
+                            .push(format!("lv_label_set_text({}, {});", tobj, c_str_lit(&title)));
+                    }
+                    for child in children {
+                        self.lower_node(child, &card_obj)?;
+                    }
+                }
+
+                // Bind open / visible prop to static LV_OBJ_FLAG_HIDDEN toggling.
+                if let Some(AuraPropValue::Expr(open_expr)) =
+                    props.get("open").or_else(|| props.get("visible"))
+                {
+                    let mut deps = BTreeSet::new();
+                    let cond_c = expr_to_c(open_expr, &self.field_set, &mut deps);
+                    let lines = vec![
+                        format!("if ({}) {{", cond_c),
+                        format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", obj),
+                        "} else {".to_string(),
+                        format!("    lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", obj),
+                        "}".to_string(),
+                    ];
+                    if deps.is_empty() {
+                        self.init_lines.extend(lines);
+                    } else {
+                        self.init_lines
+                            .push(format!("lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", obj));
+                        self.dirty_updates.push(DirtyUpdate { deps, lines });
+                    }
+                }
+                Ok(handle)
+            }
+
+            // ======================== Table (lv_table) ========================
+            "table" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "tbl");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_table_create({});", obj, parent_expr));
+                self.apply_style_props(&obj, props);
+
+                let mut row_idx: usize = 0;
+                let mut max_cols: usize = 0;
+                for child in children {
+                    if let AuraNode::Element {
+                        tag: rtag,
+                        children: rchildren,
+                        ..
+                    } = child
+                    {
+                        let rt = rtag.to_ascii_lowercase();
+                        if matches!(rt.as_str(), "table-row" | "tablerow" | "tr") {
+                            let mut col_idx: usize = 0;
+                            for cell in rchildren {
+                                if let AuraNode::Element {
+                                    props: cprops,
+                                    children: cch,
+                                    ..
+                                } = cell
+                                {
+                                    self.emit_table_cell(&obj, row_idx, col_idx, cprops, cch);
+                                    col_idx += 1;
+                                } else if let AuraNode::Text(tc) = cell {
+                                    self.emit_table_cell_text(&obj, row_idx, col_idx, tc);
+                                    col_idx += 1;
+                                }
+                            }
+                            if col_idx > max_cols {
+                                max_cols = col_idx;
+                            }
+                            row_idx += 1;
+                        }
+                    }
+                }
+                if max_cols > 0 {
+                    self.init_lines
+                        .push(format!("lv_table_set_column_count({}, {}u);", obj, max_cols));
+                }
+                if row_idx > 0 {
+                    self.init_lines
+                        .push(format!("lv_table_set_row_count({}, {}u);", obj, row_idx));
+                }
+                if let Some(cw) = Self::extract_int_prop(props, "col_width") {
+                    for c in 0..max_cols {
+                        self.init_lines.push(format!(
+                            "lv_table_set_column_width({}, {}u, {});",
+                            obj, c, cw
+                        ));
+                    }
+                }
+                Ok(handle)
+            }
+
+            // ======================== Calendar (lv_calendar) ========================
+            "calendar" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "cal");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_calendar_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_calendar_header_arrow_create({});", obj));
+                let year = Self::extract_int_prop(props, "year").unwrap_or(2026);
+                let month = Self::extract_int_prop(props, "month").unwrap_or(12);
+                let day = Self::extract_int_prop(props, "day").unwrap_or(27);
+                self.init_lines.push(format!(
+                    "lv_calendar_set_today_date({}, {}u, {}u, {}u);",
+                    obj, year, month, day
+                ));
+                self.init_lines.push(format!(
+                    "lv_calendar_set_showed_date({}, {}u, {}u);",
+                    obj, year, month
+                ));
+                self.apply_style_props(&obj, props);
+                Ok(handle)
+            }
+
+            // ======================== Chart (lv_chart) ========================
+            "chart" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "cht");
+                let obj = format!("ui->{}", handle);
+                let ser_handle = self.alloc_chart_series(&handle);
+                let ser_obj = format!("ui->{}", ser_handle);
+                let ctype = Self::extract_str_prop(props, "type")
+                    .map(|s| chart_type_enum(&s))
+                    .unwrap_or("LV_CHART_TYPE_LINE");
+                let min_v = Self::extract_int_prop(props, "min").unwrap_or(0);
+                let max_v = Self::extract_int_prop(props, "max").unwrap_or(100);
+                let color_hex = Self::extract_str_prop(props, "color")
+                    .and_then(|s| parse_color_prop(&s))
+                    .unwrap_or(0x38bdf8);
+
+                let static_points: Vec<i32> = match props.get("points") {
+                    Some(AuraPropValue::Expr(Expr::Array(elems))) => {
+                        elems.iter().filter_map(eval_const_int).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let count = Self::extract_int_prop(props, "count")
+                    .map(|v| v.max(1) as usize)
+                    .unwrap_or_else(|| static_points.len().max(8));
+
+                self.init_lines
+                    .push(format!("{} = lv_chart_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_chart_set_type({}, {});", obj, ctype));
+                self.init_lines
+                    .push(format!("lv_chart_set_point_count({}, {}u);", obj, count));
+                self.init_lines.push(format!(
+                    "lv_chart_set_range({}, LV_CHART_AXIS_PRIMARY_Y, {}, {});",
+                    obj, min_v, max_v
+                ));
+                self.init_lines.push(format!(
+                    "{} = lv_chart_add_series({}, lv_color_hex(0x{:06x}u), LV_CHART_AXIS_PRIMARY_Y);",
+                    ser_obj, obj, color_hex
+                ));
+                for (i, pt) in static_points.iter().enumerate() {
+                    self.init_lines.push(format!(
+                        "lv_chart_set_value_by_id({}, {}, {}u, {});",
+                        obj, ser_obj, i, pt
+                    ));
+                }
+                self.apply_style_props(&obj, props);
+
+                // Optional dynamic `value:` pushes next live sample when dirty.
+                if let Some(AuraPropValue::Expr(val_expr)) = props.get("value") {
+                    let mut deps = BTreeSet::new();
+                    let val_c = expr_to_c(val_expr, &self.field_set, &mut deps);
+                    if !deps.is_empty() {
+                        self.dirty_updates.push(DirtyUpdate {
+                            deps,
+                            lines: vec![format!(
+                                "lv_chart_set_next_value({}, {}, (int32_t)({}));",
+                                obj, ser_obj, val_c
+                            )],
+                        });
+                    }
+                }
+                Ok(handle)
+            }
+
+            // ======================== Arc / Gauge / Spinner ========================
+            "arc" | "gauge" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "arc");
+                let obj = format!("ui->{}", handle);
+                let min_v = Self::extract_int_prop(props, "min").unwrap_or(0);
+                let max_v = Self::extract_int_prop(props, "max").unwrap_or(100);
+                self.init_lines
+                    .push(format!("{} = lv_arc_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_arc_set_range({}, {}, {});", obj, min_v, max_v));
+                if let Some(ind) = Self::extract_str_prop(props, "indicator")
+                    .and_then(|s| parse_color_prop(&s))
+                {
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_arc_color({}, lv_color_hex(0x{:06x}u), LV_PART_INDICATOR);",
+                        obj, ind
+                    ));
+                }
+                self.apply_style_props(&obj, props);
+                if let Some(AuraPropValue::Expr(val_expr)) = props.get("value") {
+                    let mut deps = BTreeSet::new();
+                    let val_c = expr_to_c(val_expr, &self.field_set, &mut deps);
+                    let call = format!("lv_arc_set_value({}, (int32_t)({}));", obj, val_c);
+                    if deps.is_empty() {
+                        self.init_lines.push(call);
+                    } else {
+                        self.dirty_updates.push(DirtyUpdate {
+                            deps,
+                            lines: vec![call],
+                        });
+                    }
+                }
+                if let Some(ev) = aura_events_get_base(events, "onchange") {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    self.uses_arc_cb = true;
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_arc, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
+                        obj, self.prefix, enum_ident
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                } else if tag_l == "gauge" {
+                    self.init_lines
+                        .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_CLICKABLE);", obj));
+                }
+                Ok(handle)
+            }
+            "spinner" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "spn");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_spinner_create({});", obj, parent_expr));
+                self.apply_style_props(&obj, props);
+                Ok(handle)
+            }
+
+            // ======================== RadioGroup / ToggleGroup ========================
+            "radio-group" | "radiogroup" | "toggle-group" | "togglegroup" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "grp");
+                let obj = format!("ui->{}", handle);
+                let is_toggle = tag_l.starts_with("toggle");
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_flex_flow({}, {});",
+                    obj,
+                    if is_toggle {
+                        "LV_FLEX_FLOW_ROW"
+                    } else {
+                        "LV_FLEX_FLOW_COLUMN"
+                    }
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_TRANSP, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_gap({}, 8, 0);", obj));
+                self.apply_style_props(&obj, props);
+
+                let mut val_deps = BTreeSet::new();
+                let val_c = match props.get("value") {
+                    Some(AuraPropValue::Expr(e)) => expr_to_c(e, &self.field_set, &mut val_deps),
+                    _ => "0".to_string(),
+                };
+                let event_enum = aura_events_get_base(events, "onchange")
+                    .map(|ev| self.resolve_event_enum(&ev.handler));
+
+                let prev_ctx = self.group_ctx.replace(GroupCtx {
+                    val_c,
+                    val_deps,
+                    event_enum,
+                });
+                for child in children {
+                    self.lower_node(child, &obj)?;
+                }
+                self.group_ctx = prev_ctx;
+                Ok(handle)
+            }
+            "radio-item" | "radioitem" | "toggle-item" | "toggleitem" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "ritem");
+                let obj = format!("ui->{}", handle);
+                let is_radio = tag_l.starts_with("radio");
+                let item_val = Self::extract_int_prop(props, "value").unwrap_or(0);
+                let label = Self::extract_str_prop(props, "label")
+                    .or_else(|| Self::extract_str_prop(props, "text"))
+                    .or_else(|| Self::extract_str_prop(props, "arg0"))
+                    .unwrap_or_else(|| format!("Option {}", item_val));
+
+                if is_radio {
+                    self.init_lines
+                        .push(format!("{} = lv_checkbox_create({});", obj, parent_expr));
+                    self.init_lines.push(format!(
+                        "lv_checkbox_set_text({}, {});",
+                        obj,
+                        c_str_lit(&label)
+                    ));
+                    // Round radio indicator styling.
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_radius({}, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);",
+                        obj
+                    ));
+                } else {
+                    self.init_lines
+                        .push(format!("{} = lv_button_create({});", obj, parent_expr));
+                    self.init_lines
+                        .push(format!("lv_obj_add_flag({}, LV_OBJ_FLAG_CHECKABLE);", obj));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_bg_color({}, lv_color_hex(0x334155u), 0);",
+                        obj
+                    ));
+                    self.init_lines.push(format!(
+                        "lv_obj_set_style_bg_color({}, lv_color_hex(0x2563ebu), LV_STATE_CHECKED);",
+                        obj
+                    ));
+                    let lbl_h = self.alloc_handle(Some(&format!("{}_lbl", handle)), "tlbl");
+                    self.init_lines
+                        .push(format!("ui->{} = lv_label_create({});", lbl_h, obj));
+                    self.init_lines.push(format!(
+                        "lv_label_set_text(ui->{}, {});",
+                        lbl_h,
+                        c_str_lit(&label)
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_center(ui->{});", lbl_h));
+                }
+                self.apply_style_props(&obj, props);
+
+                if let Some(gctx) = self.group_ctx.clone() {
+                    if let Some(evt_enum) = gctx.event_enum {
+                        let pair_idx = self.alloc_evt_pair(evt_enum, item_val);
+                        self.init_lines.push(format!(
+                            "lv_obj_add_event_cb({}, {}_on_click_arg, LV_EVENT_CLICKED, (void *)&{}_evt_pairs[{}]);",
+                            obj, self.prefix, self.prefix, pair_idx
+                        ));
+                        self.init_lines
+                            .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                    }
+                    let lines = vec![
+                        format!("if (({}) == {}) {{", gctx.val_c, item_val),
+                        format!("    lv_obj_add_state({}, LV_STATE_CHECKED);", obj),
+                        "} else {".to_string(),
+                        format!("    lv_obj_remove_state({}, LV_STATE_CHECKED);", obj),
+                        "}".to_string(),
+                    ];
+                    if gctx.val_deps.is_empty() {
+                        self.init_lines.extend(lines);
+                    } else {
+                        self.dirty_updates.push(DirtyUpdate {
+                            deps: gctx.val_deps,
+                            lines,
+                        });
+                    }
+                }
+                Ok(handle)
+            }
+
+            // ======================== Accordion & AccordionItem ========================
+            "accordion" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "acc");
+                let obj = format!("ui->{}", handle);
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_TRANSP, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_row({}, 8, 0);", obj));
+                self.apply_style_props(&obj, props);
+                for child in children {
+                    self.lower_node(child, &obj)?;
+                }
+                Ok(handle)
+            }
+            "accordion-item" | "accordionitem" => {
+                let handle = self.alloc_handle(id_prop.as_deref(), "acci");
+                let obj = format!("ui->{}", handle);
+                let title = Self::extract_str_prop(props, "title")
+                    .or_else(|| Self::extract_str_prop(props, "label"))
+                    .unwrap_or_else(|| "Section".to_string());
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", obj, parent_expr));
+                self.init_lines
+                    .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_size({}, LV_PCT(100), LV_SIZE_CONTENT);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 0, 0);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_radius({}, 10, 0);", obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_border_color({}, lv_color_hex(0x334155u), 0);",
+                    obj
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 1, 0);", obj));
+                self.apply_style_props(&obj, props);
+
+                // Header trigger button.
+                let hdr_h = self.alloc_handle(Some(&format!("{}_hdr", handle)), "acch");
+                let hdr_obj = format!("ui->{}", hdr_h);
+                self.init_lines
+                    .push(format!("{} = lv_button_create({});", hdr_obj, obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_size({}, LV_PCT(100), 44);", hdr_obj));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_bg_color({}, lv_color_hex(0x1e293bu), 0);",
+                    hdr_obj
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_radius({}, 8, 0);", hdr_obj));
+                if let Some(ev) = aura_events_get_base(events, "ontoggle")
+                    .or_else(|| aura_events_get_base(events, "onclick"))
+                {
+                    let enum_ident = self.resolve_event_enum(&ev.handler);
+                    if let Some(arg_val) = Self::extract_int_prop(props, "arg") {
+                        let pair_idx = self.alloc_evt_pair(enum_ident, arg_val);
+                        self.init_lines.push(format!(
+                            "lv_obj_add_event_cb({}, {}_on_click_arg, LV_EVENT_CLICKED, (void *)&{}_evt_pairs[{}]);",
+                            hdr_obj, self.prefix, self.prefix, pair_idx
+                        ));
+                    } else {
+                        self.uses_click_cb = true;
+                        self.init_lines.push(format!(
+                            "lv_obj_add_event_cb({}, {}_on_click, LV_EVENT_CLICKED, (void *)(intptr_t){});",
+                            hdr_obj, self.prefix, enum_ident
+                        ));
+                    }
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", hdr_obj));
+                }
+                let hlbl = self.alloc_handle(Some(&format!("{}_hlbl", handle)), "accl");
+                self.init_lines
+                    .push(format!("ui->{} = lv_label_create({});", hlbl, hdr_obj));
+                self.init_lines.push(format!(
+                    "lv_label_set_text(ui->{}, {});",
+                    hlbl,
+                    c_str_lit(&title)
+                ));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_text_font(ui->{}, &lv_font_montserrat_16, 0);",
+                    hlbl
+                ));
+                self.init_lines.push(format!(
+                    "lv_obj_set_style_text_color(ui->{}, lv_color_hex(0xf8fafcu), 0);",
+                    hlbl
+                ));
+                self.init_lines.push(format!(
+                    "lv_obj_align(ui->{}, LV_ALIGN_LEFT_MID, 12, 0);",
+                    hlbl
+                ));
+
+                // Collapsible content container.
+                let body_h = self.alloc_handle(Some(&format!("{}_body", handle)), "accb");
+                let body_obj = format!("ui->{}", body_h);
+                self.init_lines
+                    .push(format!("{} = lv_obj_create({});", body_obj, obj));
+                self.init_lines.push(format!(
+                    "lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);",
+                    body_obj
+                ));
+                self.init_lines.push(format!(
+                    "lv_obj_set_size({}, LV_PCT(100), LV_SIZE_CONTENT);",
+                    body_obj
+                ));
+                self.init_lines.push(format!(
+                    "lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);",
+                    body_obj
+                ));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_TRANSP, 0);", body_obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_border_width({}, 0, 0);", body_obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_style_pad_all({}, 12, 0);", body_obj));
+                for child in children {
+                    self.lower_node(child, &body_obj)?;
+                }
+
+                if let Some(AuraPropValue::Expr(open_expr)) = props.get("open") {
+                    let mut deps = BTreeSet::new();
+                    let cond_c = expr_to_c(open_expr, &self.field_set, &mut deps);
+                    let lines = vec![
+                        format!("if ({}) {{", cond_c),
+                        format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", body_obj),
+                        "} else {".to_string(),
+                        format!("    lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", body_obj),
+                        "}".to_string(),
+                    ];
+                    if deps.is_empty() {
+                        self.init_lines.extend(lines);
+                    } else {
+                        self.dirty_updates.push(DirtyUpdate { deps, lines });
+                    }
+                }
+                Ok(handle)
+            }
+
+            // ======================== Progress / Bar ========================
             "progress" | "bar" => {
                 let handle = self.alloc_handle(id_prop.as_deref(), "bar");
                 let obj = format!("ui->{}", handle);
                 self.init_lines
                     .push(format!("{} = lv_bar_create({});", obj, parent_expr));
-                let min_v = props
-                    .get("min")
-                    .and_then(|v| match v {
-                        AuraPropValue::Expr(e) => eval_const_int(e),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
-                let max_v = props
-                    .get("max")
-                    .and_then(|v| match v {
-                        AuraPropValue::Expr(e) => eval_const_int(e),
-                        _ => None,
-                    })
-                    .unwrap_or(100);
+                let min_v = Self::extract_int_prop(props, "min").unwrap_or(0);
+                let max_v = Self::extract_int_prop(props, "max").unwrap_or(100);
                 self.init_lines
                     .push(format!("lv_bar_set_range({}, {}, {});", obj, min_v, max_v));
                 self.apply_style_props(&obj, props);
-                if let Some(AuraPropValue::Expr(e)) = props.get("indicator") {
-                    if let Some(raw) = eval_const_str(e) {
-                        if let Some(hex) = parse_color_prop(&raw) {
-                            self.init_lines.push(format!(
-                                "lv_obj_set_style_bg_color({}, lv_color_hex(0x{:06x}u), LV_PART_INDICATOR);",
-                                obj, hex
-                            ));
-                        }
+                if let Some(raw) = Self::extract_str_prop(props, "indicator") {
+                    if let Some(hex) = parse_color_prop(&raw) {
+                        self.init_lines.push(format!(
+                            "lv_obj_set_style_bg_color({}, lv_color_hex(0x{:06x}u), LV_PART_INDICATOR);",
+                            obj, hex
+                        ));
                     }
                 }
                 if let Some(AuraPropValue::Expr(val_expr)) = props.get("value") {
                     let mut deps = BTreeSet::new();
                     let val_c = expr_to_c(val_expr, &self.field_set, &mut deps);
                     if deps.is_empty() {
-                        self.init_lines
-                            .push(format!("lv_bar_set_value({}, (int32_t)({}), LV_ANIM_OFF);", obj, val_c));
+                        self.init_lines.push(format!(
+                            "lv_bar_set_value({}, (int32_t)({}), LV_ANIM_OFF);",
+                            obj, val_c
+                        ));
                     } else {
                         self.dirty_updates.push(DirtyUpdate {
                             deps,
@@ -606,25 +1959,15 @@ impl WidgetLowerer {
                 }
                 Ok(handle)
             }
+
+            // ======================== Slider ========================
             "slider" => {
                 let handle = self.alloc_handle(id_prop.as_deref(), "sld");
                 let obj = format!("ui->{}", handle);
                 self.init_lines
                     .push(format!("{} = lv_slider_create({});", obj, parent_expr));
-                let min_v = props
-                    .get("min")
-                    .and_then(|v| match v {
-                        AuraPropValue::Expr(e) => eval_const_int(e),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
-                let max_v = props
-                    .get("max")
-                    .and_then(|v| match v {
-                        AuraPropValue::Expr(e) => eval_const_int(e),
-                        _ => None,
-                    })
-                    .unwrap_or(100);
+                let min_v = Self::extract_int_prop(props, "min").unwrap_or(0);
+                let max_v = Self::extract_int_prop(props, "max").unwrap_or(100);
                 self.init_lines
                     .push(format!("lv_slider_set_range({}, {}, {});", obj, min_v, max_v));
                 self.apply_style_props(&obj, props);
@@ -653,10 +1996,13 @@ impl WidgetLowerer {
                         "lv_obj_add_event_cb({}, {}_on_slider, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
                         obj, self.prefix, enum_ident
                     ));
-                    self.init_lines.push(format!("lv_obj_set_user_data({}, ui);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
                 }
                 Ok(handle)
             }
+
+            // ======================== Switch ========================
             "switch" => {
                 let handle = self.alloc_handle(id_prop.as_deref(), "sw");
                 let obj = format!("ui->{}", handle);
@@ -683,21 +2029,23 @@ impl WidgetLowerer {
                 }
                 if let Some(ev) = aura_events_get_base(events, "onchange") {
                     let enum_ident = self.resolve_event_enum(&ev.handler);
-                    self.uses_switch_cb = true;
+                    self.uses_checked_cb = true;
                     self.init_lines.push(format!(
-                        "lv_obj_add_event_cb({}, {}_on_switch, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
+                        "lv_obj_add_event_cb({}, {}_on_checked, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t){});",
                         obj, self.prefix, enum_ident
                     ));
-                    self.init_lines.push(format!("lv_obj_set_user_data({}, ui);", obj));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
                 }
                 Ok(handle)
             }
-            // Containers: screen, col, row, card, center, box, div, container
+
+            // ======================== Generic Containers ========================
             _ => {
                 let fallback = if as_screen || tag_l == "screen" {
                     "scr"
                 } else {
-                    tag_l
+                    tag_l.as_str()
                 };
                 let handle = self.alloc_handle(id_prop.as_deref(), fallback);
                 let obj = format!("ui->{}", handle);
@@ -718,8 +2066,7 @@ impl WidgetLowerer {
                     ));
                 }
 
-                // Semantic defaults per container tag (overrideable by `style:` props).
-                match tag_l {
+                match tag_l.as_str() {
                     "col" | "column" => {
                         self.init_lines
                             .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
@@ -743,7 +2090,7 @@ impl WidgetLowerer {
                             obj
                         ));
                     }
-                    "card" => {
+                    "card" | "grid-item" | "griditem" => {
                         self.init_lines
                             .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
                     }
@@ -752,28 +2099,169 @@ impl WidgetLowerer {
 
                 self.apply_style_props(&obj, props);
 
-                // Direct shorthand numeric props (`gap`, `w`, `h`, `pad`, `radius`).
-                if let Some(AuraPropValue::Expr(e)) = props.get("gap") {
-                    if let Some(px) = eval_const_int(e) {
-                        self.init_lines
-                            .push(format!("lv_obj_set_style_pad_gap({}, {}, 0);", obj, px));
-                    }
+                if let Some(px) = Self::extract_int_prop(props, "gap") {
+                    self.init_lines
+                        .push(format!("lv_obj_set_style_pad_gap({}, {}, 0);", obj, px));
                 }
-                if let Some(AuraPropValue::Expr(e)) = props.get("w") {
-                    if let Some(px) = eval_const_int(e) {
-                        self.init_lines.push(format!("lv_obj_set_width({}, {});", obj, px));
-                    }
+                if let Some(px) = Self::extract_int_prop(props, "w") {
+                    self.init_lines
+                        .push(format!("lv_obj_set_width({}, {});", obj, px));
                 }
-                if let Some(AuraPropValue::Expr(e)) = props.get("h") {
-                    if let Some(px) = eval_const_int(e) {
-                        self.init_lines.push(format!("lv_obj_set_height({}, {});", obj, px));
-                    }
+                if let Some(px) = Self::extract_int_prop(props, "h") {
+                    self.init_lines
+                        .push(format!("lv_obj_set_height({}, {});", obj, px));
                 }
 
                 for child in children {
                     self.lower_node(child, &obj)?;
                 }
                 Ok(handle)
+            }
+        }
+    }
+
+    fn collect_options(
+        &self,
+        props: &HashMap<String, AuraPropValue>,
+        children: &[AuraNode],
+    ) -> String {
+        if let Some(raw) = Self::extract_str_prop(props, "options") {
+            return normalize_lvgl_options(&raw);
+        }
+        let mut items = Vec::new();
+        for child in children {
+            if let AuraNode::Element {
+                props: cp,
+                children: cc,
+                ..
+            } = child
+            {
+                if let Some(s) = Self::extract_str_prop(cp, "label")
+                    .or_else(|| Self::extract_str_prop(cp, "text"))
+                    .or_else(|| Self::extract_str_prop(cp, "arg0"))
+                {
+                    items.push(s);
+                } else if let Some(AuraNode::Text(AuraTextContent::Literal(s))) = cc.first() {
+                    items.push(s.clone());
+                }
+            }
+        }
+        items.join("\n")
+    }
+
+    fn emit_table_cell(
+        &mut self,
+        tbl_obj: &str,
+        row: usize,
+        col: usize,
+        props: &HashMap<String, AuraPropValue>,
+        children: &[AuraNode],
+    ) {
+        if let Some(AuraPropValue::Expr(expr)) = props
+            .get("text")
+            .or_else(|| props.get("label"))
+            .or_else(|| props.get("arg0"))
+        {
+            if let Some(s) = eval_const_str(expr) {
+                self.init_lines.push(format!(
+                    "lv_table_set_cell_value({}, {}u, {}u, {});",
+                    tbl_obj,
+                    row,
+                    col,
+                    c_str_lit(&s)
+                ));
+            } else if let Expr::FStr(fstr) = expr {
+                let mut deps = BTreeSet::new();
+                let (fmt_lit, args) =
+                    fstr_to_fmt(fstr, &self.field_set, &self.field_types, &mut deps);
+                let call = if args.is_empty() {
+                    format!(
+                        "lv_table_set_cell_value({}, {}u, {}u, {});",
+                        tbl_obj, row, col, fmt_lit
+                    )
+                } else {
+                    format!(
+                        "lv_table_set_cell_value_fmt({}, {}u, {}u, {}, {});",
+                        tbl_obj,
+                        row,
+                        col,
+                        fmt_lit,
+                        args.join(", ")
+                    )
+                };
+                if deps.is_empty() {
+                    self.init_lines.push(call);
+                } else {
+                    self.dirty_updates.push(DirtyUpdate {
+                        deps,
+                        lines: vec![call],
+                    });
+                }
+            } else {
+                let mut deps = BTreeSet::new();
+                let c_expr = expr_to_c(expr, &self.field_set, &mut deps);
+                let call = format!(
+                    "lv_table_set_cell_value({}, {}u, {}u, {});",
+                    tbl_obj, row, col, c_expr
+                );
+                if deps.is_empty() {
+                    self.init_lines.push(call);
+                } else {
+                    self.dirty_updates.push(DirtyUpdate {
+                        deps,
+                        lines: vec![call],
+                    });
+                }
+            }
+        } else if let Some(AuraNode::Text(tc)) = children.first() {
+            self.emit_table_cell_text(tbl_obj, row, col, tc);
+        }
+    }
+
+    fn emit_table_cell_text(
+        &mut self,
+        tbl_obj: &str,
+        row: usize,
+        col: usize,
+        tc: &AuraTextContent,
+    ) {
+        match tc {
+            AuraTextContent::Literal(s) => {
+                self.init_lines.push(format!(
+                    "lv_table_set_cell_value({}, {}u, {}u, {});",
+                    tbl_obj,
+                    row,
+                    col,
+                    c_str_lit(s)
+                ));
+            }
+            AuraTextContent::Interpolated { template, .. } => {
+                let mut deps = BTreeSet::new();
+                let (fmt_lit, args) =
+                    interpolated_to_fmt(template, &self.field_set, &self.field_types, &mut deps);
+                let call = if args.is_empty() {
+                    format!(
+                        "lv_table_set_cell_value({}, {}u, {}u, {});",
+                        tbl_obj, row, col, fmt_lit
+                    )
+                } else {
+                    format!(
+                        "lv_table_set_cell_value_fmt({}, {}u, {}u, {}, {});",
+                        tbl_obj,
+                        row,
+                        col,
+                        fmt_lit,
+                        args.join(", ")
+                    )
+                };
+                if deps.is_empty() {
+                    self.init_lines.push(call);
+                } else {
+                    self.dirty_updates.push(DirtyUpdate {
+                        deps,
+                        lines: vec![call],
+                    });
+                }
             }
         }
     }
@@ -853,7 +2341,6 @@ impl WidgetLowerer {
     }
 
     fn apply_style_props(&mut self, obj: &str, props: &HashMap<String, AuraPropValue>) {
-        // Process in deterministic key order (`style`, `class`).
         for key in ["style", "class"] {
             if let Some(val) = props.get(key) {
                 match val {
@@ -1005,6 +2492,9 @@ impl WidgetLowerer {
         for h in &self.handles {
             out.push_str(&format!("    lv_obj_t *{};\n", h));
         }
+        for s in &self.chart_series {
+            out.push_str(&format!("    lv_chart_series_t *{};\n", s));
+        }
         out.push_str(&format!("}} {}Ui;\n\n", self.struct_name));
 
         // 6. Entrypoints.
@@ -1035,6 +2525,29 @@ impl WidgetLowerer {
     fn emit_source_body(&self) -> String {
         let mut out = String::new();
 
+        // 0. Static file-scope declarations (grid descriptors & .rodata event-arg pairs).
+        for decl in &self.static_decls {
+            out.push_str(decl);
+            out.push('\n');
+        }
+        if !self.static_decls.is_empty() {
+            out.push('\n');
+        }
+        if !self.evt_pairs.is_empty() {
+            out.push_str(&format!(
+                "typedef struct {{ int32_t evt; int32_t arg; }} {}EvtPair;\n",
+                self.struct_name
+            ));
+            out.push_str(&format!(
+                "static const {}EvtPair {}_evt_pairs[] = {{\n",
+                self.struct_name, self.prefix
+            ));
+            for (evt_enum, arg) in &self.evt_pairs {
+                out.push_str(&format!("    {{ {}, {} }},\n", evt_enum, arg));
+            }
+            out.push_str("};\n\n");
+        }
+
         // 1. Minimal static LVGL callbacks (emitted only when referenced so -Werror stays clean).
         if self.uses_click_cb {
             out.push_str(&format!(
@@ -1048,6 +2561,23 @@ impl WidgetLowerer {
             ));
             out.push_str("    int32_t evt = (int32_t)(intptr_t)lv_event_get_user_data(e);\n");
             out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, 0, ui->emit_ctx); }\n");
+            out.push_str("}\n\n");
+        }
+        if self.uses_click_arg_cb {
+            out.push_str(&format!(
+                "static void {}_on_click_arg(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *target = lv_event_get_target_obj(e);\n");
+            out.push_str(&format!(
+                "    {}Ui *ui = ({}Ui *)lv_obj_get_user_data(target);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str(&format!(
+                "    const {}EvtPair *p = (const {}EvtPair *)lv_event_get_user_data(e);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str("    if (ui && ui->emit_event && p) { ui->emit_event(p->evt, p->arg, ui->emit_ctx); }\n");
             out.push_str("}\n\n");
         }
         if self.uses_slider_cb {
@@ -1065,9 +2595,9 @@ impl WidgetLowerer {
             out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, val, ui->emit_ctx); }\n");
             out.push_str("}\n\n");
         }
-        if self.uses_switch_cb {
+        if self.uses_checked_cb {
             out.push_str(&format!(
-                "static void {}_on_switch(lv_event_t *e)\n{{\n",
+                "static void {}_on_checked(lv_event_t *e)\n{{\n",
                 self.prefix
             ));
             out.push_str("    lv_obj_t *target = lv_event_get_target_obj(e);\n");
@@ -1078,6 +2608,82 @@ impl WidgetLowerer {
             out.push_str("    int32_t evt = (int32_t)(intptr_t)lv_event_get_user_data(e);\n");
             out.push_str("    int32_t val = lv_obj_has_state(target, LV_STATE_CHECKED) ? 1 : 0;\n");
             out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, val, ui->emit_ctx); }\n");
+            out.push_str("}\n\n");
+        }
+        if self.uses_dropdown_cb {
+            out.push_str(&format!(
+                "static void {}_on_dropdown(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *target = lv_event_get_target_obj(e);\n");
+            out.push_str(&format!(
+                "    {}Ui *ui = ({}Ui *)lv_obj_get_user_data(target);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str("    int32_t evt = (int32_t)(intptr_t)lv_event_get_user_data(e);\n");
+            out.push_str("    int32_t val = (int32_t)lv_dropdown_get_selected(target);\n");
+            out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, val, ui->emit_ctx); }\n");
+            out.push_str("}\n\n");
+        }
+        if self.uses_roller_cb {
+            out.push_str(&format!(
+                "static void {}_on_roller(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *target = lv_event_get_target_obj(e);\n");
+            out.push_str(&format!(
+                "    {}Ui *ui = ({}Ui *)lv_obj_get_user_data(target);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str("    int32_t evt = (int32_t)(intptr_t)lv_event_get_user_data(e);\n");
+            out.push_str("    int32_t val = (int32_t)lv_roller_get_selected(target);\n");
+            out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, val, ui->emit_ctx); }\n");
+            out.push_str("}\n\n");
+        }
+        if self.uses_tabview_cb {
+            out.push_str(&format!(
+                "static void {}_on_tabview(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *target = lv_event_get_target_obj(e);\n");
+            out.push_str(&format!(
+                "    {}Ui *ui = ({}Ui *)lv_obj_get_user_data(target);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str("    int32_t evt = (int32_t)(intptr_t)lv_event_get_user_data(e);\n");
+            out.push_str("    int32_t val = (int32_t)lv_tabview_get_tab_active(target);\n");
+            out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, val, ui->emit_ctx); }\n");
+            out.push_str("}\n\n");
+        }
+        if self.uses_arc_cb {
+            out.push_str(&format!(
+                "static void {}_on_arc(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *target = lv_event_get_target_obj(e);\n");
+            out.push_str(&format!(
+                "    {}Ui *ui = ({}Ui *)lv_obj_get_user_data(target);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str("    int32_t evt = (int32_t)(intptr_t)lv_event_get_user_data(e);\n");
+            out.push_str("    int32_t val = lv_arc_get_value(target);\n");
+            out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, val, ui->emit_ctx); }\n");
+            out.push_str("}\n\n");
+        }
+        if self.uses_textarea_cb {
+            out.push_str(&format!(
+                "static void {}_on_textarea(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *target = lv_event_get_target_obj(e);\n");
+            out.push_str(&format!(
+                "    {}Ui *ui = ({}Ui *)lv_obj_get_user_data(target);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str("    int32_t evt = (int32_t)(intptr_t)lv_event_get_user_data(e);\n");
+            out.push_str("    const char *txt = lv_textarea_get_text(target);\n");
+            out.push_str("    int32_t len = 0; while (txt && txt[len]) { ++len; }\n");
+            out.push_str("    if (ui && ui->emit_event) { ui->emit_event(evt, len, ui->emit_ctx); }\n");
             out.push_str("}\n\n");
         }
 
@@ -1095,7 +2701,7 @@ impl WidgetLowerer {
         }
         out.push_str("}\n\n");
 
-        // 3. `<prefix>_init` (builds the entire static widget tree once)
+        // 3. `<prefix>_init`
         out.push_str(&format!(
             "void {}_init({}Ui *ui, {}EventSink emit_event, void *emit_ctx)\n{{\n",
             self.prefix, self.struct_name, self.struct_name
@@ -1110,7 +2716,7 @@ impl WidgetLowerer {
         }
         out.push_str("}\n\n");
 
-        // 4. `<prefix>_apply_dirty` (groups updates by exact dependency mask)
+        // 4. `<prefix>_apply_dirty`
         out.push_str(&format!(
             "uint32_t {}_apply_dirty({}Ui *ui, const {}Model *m, uint32_t mask)\n{{\n",
             self.prefix, self.struct_name, self.struct_name
@@ -1119,7 +2725,6 @@ impl WidgetLowerer {
         out.push_str("    if (!mask) { return 0; }\n");
         out.push_str("    ++ui->dirty_applies;\n");
 
-        // Group dirty updates with identical dependency masks for compact generated C.
         let mut grouped: BTreeMap<String, Vec<&DirtyUpdate>> = BTreeMap::new();
         for u in &self.dirty_updates {
             let mask_expr = self.dirty_mask_expr(&u.deps);
@@ -1137,7 +2742,6 @@ impl WidgetLowerer {
             out.push_str("    }\n");
         }
 
-        // Screen switch dispatch (if multi-screen).
         if !self.screen_switches.is_empty() {
             let mut scr_deps = BTreeSet::new();
             for sw in &self.screen_switches {
