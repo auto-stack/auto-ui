@@ -6,6 +6,10 @@ use agp::gameplay2d::{
 };
 use std::fmt::Display;
 
+#[path = "production_hud.rs"]
+mod production;
+pub(super) use production::{production_action, production_hit};
+
 const WIDTH: f32 = 280.;
 const AMBER: u32 = 0xffbf45;
 const AQUA: u32 = 0x69e3da;
@@ -149,6 +153,10 @@ impl Rail<'_> {
         }
         for x in [24., 32., 40.] {
             self.block(x, 36., 5., 4., INSET);
+        }
+        if let Some(p) = &hud.production {
+            self.production(hud, p);
+            return;
         }
         self.text([62., 30., 198.], 24., WHITE, Left, "Construction");
         self.block(16., 62., 248., 100., INSET);
@@ -294,6 +302,7 @@ impl Rail<'_> {
             Some(6) => ("Not enough funds", "Remove structures for a refund."),
             Some(7) if hud.valid > 0 => ("Empty ground", "Empty sites will be skipped."),
             Some(7) => ("Nothing to remove", "Choose an existing structure."),
+            Some(9) => ("No ore in footprint", "Place the drill over copper."),
             Some(8) => ("Not enough alloy", "Remove structures for a refund."),
             _ => ("Invalid site", "Choose a different site."),
         };
@@ -366,6 +375,9 @@ pub(super) fn draw(
     rail.block(0., 0., 3., height, 0x04101c);
     rail.block(3., 0., 2., height, EDGE);
     rail.header(hud);
+    if hud.production.is_some() {
+        return;
+    }
     for index in 0..=hud.tools.len() {
         rail.card(hud, index);
     }

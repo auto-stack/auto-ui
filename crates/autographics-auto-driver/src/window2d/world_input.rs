@@ -310,6 +310,24 @@ impl Window2dSession {
                 .builder
                 .iter()
                 .flat_map(|b| b.cards.iter().map(|c| c.rect));
+            if let Some(prod) = world
+                .config
+                .builder
+                .as_ref()
+                .and_then(|spec| spec.production.as_ref())
+            {
+                let [x, y, w, h] = world.builder.as_ref().unwrap().cards[1].rect;
+                let strip = [
+                    x,
+                    y,
+                    w.checked_mul(4).ok_or("production belt atlas overflow")?,
+                    h,
+                ];
+                for rect in [strip, prod.cargo_rect] {
+                    frame_uv(rect, image.width, image.height, false)
+                        .map_err(|e| format!("production atlas: {e}"))?;
+                }
+            }
             for rect in [display.built_rect, display.preview_rect]
                 .into_iter()
                 .chain(tools)
@@ -453,9 +471,25 @@ impl Window2dSession {
         if let Some(b) = &mut world.builder {
             b.hovered = None;
             if rail {
-                let button = builder_hud::hit(self.viewport, px, b.cards.len());
+                let production = world
+                    .config
+                    .builder
+                    .as_ref()
+                    .is_some_and(|c| c.production.is_some());
+                let button = if production {
+                    builder_hud::production_hit(self.viewport, px)
+                } else {
+                    builder_hud::hit(self.viewport, px, b.cards.len())
+                };
                 world.cancel(false);
                 if matches!(event, LeftDown) {
+                    if production {
+                        if let Some(action) =
+                            builder_hud::production_action(self.viewport, px, f.schedule.paused)
+                        {
+                            return f.local(action);
+                        }
+                    }
                     if let Some(index) = button {
                         world.select_tool(index);
                     }

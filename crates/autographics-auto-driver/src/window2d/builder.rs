@@ -12,6 +12,14 @@ use std::collections::BTreeSet;
 pub struct BuilderConfig {
     pub tools: Vec<BuilderTool>,
     pub remove_command: String,
+    #[serde(default)]
+    pub production: Option<ProductionConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductionConfig {
+    pub cargo_rect: [u32; 4],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -52,6 +60,78 @@ pub struct BuilderHud {
     pub total: usize,
     pub atlas: String,
     pub previews: Vec<Candidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub production: Option<ProductionView>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProductionNode {
+    pub anchor: [i32; 2],
+    pub kind: i32,
+    pub direction: usize,
+    pub entry: usize,
+    pub cargo: i32,
+    pub blocked: i32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProductionView {
+    pub nodes: Vec<ProductionNode>,
+    pub cargo_rect: [u32; 4],
+    pub direction: usize,
+    pub phase: i32,
+    pub mined: i32,
+    pub transit: i32,
+    pub stored: i32,
+    pub capacity: i32,
+    pub depot_size: i32,
+    pub shipped: i32,
+    pub recovered: i32,
+    pub paused: bool,
+}
+
+impl ProductionView {
+    fn read(state: &State, paused: bool, spec: &ProductionConfig) -> Result<Self, String> {
+        let get = |key: &str| state.get(key).copied().unwrap_or(0);
+        let required = |key: &str, max: i32| {
+            state
+                .get(key)
+                .copied()
+                .filter(|n| (0..=max).contains(n))
+                .ok_or_else(|| format!("invalid production field {key}"))
+        };
+        let mut nodes = Vec::new();
+        for i in 0..required("count", 65536)? {
+            let key = required(&format!("site/{i}"), 65535)?;
+            let kind = required(&format!("kind/{key}"), 3)?;
+            let dir = |field: &str| get(&format!("{field}/{key}")).rem_euclid(4) as usize;
+            if kind == 0 {
+                return Err(format!("production site {i} has no facility"));
+            }
+            nodes.push(ProductionNode {
+                anchor: [key % 256 - 128, key / 256 - 128],
+                kind,
+                direction: dir("dir"),
+                entry: dir("entry"),
+                cargo: get(&format!("cargo/{key}")),
+                blocked: get(&format!("blocked/{key}")),
+            });
+        }
+        Ok(Self {
+            nodes,
+            cargo_rect: spec.cargo_rect,
+            paused,
+            direction: required("direction", 3)? as usize,
+            phase: required("phase", 11)?,
+            mined: required("mined", i32::MAX)?,
+            transit: required("transit", i32::MAX)?,
+            stored: required("stored", i32::MAX)?,
+            capacity: required("capacity", i32::MAX)?,
+            depot_size: required("depot_size", i32::MAX)?.max(1),
+            shipped: required("shipped", i32::MAX)?,
+            recovered: required("recovered", i32::MAX)?,
+        })
+    }
 }
 
 pub(super) struct Builder {
@@ -110,6 +190,23 @@ impl Builder {
                 funds: value(&format!("cost/{id}"))?,
                 alloy: value(&format!("alloy_cost/{id}"))?,
             });
+        }
+        if let Some(prod) = &spec.production {
+            if value("depot_size")? == 0 {
+                return Err("production requires a positive depot_size".into());
+            }
+            ProductionView::read(initial, false, prod)?;
+            if !["turn", "ship"]
+                .iter()
+                .all(|k| actions.iter().any(|s| s == k))
+                || cards[1].size != 1
+                || cards[0].size != 2
+                || cards[2].size != 2
+            {
+                return Err(
+                    "production needs turn and ship commands and drill, belt, depot tools".into(),
+                );
+            }
         }
         Ok(Self {
             cards,
@@ -259,6 +356,27 @@ impl Window2dSession {
             return Ok(None);
         }
         let previews = f.candidates(true)?;
+        let production = if let Some(spec) = f
+            .cfg
+            .world_input
+            .as_ref()
+            .and_then(|w| w.builder.as_ref())
+            .and_then(|b| b.production.as_ref())
+        {
+            let mut view = ProductionView::read(&f.state, f.schedule.paused, spec)?;
+            // Match the next placement even if a turn was just queued while paused.
+            if let Some(q) = f
+                .schedule
+                .pending
+                .get(&f.schedule.clock.tick().saturating_add(1))
+            {
+                let turns = q.iter().filter(|e| e.payload.action == "turn").count();
+                view.direction = (view.direction + turns) % 4;
+            }
+            Some(view)
+        } else {
+            None
+        };
         let world = f.world.as_ref().unwrap();
         let b = world.builder.as_ref().unwrap();
         let valid = previews.iter().filter(|item| item.reason == 0).count();
@@ -287,6 +405,7 @@ impl Window2dSession {
             total: previews.len(),
             atlas: world.config.display.as_ref().unwrap().atlas.clone(),
             previews,
+            production,
         }))
     }
 }

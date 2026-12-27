@@ -5,6 +5,15 @@ use super::{frame_uv, BuilderHud, Polygon2d, TileMapV2Entity, TileMapV2Renderer,
 use serde::Deserialize;
 use std::ops::Bound::{Included, Unbounded};
 
+const FLOW: [[f32; 2]; 4] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]];
+
+// A held item stops at the belt centre. Turns travel along both half-cells
+// instead of cutting diagonally across the corner of an adjacent tile.
+fn belt_offset(phase: i32, entry: usize, direction: usize, stopped: bool) -> [f32; 2] {
+    let step = if stopped { 0 } else { phase - 6 };
+    FLOW[if step < 0 { entry } else { direction }].map(|d| d * step as f32 / 12.)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldDisplayConfig {
@@ -76,6 +85,55 @@ impl Window2dSession {
             });
         };
 
+        if let Some((hud, prod)) = hud.and_then(|h| h.production.as_ref().map(|p| (h, p))) {
+            for node in &prod.nodes {
+                let card = &hud.tools[node.kind as usize - 1];
+                let mut rect = card.rect;
+                if node.kind == 2 {
+                    rect[0] += node.direction as u32 * rect[2];
+                }
+                draw(node.anchor, [card.size; 2], rect, false);
+            }
+            if let Some(tool) = hud.tools.get(hud.selected) {
+                let mut rect = tool.rect;
+                if hud.selected == 1 {
+                    rect[0] += prod.direction as u32 * rect[2];
+                }
+                for item in &hud.previews {
+                    draw(item.anchor, [item.size; 2], rect, true);
+                }
+            }
+            for node in &prod.nodes {
+                if node.cargo == 0 || node.kind == 3 {
+                    continue;
+                }
+                let [x, y] = self.map.cell_to_world(node.anchor[0], node.anchor[1], 0.);
+                let [dx, dy] = if node.kind == 1 {
+                    [0.5, 0.5]
+                } else {
+                    belt_offset(prod.phase, node.entry, node.direction, node.blocked != 0)
+                };
+                let pos = [x + dx * grid.tile_w, y + dy * grid.tile_h];
+                if pos[0] + grid.tile_w < self.cam.left
+                    || pos[0] - grid.tile_w > self.cam.left + self.cam.width
+                    || pos[1] + grid.tile_h < self.cam.top
+                    || pos[1] - grid.tile_h > self.cam.top + self.cam.height
+                {
+                    continue;
+                }
+                entities.push(TileMapV2Entity {
+                    atlas: display.atlas.clone(),
+                    rect: prod.cargo_rect,
+                    world_pos: pos,
+                    size: [grid.tile_w * 1.10, grid.tile_h * 1.10],
+                    foot_y: f32::MAX / 2.,
+                    flip_x: false,
+                    color: [1.; 4],
+                });
+            }
+            return Ok(entities);
+        }
+
         // Seek directly to the occupancy keys. Every cell carries its anchor's
         // one-based token, so only the matching anchor emits a sprite.
         let prefix = display.owner_prefix.as_str();
@@ -123,6 +181,95 @@ impl Window2dSession {
         let grid = self.map.projection();
         let sx = w / self.cam.width;
         let sy = h / self.cam.height;
+        if let Some(p) = &hud.production {
+            let unit = grid.tile_w * sx;
+            let mut poly = |points: Vec<[f32; 2]>, fill_color| {
+                polys.push(Polygon2d {
+                    points,
+                    fill_color,
+                    outline_color: [0.; 4],
+                    outline_width: 0.,
+                })
+            };
+            let dark = [0.003, 0.012, 0.026, 0.96];
+            let mint = [0.08, 0.91, 0.72, 1.];
+            let yellow = [1., 0.59, 0.06, 1.];
+            let red = [1., 0.12, 0.04, 1.];
+            for (cell, kind, dir, cargo, blocked) in p
+                .nodes
+                .iter()
+                .map(|n| (n.anchor, n.kind, n.direction, n.cargo, n.blocked))
+                .chain(
+                    hud.previews
+                        .iter()
+                        .filter(|_| hud.selected == 0)
+                        .map(|n| (n.anchor, 1, p.direction, 0, 0)),
+                )
+            {
+                let [x, y] = self.map.cell_to_world(cell[0], cell[1], 0.);
+                let l = (x - grid.tile_w * 0.5 - self.cam.left) * sx;
+                let t = (y - grid.tile_h * 0.5 - self.cam.top) * sy;
+                if l > w || t > h || l + 2.0 * unit < 0. || t + 2.0 * unit < 0. {
+                    continue;
+                }
+                let side = if kind == 2 { 1. } else { 2. };
+                let cx = l + side * unit * 0.5;
+                let cy = t + side * unit * 0.5;
+                if kind == 1 {
+                    // Arrow is aligned to the actual output port, not the centre of the edge.
+                    let [dx, dy] = FLOW[dir];
+                    let a = cx + unit * (0.9 * dx - 0.5 * dy);
+                    let b = cy + unit * (0.9 * dy + 0.5 * dx);
+                    for (scale, color) in [(0.26, dark), (0.16, mint)] {
+                        let s = scale * unit;
+                        poly(
+                            vec![
+                                [a + s * dx, b + s * dy],
+                                [a - s * (dx + dy), b + s * (dx - dy)],
+                                [a + s * (dy - dx), b - s * (dx + dy)],
+                            ],
+                            color,
+                        );
+                    }
+                }
+                let mut bar = |x: f32, y: f32, w: f32, h: f32, color| {
+                    if w > 0. {
+                        poly(vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]], color)
+                    }
+                };
+                if kind == 3 {
+                    let fill = (cargo as f32 / p.depot_size as f32).clamp(0., 1.);
+                    bar(
+                        l + unit * 0.1,
+                        t + unit * 1.72,
+                        unit * 1.8,
+                        unit * 0.26,
+                        dark,
+                    );
+                    bar(
+                        l + unit * 0.16,
+                        t + unit * 1.78,
+                        unit * 1.68 * fill,
+                        unit * 0.14,
+                        if fill == 1. { yellow } else { mint },
+                    );
+                }
+                if blocked != 0 {
+                    let s = (unit * 0.56).clamp(9., 32.);
+                    let top = t - s * 0.55;
+                    bar(cx - s * 0.55, top - s * 0.05, s * 1.1, s * 1.1, dark);
+                    bar(
+                        cx - s * 0.44,
+                        top + s * 0.06,
+                        s * 0.88,
+                        s * 0.88,
+                        if blocked == 1 { red } else { yellow },
+                    );
+                    bar(cx - s * 0.07, top + s * 0.19, s * 0.14, s * 0.38, dark);
+                    bar(cx - s * 0.07, top + s * 0.68, s * 0.14, s * 0.14, dark);
+                }
+            }
+        }
         for item in &hud.previews {
             let [x, y] = self.map.cell_to_world(item.anchor[0], item.anchor[1], 0.);
             let left = (x - grid.tile_w * 0.5 - self.cam.left) * sx;

@@ -10,7 +10,7 @@ use std::{
 
 #[path = "builder.rs"]
 mod builder;
-pub use builder::{BuilderConfig, BuilderHud, BuilderTool};
+pub use builder::{BuilderConfig, BuilderHud, BuilderTool, ProductionView};
 
 #[path = "world_input.rs"]
 mod world_input;
