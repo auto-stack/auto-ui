@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use crate::aura::extract_widget_from_decl;
-use crate::ui_gen::{BackendGenerator, RustGenerator, VueGenerator};
+use crate::ui_gen::{BackendGenerator, LvglConfig, LvglGenerator, LvglOutput, RustGenerator, VueGenerator};
 
 /// Transpile Auto UI file to Rust code using AURA pipeline
 ///
@@ -89,6 +89,66 @@ pub fn transpile_vue_aura(source: &str, output_path: Option<&str>) -> Result<Str
     }
 
     Ok(code)
+}
+
+fn register_lvgl_file_decls(ast: &auto_ui_dialect::UiCode) -> Result<(), String> {
+    for stmt in ast.domain_stmts() {
+        if let auto_ui_dialect::UiStmt::ViewFragmentDecl(frag) = stmt {
+            crate::aura::extract::register_view_fragment(frag);
+        }
+    }
+    crate::design_tokens::recipe::load_and_validate_style_recipes_with_imports(&[], ast)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Transpile UI source code to single-file freestanding LVGL v9 C11 (`a2lvgl`, M-05).
+pub fn transpile_lvgl_aura(source: &str, output_path: Option<&str>) -> Result<String, String> {
+    let ast = crate::parse_validated_ui(source).map_err(|e| format!("Failed to parse: {:?}", e))?;
+    register_lvgl_file_decls(&ast)?;
+
+    let mut code = String::new();
+    let mut generator = LvglGenerator::new();
+
+    for stmt in ast.domain_stmts() {
+        if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
+            let aura_widget = extract_widget_from_decl(widget_decl)
+                .map_err(|e| format!("Failed to extract widget: {}", e))?;
+            let widget_code = generator
+                .generate(&aura_widget)
+                .map_err(|e| format!("Failed to generate LVGL C: {}", e))?;
+            code.push_str(&widget_code);
+            code.push('\n');
+        }
+    }
+
+    if let Some(output) = output_path {
+        std::fs::write(output, &code)
+            .map_err(|e| format!("Failed to write file {}: {}", output, e))?;
+    }
+
+    Ok(code)
+}
+
+/// Transpile the first widget in `source` into split LVGL v9 `.h` + `.c` (`a2lvgl`, M-05).
+pub fn transpile_lvgl_split_aura(
+    source: &str,
+    config: LvglConfig,
+) -> Result<LvglOutput, String> {
+    let ast = crate::parse_validated_ui(source).map_err(|e| format!("Failed to parse: {:?}", e))?;
+    register_lvgl_file_decls(&ast)?;
+    let mut generator = LvglGenerator::with_config(config);
+
+    for stmt in ast.domain_stmts() {
+        if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
+            let aura_widget = extract_widget_from_decl(widget_decl)
+                .map_err(|e| format!("Failed to extract widget: {}", e))?;
+            return generator
+                .generate_split(&aura_widget)
+                .map_err(|e| format!("Failed to generate LVGL C: {}", e));
+        }
+    }
+    Err("No widget declaration found in source".to_string())
 }
 
 // ============================================================================

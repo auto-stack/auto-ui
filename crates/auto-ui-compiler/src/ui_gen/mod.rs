@@ -31,6 +31,7 @@ pub mod ark_adapter;
 pub mod docs_gen;
 pub mod jet;
 pub mod kotlin_adapter;
+pub mod lvgl;
 pub mod style;
 pub mod validators;
 pub mod vocab;
@@ -38,6 +39,7 @@ pub mod widget;
 
 // Re-export main types
 pub use jet::JetGenerator;
+pub use lvgl::{LvglConfig, LvglGenerator, LvglOutput};
 pub use rust::RustGenerator;
 pub use style::StyleGenerator;
 pub use validators::{validate_sfc, Severity, ValidationContext, ValidationWarning};
@@ -47,8 +49,8 @@ pub use widget::{WidgetCategory, WidgetRegistry, WidgetSpec};
 
 // Re-export transpiler API (Plan 175 Phase 3 + Plan 361 §3)
 pub use api::{
-    generate_component_from_file, transpile_aura, transpile_file, transpile_vue_aura,
-    ComponentGenOptions, GeneratedComponent,
+    generate_component_from_file, transpile_aura, transpile_file, transpile_lvgl_aura,
+    transpile_lvgl_split_aura, transpile_vue_aura, ComponentGenOptions, GeneratedComponent,
 };
 
 use crate::aura::AuraWidget;
