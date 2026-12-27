@@ -18672,6 +18672,16 @@ fn collect_local_elems(
                                 // override a declared String destination. Keep
                                 // the raw Value until the VM-compatible str shim.
                                 value = format!("__at_str(&({}))", self.value_bracket_chain(right));
+                            } else if matches!(
+                                ty.as_str(),
+                                "i32" | "i64" | "u32" | "u64" | "f32" | "f64"
+                            ) && matches!(
+                                right.as_ref(),
+                                Expr::Ident(..) | Expr::Dot(..) | Expr::Index(..)
+                            ) && self.expr_is_value_typed(right)
+                                && !value.contains("__at_num")
+                            {
+                                value = format!("__at_num(&({}))", self.value_bracket_chain(right));
                             } else if has_str_accessor {
                                 match ty.as_str() {
                                     "i32" | "i64" | "u32" | "u64" | "f32" | "f64" => {
