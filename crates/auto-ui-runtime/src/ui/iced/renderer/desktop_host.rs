@@ -58,6 +58,10 @@ use crate::AppResult;
 mod desktop_wallpaper;
 use desktop_wallpaper::WallpaperPicker;
 
+#[path = "desktop_grid.rs"]
+mod desktop_grid;
+use desktop_grid::DesktopGridState;
+
 // Shell h-14 is a startup hint only. Its projector insets the whole row.
 const SHELL_BAND_H: f32 = 56.0;
 const BG_WID: u64 = 1;
@@ -83,6 +87,10 @@ pub(super) enum DesktopHostMsg {
     PickWallpaper(usize),
     DismissPicker,
     PickerInterior,
+    EditCommit,
+    EditCancel,
+    EditUndo,
+    EditRedo,
     Focus(bool),
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     KeysReleasedAway(u64, BTreeSet<u64>),
@@ -124,6 +132,13 @@ pub(crate) enum DesktopBusCmd {
     Chrome(bool),
     Switcher,
     NotesClose,
+    DesktopEditToggle,
+    DesktopEditCommit,
+    DesktopEditCancel,
+    DesktopEditUndo,
+    DesktopEditRedo,
+    DesktopIconDragStart(String),
+    DesktopIconDropAt(String),
     Other,
 }
 
@@ -144,6 +159,11 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         "show_desktop" => return DesktopBusCmd::ShowDesktop(true),
         "showdesk_return" => return DesktopBusCmd::ShowDesktop(false),
         "notes_close" => return DesktopBusCmd::NotesClose,
+        "desktop_edit_toggle" => return DesktopBusCmd::DesktopEditToggle,
+        "desktop_edit_commit" => return DesktopBusCmd::DesktopEditCommit,
+        "desktop_edit_cancel" => return DesktopBusCmd::DesktopEditCancel,
+        "desktop_edit_undo" => return DesktopBusCmd::DesktopEditUndo,
+        "desktop_edit_redo" => return DesktopBusCmd::DesktopEditRedo,
         _ => {}
     }
     if let Some(ws) = record.strip_prefix("workspace\t") {
@@ -190,6 +210,12 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             DesktopBusCmd::LayoutToggle(kind.to_string())
         }
         (Some("open_settings"), _) => DesktopBusCmd::OpenSettings,
+        (Some("desktop_icon_drag_start"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::DesktopIconDragStart(id.to_string())
+        }
+        (Some("desktop_icon_drop_at"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::DesktopIconDropAt(id.to_string())
+        }
         _ => DesktopBusCmd::Other,
     }
 }
@@ -440,6 +466,7 @@ pub(crate) struct DesktopHostState {
     widgets: Vec<DashboardFace>,
     /// Wallpaper image shown under the desktop face (`None` = solid colour).
     wallpaper: Option<String>,
+    grid: DesktopGridState,
     picker: Option<WallpaperPicker>,
     picker_pending: bool,
     context_pending: bool,
@@ -501,6 +528,7 @@ impl DesktopHostState {
         if let Some(path) = wallpaper.as_deref() {
             eprintln!("[session] wallpaper: {path}");
         }
+        let grid = DesktopGridState::boot(viewport, 1.0, &config, &registry, &widgets);
         crate::syslog!(
             crate::ui::syslog::SyslogLevel::Info,
             "host",
@@ -568,6 +596,7 @@ impl DesktopHostState {
             layout: String::new(),
             widgets,
             wallpaper,
+            grid,
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -642,9 +671,16 @@ impl DesktopHostState {
                     let changed = (self.viewport.width - w).abs() > 0.5
                         || (self.viewport.height - h).abs() > 0.5;
                     self.viewport = Size::new(w, h);
+                    self.grid.sync_viewport(
+                        self.viewport,
+                        self.scale,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                    );
                     self.fit_windows();
                     if changed {
                         self.resize_shell();
+                        self.push_desktop_surface();
                     }
                     return self
                         .window_id
@@ -657,6 +693,12 @@ impl DesktopHostState {
             DesktopHostMsg::Scale(scale) => {
                 eprintln!("[session] window scale factor {scale}");
                 self.scale = scale;
+                self.grid.sync_viewport(
+                    self.viewport,
+                    self.scale,
+                    self.ws.current,
+                    &self.config.wallpaper_path,
+                );
                 for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
                     window.send_scale(scale);
                 }
@@ -665,6 +707,7 @@ impl DesktopHostState {
             DesktopHostMsg::Focus(active) => {
                 if !active {
                     self.cancel_capture();
+                    self.grid.on_focus_loss();
                     self.modifiers = 0;
                 }
                 let keys = self.ws.set_host_focus(active, self.window_id);
@@ -677,6 +720,15 @@ impl DesktopHostState {
                 return Task::none();
             }
             DesktopHostMsg::Keyboard(kb) => {
+                if self.grid.handle_key(
+                    &kb,
+                    self.ws.current,
+                    &self.config.wallpaper_path,
+                    self.trace_ux,
+                ) {
+                    self.push_desktop_surface();
+                    return self.sync_focused_ime();
+                }
                 self.keyboard(&kb);
                 return self.sync_focused_ime();
             }
@@ -688,6 +740,30 @@ impl DesktopHostState {
                 }
             }
             DesktopHostMsg::PickerInterior => {}
+            DesktopHostMsg::EditCommit => {
+                self.grid
+                    .commit_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::EditCancel => {
+                self.grid
+                    .cancel_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::EditUndo => {
+                self.grid
+                    .undo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::EditRedo => {
+                self.grid
+                    .redo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
             DesktopHostMsg::Live(input) => {
                 self.live(&input);
                 return self.sync_focused_ime();
@@ -1388,8 +1464,9 @@ impl DesktopHostState {
         let wallpaper = self.config.wallpaper_path.as_str();
         let layout_key = wallpaper_layout_key_for(wallpaper);
         let positions = load_desktop_positions_for(layout_key.as_deref());
-        // Rows follow the viewport height above the shell band (80 px per row).
-        let rows = ((self.window_area().height / 80.0).floor() as usize).clamp(4, 24);
+        // PLAN-118: compute rows from unified GridMetrics (deducting actual
+        // bar reserve and margins) instead of a hardcoded 4..24 clamp.
+        let rows = self.grid.metrics.rows.max(1);
         let (cells, cell_ids, cell_cs, cell_rs) =
             desktop_icon_cells(&order, &hidden, &self.registry, &positions, rows);
         let running_csv = self.running_csv();
@@ -1503,8 +1580,20 @@ impl DesktopHostState {
                     }
                 }
                 DesktopBusCmd::Activate(id) => {
-                    let (status, detail) = self.launch_or_activate(&id);
-                    self.launcher_receipt(&id, status, &detail, None);
+                    if source == BG_WID && self.grid.is_editing() {
+                        if let Some(sess) = self.grid.edit.as_mut() {
+                            let _ = sess.attempt_business_activate(&id);
+                        }
+                        self.grid.trace(
+                            "edit_freeze_activate",
+                            self.ws.current,
+                            &self.config.wallpaper_path,
+                            self.trace_ux,
+                        );
+                    } else {
+                        let (status, detail) = self.launch_or_activate(&id);
+                        self.launcher_receipt(&id, status, &detail, None);
+                    }
                 }
                 DesktopBusCmd::FocusWid(wid) => {
                     self.raise_slot(wid);
@@ -1560,7 +1649,50 @@ impl DesktopHostState {
                     should_shutdown = true;
                 }
                 DesktopBusCmd::WallpaperPick if source == BG_WID => self.open_picker(),
-                DesktopBusCmd::WallpaperPick | DesktopBusCmd::Other => {}
+                DesktopBusCmd::DesktopEditToggle => {
+                    self.grid
+                        .toggle_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditCommit => {
+                    self.grid
+                        .commit_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditCancel => {
+                    self.grid
+                        .cancel_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditUndo => {
+                    self.grid
+                        .undo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditRedo => {
+                    self.grid
+                        .redo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopIconDragStart(id) if source == BG_WID => {
+                    self.grid.begin_drag(id, self.cursor.0, self.cursor.1);
+                }
+                DesktopBusCmd::DesktopIconDropAt(id) if source == BG_WID => {
+                    if self.grid.drop_at(
+                        &id,
+                        self.cursor.0,
+                        self.cursor.1,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                        self.trace_ux,
+                    ) {
+                        self.push_desktop_surface();
+                    }
+                }
+                DesktopBusCmd::WallpaperPick
+                | DesktopBusCmd::DesktopIconDragStart(_)
+                | DesktopBusCmd::DesktopIconDropAt(_)
+                | DesktopBusCmd::Other => {}
             }
         }
         (should_shutdown, any_frame)
@@ -2500,6 +2632,9 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         layers.push(rqhost::ime_listener(state.focused_ime_request()));
     }
 
+    if let Some(edit_bar) = state.grid.edit_bar_view() {
+        layers.push(edit_bar);
+    }
     if let Some(picker) = &state.picker {
         layers.push(picker.view(state.wallpaper.as_deref(), state.viewport.width));
     }
@@ -2586,6 +2721,7 @@ impl DesktopHostState {
             layout: String::new(),
             widgets: Vec::new(),
             wallpaper: None,
+            grid: DesktopGridState::for_test(Size::new(1280., 800.)),
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -2869,6 +3005,34 @@ mod tests {
         assert_eq!(
             parse_desktop_bus_cmd("dashboard_close"),
             DesktopBusCmd::DashboardClose
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_toggle"),
+            DesktopBusCmd::DesktopEditToggle
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_commit"),
+            DesktopBusCmd::DesktopEditCommit
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_cancel"),
+            DesktopBusCmd::DesktopEditCancel
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_undo"),
+            DesktopBusCmd::DesktopEditUndo
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_redo"),
+            DesktopBusCmd::DesktopEditRedo
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_icon_drag_start\t015-notes"),
+            DesktopBusCmd::DesktopIconDragStart("015-notes".to_string())
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_icon_drop_at\t015-notes"),
+            DesktopBusCmd::DesktopIconDropAt("015-notes".to_string())
         );
     }
 
