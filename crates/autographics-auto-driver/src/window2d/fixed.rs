@@ -8,6 +8,10 @@ use std::{
     time::Duration,
 };
 
+#[path = "builder.rs"]
+mod builder;
+pub use builder::{BuilderConfig, BuilderHud, BuilderTool};
+
 #[path = "world_input.rs"]
 mod world_input;
 pub use world_input::{WorldInputConfig, WorldPointer};
@@ -205,6 +209,17 @@ fn control(action: &str) -> Option<Input> {
     })
 }
 
+impl FixedCommand {
+    fn hook_context(&self) -> String {
+        let mut ctx = format!("event=fixed_command:{};fixed_tick={};session={};seq={};",
+            self.action, self.target_tick, self.session, self.seq);
+        if let Some(arg) = self.arg {
+            ctx.push_str(&format!("arg={arg};"));
+        }
+        ctx
+    }
+}
+
 impl FixedSimulation {
     pub(super) fn load(
         source: &dyn AssetSource,
@@ -275,7 +290,7 @@ impl FixedSimulation {
         };
         Ok(Some(Self {
             world: cfg.world_input.as_ref()
-                .map(|config| WorldController::new(config, &cfg.commands))
+                .map(|config| WorldController::new(config, &cfg.commands, &cfg.initial))
                 .transpose()?,
             cfg: cfg.clone(),
             vm,
@@ -341,7 +356,7 @@ impl FixedSimulation {
             Input::ResetSession => {
                 self.schedule = Schedule::new(self.schedule.session + 1);
                 if let Some(world) = &mut self.world {
-                    world.cancel(true);
+                    world.reset_tools();
                 }
                 self.state = self.cfg.initial.clone();
                 self.error = None;
@@ -376,29 +391,20 @@ impl FixedSimulation {
         let mut staged = self.state.clone();
         let mut command_calls = 0;
         let mut tick_calls = 0;
-        let mut invoke = |hook: &str, event: &str, fields: &str| {
-            let ctx = format!("event={event};fixed_tick={tick};session={session};{fields}");
+        let mut invoke = |hook: &str, ctx: &str| {
             self.vm
-                .invoke(hook, &ctx, &mut staged)
+                .invoke(hook, ctx, &mut staged)
                 .map_err(|e| (hook.to_string(), e))
         };
         let result = commands
             .iter()
             .try_for_each(|c| {
                 command_calls += 1;
-                let mut fields = format!("seq={};", c.seq);
-                if let Some(arg) = c.arg {
-                    fields.push_str(&format!("arg={arg};"))
-                }
-                invoke(
-                    &self.command_hook,
-                    &format!("fixed_command:{}", c.action),
-                    &fields,
-                )
+                invoke(&self.command_hook, &c.hook_context())
             })
             .and_then(|()| {
                 tick_calls += 1;
-                invoke(&self.tick_hook, "fixed_tick", "")
+                invoke(&self.tick_hook, &format!("event=fixed_tick;fixed_tick={tick};session={session};"))
             });
         if let Err((hook, e)) = result {
             let node = self.vm.node_name().to_owned();
@@ -423,6 +429,11 @@ impl FixedSimulation {
                 tick_calls,
             });
             return Err(message);
+        }
+        if !commands.is_empty() {
+            if let Some(builder) = self.world.as_mut().and_then(|w| w.builder.as_mut()) {
+                builder.last = staged.get("result").copied();
+            }
         }
         self.state = staged;
         self.schedule.clock.advance();
@@ -625,6 +636,13 @@ impl Window2dSession {
         }
         let f = self.fixed.as_mut().ok_or("fixed key requires fixed_v1")?;
         let Some(action) = f.cfg.keys.get(key).cloned() else {
+            if let Some(index) = ["key_1", "key_2", "key_3", "key_4"]
+                .iter().position(|k| *k == key)
+            {
+                if let Some(world) = &mut f.world {
+                    world.select_tool(index);
+                }
+            }
             return Ok(());
         };
         let result = f.local(&action);

@@ -114,6 +114,8 @@ mod render;
 mod schema;
 mod fixed;
 mod world_display;
+mod builder_hud;
+pub use fixed::{BuilderConfig, BuilderHud, BuilderTool};
 pub use world_display::WorldDisplayConfig;
 pub use fixed::{FixedCommand, FixedRecording, FixedReport, Simulation2dConfig, WorldInputConfig, WorldPointer};
 mod script;

@@ -10,6 +10,7 @@ impl Window2dSession {
         format: wgpu::TextureFormat,
         view: &wgpu::TextureView,
     ) -> Result<(u64, usize), String> {
+        let builder = self.builder_view()?;
         let need_scene_rt = self.postfx_cfg.enabled || !self.refraction_props.is_empty();
         let mut postfx_opt = self.postfx_pass.take();
         if need_scene_rt {
@@ -69,7 +70,7 @@ impl Window2dSession {
                     .map_err(|e| format!("MultiMesh2dPipeline: {e}"))?,
             );
         }
-        let ents = self.with_world_visuals(ents, &renderer)?;
+        let ents = self.with_world_visuals(ents, &renderer, builder.as_ref())?;
         let trampler = ppos_opt.map(|[x, y]| {
             let pressure = (1.0 - self.player_elev.z / 0.45).clamp(0.0, 1.0);
             [x, y, 0.9, 0.32 * pressure]
@@ -2152,6 +2153,10 @@ impl Window2dSession {
             });
         }
 
+        if let Some(hud) = builder.as_ref().filter(|_| !ui_modal) {
+            self.builder_markers(hud, &mut overlay_polys);
+            builder_hud::draw(self.viewport, hud, &mut overlay_polys, &mut overlay_sprites, &mut overlay_texts);
+        }
         if !overlay_polys.is_empty() {
             if self.vector_pipeline.is_none() {
                 self.vector_pipeline = Some(
@@ -2257,7 +2262,7 @@ impl Window2dSession {
                         line = rest;
                     }
                 }
-                if skinned {
+                if skinned || td.node_id == "__builder_hud" {
                     // BBCode hex colors are authored in sRGB. The glyph shader
                     // expects linear ink on the sRGB output attachment.
                     for glyph in &mut tl.glyphs {
@@ -2267,7 +2272,9 @@ impl Window2dSession {
                         }
                     }
                 }
-                let text_style = if !skinned || (td.line_h / sc <= 18.1 && !td.node_id.starts_with("__")) {
+                let text_style = if td.node_id == "__builder_hud" {
+                    &clean
+                } else if !skinned || (td.line_h / sc <= 18.1 && !td.node_id.starts_with("__")) {
                     &style
                 } else if tl.glyphs.first().is_some_and(|g| g.color[0]+g.color[1]+g.color[2] < 1.6) {
                     &clean

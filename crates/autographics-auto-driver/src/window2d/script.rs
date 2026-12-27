@@ -955,6 +955,7 @@ impl Window2dSession {
             .collect();
         Ok(Game2dReport {
             fixed: self.fixed_report(),
+            builder: self.builder_view()?,
             title: self.title.clone(),
             raw_solid_tiles: self.raw_solid_tiles,
             merged_collider_count: self.merged_collider_count,

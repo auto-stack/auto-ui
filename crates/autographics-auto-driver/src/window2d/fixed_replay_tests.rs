@@ -5,6 +5,9 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use Game2dAction as A;
 
+#[path = "builder_tests.rs"]
+mod builder_tests;
+
 const NS: u64 = 16_666_667;
 const SCRIPT: &str = r#"
 fn command(ctx str) str {

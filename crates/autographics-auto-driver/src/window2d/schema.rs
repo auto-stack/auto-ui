@@ -1199,6 +1199,8 @@ pub struct RaycastHitRecord {
 pub struct Game2dReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed: Option<FixedReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builder: Option<super::BuilderHud>,
     pub title: String,
     pub raw_solid_tiles: usize,
     pub merged_collider_count: usize,

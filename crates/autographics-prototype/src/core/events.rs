@@ -64,6 +64,11 @@ impl<T> Queue<T> {
         self.session
     }
 
+    /// Inspect pending entries in dispatch order without draining or renumbering them.
+    pub fn iter(&self) -> impl Iterator<Item = &Queued<T>> {
+        self.inner.iter()
+    }
+
     pub fn drain(&mut self) -> impl Iterator<Item = Queued<T>> + '_ {
         self.inner.drain(..)
     }
