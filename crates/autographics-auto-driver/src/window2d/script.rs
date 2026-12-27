@@ -913,6 +913,24 @@ impl Window2dSession {
             }
         }
 
+        self.script_summary(captures)
+    }
+
+    /// Diagnostics for a stream that cannot render or mutate the legacy world.
+    /// Uses exactly the same per-action dispatcher as the capture-capable path.
+    pub fn fixed_action_report(&mut self, actions: &[Game2dAction]) -> Result<Game2dReport, String> {
+        if !self.is_fixed() {
+            return Err("fixed actions require fixed_v1".into());
+        }
+        for action in actions {
+            if self.run_fixed_action(action).is_err() {
+                break;
+            }
+        }
+        self.script_summary(Vec::new())
+    }
+
+    fn script_summary(&mut self, captures: Vec<CaptureRecord>) -> Result<Game2dReport, String> {
         let player_pos = self.active_player_pos().unwrap_or([0.0, 0.0]);
         let active_particles: usize = self.emitters.values().map(|e| e.active_count()).sum();
         let camera_rect = [

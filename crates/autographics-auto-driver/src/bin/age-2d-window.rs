@@ -108,8 +108,12 @@ fn run_headless_with_session(mut session: Window2dSession, args: &CliArgs) -> Re
     });
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("create out_dir {}: {e}", out_dir.display()))?;
-    let gpu = GpuDevice::new().map_err(|e| format!("GpuDevice: {e}"))?;
-    let report = session.run_script_report(&gpu, &actions, &out_dir)?;
+    let report = if session.is_fixed() && !actions.iter().any(|a| matches!(a, Game2dAction::Capture { .. })) {
+        session.fixed_action_report(&actions)?
+    } else {
+        let gpu = GpuDevice::new().map_err(|e| format!("GpuDevice: {e}"))?;
+        session.run_script_report(&gpu, &actions, &out_dir)?
+    };
     let report_json =
         serde_json::to_string_pretty(&report).map_err(|e| format!("serialize report: {e}"))?;
     let report_path = args

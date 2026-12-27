@@ -103,7 +103,10 @@ fn fixed_replay_schema() {
     bad(
         |p| {
             let b = p["auto_scripts"]["node_scripts"][0].clone();
-            p["auto_scripts"]["node_scripts"][1] = b;
+            p["auto_scripts"]["node_scripts"]
+                .as_array_mut()
+                .unwrap()
+                .push(b);
         },
         "exactly one",
     );
