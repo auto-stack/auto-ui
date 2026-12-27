@@ -460,6 +460,21 @@ impl LayoutKey {
             self.user, self.workspace_id, self.output_profile, self.wallpaper_key
         )
     }
+
+    pub fn decode(encoded: &str) -> Option<Self> {
+        let mut parts = encoded.splitn(4, '|');
+        let user = parts.next()?.to_string();
+        let ws_raw = parts.next()?.strip_prefix("ws:")?;
+        let workspace_id = ws_raw.parse::<usize>().ok()?;
+        let output_profile = parts.next()?.strip_prefix("out:")?.to_string();
+        let wallpaper_key = parts.next()?.to_string();
+        Some(Self {
+            user,
+            workspace_id,
+            output_profile,
+            wallpaper_key,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1014,12 +1029,22 @@ pub struct EditSession {
 
 impl EditSession {
     pub fn start(doc: &DesktopLayoutDoc, sheet_key: String, cols: usize, rows: usize) -> Self {
+        Self::start_with_draft(doc, doc.clone(), sheet_key, cols, rows)
+    }
+
+    pub fn start_with_draft(
+        original: &DesktopLayoutDoc,
+        draft: DesktopLayoutDoc,
+        sheet_key: String,
+        cols: usize,
+        rows: usize,
+    ) -> Self {
         Self {
             sheet_key,
             cols,
             rows,
-            original: doc.clone(),
-            draft: doc.clone(),
+            original: original.clone(),
+            draft,
             selected: BTreeSet::new(),
             gesture: None,
             undo_stack: Vec::new(),
@@ -3299,5 +3324,15 @@ mod tests {
                 actual: rev3.revision,
             })
         );
+    }
+
+    #[test]
+    fn r2_01_layout_key_decode_roundtrip() {
+        let key = LayoutKey::new("alice", 3, "1280x800@1.00", "/wp/tea.png");
+        let encoded = key.encode();
+        let decoded = LayoutKey::decode(&encoded).expect("decode valid LayoutKey");
+        assert_eq!(decoded, key);
+        assert_eq!(decoded.encode(), encoded);
+        assert!(LayoutKey::decode("alice|3|1280x800@1.00|default").is_none());
     }
 }
