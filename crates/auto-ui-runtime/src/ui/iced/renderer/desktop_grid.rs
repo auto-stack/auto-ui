@@ -235,20 +235,23 @@ impl DesktopGridState {
         if self.doc.sheets.contains_key(&ws1_default.encode()) {
             return Some(ws1_default);
         }
-        // 4. Any existing sheet from another output profile (e.g. after monitor switch).
-        self.doc.sheets.keys().next().and_then(|encoded| {
-            let parts: Vec<&str> = encoded.split('|').collect();
-            if parts.len() == 4 {
-                Some(LayoutKey {
-                    user: parts[0].to_string(),
-                    workspace_id: parts[1].parse().unwrap_or(1),
-                    output_profile: parts[2].to_string(),
-                    wallpaper_key: parts[3].to_string(),
-                })
-            } else {
-                None
-            }
-        })
+        // 4. Any existing sheet from another output profile (e.g. after monitor
+        //    switch or window resize): prefer same (ws_id, wallpaper_key), then
+        //    same wallpaper_key, then default wallpaper, then any decoded sheet.
+        let wp_key = desktop_layout::wallpaper_key_for(wallpaper);
+        let decoded: Vec<LayoutKey> = self
+            .doc
+            .sheets
+            .keys()
+            .filter_map(|encoded| LayoutKey::decode(encoded))
+            .collect();
+        decoded
+            .iter()
+            .find(|k| k.workspace_id == ws_id && k.wallpaper_key == wp_key)
+            .or_else(|| decoded.iter().find(|k| k.wallpaper_key == wp_key))
+            .or_else(|| decoded.iter().find(|k| k.wallpaper_key == "default"))
+            .or_else(|| decoded.first())
+            .cloned()
     }
 
     pub(super) fn sync_viewport(
@@ -314,10 +317,14 @@ impl DesktopGridState {
         }
         let key = self.active_key(ws_id, wallpaper);
         let fallback = self.find_best_fallback_key(ws_id, wallpaper);
-        self.doc.ensure_sheet(&key, fallback.as_ref());
+        // R2-01: Keep `self.doc` immutable until explicit commit so `Esc` /
+        // `cancel_edit` has strictly zero side effects on persisted sheets.
+        let mut draft = self.doc.clone();
+        draft.ensure_sheet(&key, fallback.as_ref());
         let encoded = key.encode();
-        self.edit = Some(EditSession::start(
+        self.edit = Some(EditSession::start_with_draft(
             &self.doc,
+            draft,
             encoded,
             self.metrics.cols,
             self.metrics.rows,

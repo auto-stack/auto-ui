@@ -3221,6 +3221,23 @@ mod tests {
         assert_eq!(grid.active_ws, 2);
         assert_eq!(grid.active_wallpaper, "/wp/b.png");
         assert!(!grid.adapted.visible.is_empty());
+
+        // R2-01: resize viewport (new output_profile) -> enter_edit preserves
+        // items via LayoutKey::decode fallback, and cancel_edit leaves
+        // `grid.doc.sheets` strictly unmodified.
+        let sheets_before = grid.doc.sheets.len();
+        let visible_before = grid.adapted.visible.len();
+        grid.sync_viewport(Size::new(1100.0, 700.0), 1.0, 2, "/wp/b.png");
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
+        grid.enter_edit(2, "/wp/b.png", false);
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
+        assert_eq!(grid.doc.sheets.len(), sheets_before);
+        grid.cancel_edit(2, "/wp/b.png", false);
+        assert_eq!(grid.doc.sheets.len(), sheets_before);
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
+        // Context sync on resized output also preserves all objects.
+        grid.sync_context(2, "/wp/b.png", false);
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
     }
 
     #[test]
