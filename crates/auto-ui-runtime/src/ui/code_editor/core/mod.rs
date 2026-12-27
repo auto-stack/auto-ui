@@ -976,7 +976,7 @@ impl CodeEditorCore {
             end: current.len(),
             replacement: text.to_string(),
         });
-        shared_doc::notify_shared_rewrite(self, text, new_rev);
+        shared_doc::notify_shared_rewrite(self, text, new_rev, Some(font_system));
     }
 
     /// Plan 673 §4.3 structured write (agent/programmatic edit). Splices
@@ -1026,7 +1026,7 @@ impl CodeEditorCore {
             end,
             replacement: replacement.to_string(),
         });
-        shared_doc::notify_shared_edit(self, start, end, deleted, replacement, new_rev, true);
+        shared_doc::notify_shared_edit(self, start, end, deleted, replacement, new_rev, true, Some(font_system));
         true
     }
 
@@ -1098,7 +1098,7 @@ impl CodeEditorCore {
             end,
             replacement: replacement.to_string(),
         });
-        shared_doc::notify_shared_edit(self, start, end, deleted, replacement, new_rev, true);
+        shared_doc::notify_shared_edit(self, start, end, deleted, replacement, new_rev, true, Some(font_system));
         true
     }
 
@@ -1303,10 +1303,16 @@ impl CodeEditorCore {
     /// Callers pass `old` = the pre-edit ROPE text and `new` = the post-edit
     /// BUFFER text (`buffer_text()`), so the rope stays the diff baseline.
     fn push_delta_from_texts(&self, old: &str, new: &str) {
-        self.push_delta_from_texts_opt(old, new, true);
+        self.push_delta_from_texts_opt(old, new, true, None);
     }
 
-    fn push_delta_from_texts_opt(&self, old: &str, new: &str, record_history: bool) {
+    fn push_delta_from_texts_opt(
+        &self,
+        old: &str,
+        new: &str,
+        record_history: bool,
+        fs: Option<&mut FontSystem>,
+    ) {
         let Some(d) = Self::derive_interval(old, new) else {
             return;
         };
@@ -1334,7 +1340,7 @@ impl CodeEditorCore {
                 end: abs_end,
                 replacement: d.replacement,
             });
-            shared_doc::notify_shared_edit(self, abs_start, abs_end, deleted, &rep, new_rev, record_history);
+            shared_doc::notify_shared_edit(self, abs_start, abs_end, deleted, &rep, new_rev, record_history, fs);
         } else {
             drop(paged);
             let abs_start = d.start;
@@ -1346,7 +1352,7 @@ impl CodeEditorCore {
                 .unwrap()
                 .replace_bytes(abs_start, abs_end, &d.replacement);
             self.push_delta(d);
-            shared_doc::notify_shared_edit(self, abs_start, abs_end, deleted, &rep, new_rev, record_history);
+            shared_doc::notify_shared_edit(self, abs_start, abs_end, deleted, &rep, new_rev, record_history, fs);
         }
     }
 
@@ -1416,7 +1422,11 @@ impl CodeEditorCore {
 
     /// PLAN-037 T-06: diff the updated bounded line-window against the
     /// captured pre-edit slice, apply the exact rope edit, and emit one delta.
-    fn commit_localized_edit(&self, cap: (usize, usize, usize, usize, String)) {
+    fn commit_localized_edit(
+        &self,
+        cap: (usize, usize, usize, usize, String),
+        fs: Option<&mut FontSystem>,
+    ) {
         let (lo_line, hi_line, pre_line_count, start_byte, pre_slice) = cap;
         let post_line_count = self.editor_lock().with_buffer(|b| b.lines.len());
         let delta_lines = post_line_count as isize - pre_line_count as isize;
@@ -1439,7 +1449,7 @@ impl CodeEditorCore {
             end: doc_end,
             replacement: d.replacement,
         });
-        shared_doc::notify_shared_edit(self, doc_start, doc_end, deleted, &rep, self.revision(), true);
+        shared_doc::notify_shared_edit(self, doc_start, doc_end, deleted, &rep, self.revision(), true, fs);
     }
 
     /// PLAN-728: the pre-edit baseline for the commit funnels — the FULL
@@ -2096,9 +2106,9 @@ impl CodeEditorCore {
                 );
                 drop(editor);
                 if let Some(cap) = local_cap {
-                    self.commit_localized_edit(cap);
+                    self.commit_localized_edit(cap, Some(font_system));
                 } else if let Some(old) = old {
-                    self.push_delta_from_texts(&old, &self.buffer_text());
+                    self.push_delta_from_texts_opt(&old, &self.buffer_text(), true, Some(font_system));
                 }
                 CoreOutput {
                     text_changed: true,
@@ -2150,7 +2160,7 @@ impl CodeEditorCore {
         };
         if let Some(cap) = local_cap {
             let out = self.handle_key_inner(font_system, key, text, modifiers, clipboard);
-            self.commit_localized_edit(cap);
+            self.commit_localized_edit(cap, Some(font_system));
             out
         } else if is_history_chord && self.is_shared_history_active() {
             // PLAN-041: shared history chords apply, broadcast, and emit deltas inside execute_shared_history.
@@ -2158,7 +2168,7 @@ impl CodeEditorCore {
         } else {
             let old = self.edit_baseline();
             let out = self.handle_key_inner(font_system, key, text, modifiers, clipboard);
-            self.push_delta_from_texts_opt(&old, &self.buffer_text(), !is_history_chord);
+            self.push_delta_from_texts_opt(&old, &self.buffer_text(), !is_history_chord, Some(font_system));
             out
         }
     }
@@ -2385,7 +2395,7 @@ impl CodeEditorCore {
                     }
                     'z' | 'Z' => {
                         if self.is_shared_history_active() {
-                            let changed = shared_doc::execute_shared_history(self, modifiers.shift);
+                            let changed = shared_doc::execute_shared_history(self, modifiers.shift, Some(font_system));
                             CoreOutput {
                                 text_changed: changed,
                                 cursor_changed: changed,
@@ -2403,7 +2413,7 @@ impl CodeEditorCore {
                     }
                     'y' | 'Y' => {
                         if self.is_shared_history_active() {
-                            let changed = shared_doc::execute_shared_history(self, true);
+                            let changed = shared_doc::execute_shared_history(self, true, Some(font_system));
                             CoreOutput {
                                 text_changed: changed,
                                 cursor_changed: changed,
@@ -3119,25 +3129,25 @@ impl CodeEditorCore {
 
     fn do_undo(&self) {
         if self.is_shared_history_active() {
-            let _ = shared_doc::execute_shared_history(self, false);
+            let _ = shared_doc::execute_shared_history(self, false, None);
             return;
         }
         // Plan 673 §4.3: native-driven edits join the same delta queue.
         let old = self.edit_baseline();
         self.move_history(false);
         shared_doc::mirror_single_view_history(self, false);
-        self.push_delta_from_texts_opt(&old, &self.buffer_text(), false);
+        self.push_delta_from_texts_opt(&old, &self.buffer_text(), false, None);
     }
 
     fn do_redo(&self) {
         if self.is_shared_history_active() {
-            let _ = shared_doc::execute_shared_history(self, true);
+            let _ = shared_doc::execute_shared_history(self, true, None);
             return;
         }
         let old = self.edit_baseline();
         self.move_history(true);
         shared_doc::mirror_single_view_history(self, true);
-        self.push_delta_from_texts_opt(&old, &self.buffer_text(), false);
+        self.push_delta_from_texts_opt(&old, &self.buffer_text(), false, None);
     }
 
     fn move_history(&self, redo: bool) {
@@ -3266,7 +3276,7 @@ impl CodeEditorCore {
             editor.action(font_system, Action::Backspace);
         }
         self.bump_after_edit();
-        self.push_delta_from_texts(&old, &self.buffer_text());
+        self.push_delta_from_texts_opt(&old, &self.buffer_text(), true, Some(font_system));
         true
     }
 

@@ -631,7 +631,7 @@ pub(super) fn apply_span_edit(
         replacement: spliced.to_owned(),
     });
     core.ape_diagnostics.lock().unwrap().clear();
-    super::shared_doc::notify_shared_edit(core, first_start, last_end, deleted, spliced, new_rev, true);
+    super::shared_doc::notify_shared_edit(core, first_start, last_end, deleted, spliced, new_rev, true, Some(font_system));
     // Do NOT call `core.mark_external_dirty()` here: `code_editor_search`
     // returns structured edit status to the caller (matching `m5::apply_edits`),
     // so deferring a widget `external_dirty` `on_change` would duplicate

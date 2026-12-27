@@ -470,6 +470,7 @@ pub(crate) fn notify_shared_edit(
     replacement: &str,
     new_rev: u64,
     record_history: bool,
+    fs: Option<&mut FontSystem>,
 ) {
     let Some(sd) = origin.shared_doc() else {
         return;
@@ -512,12 +513,18 @@ pub(crate) fn notify_shared_edit(
     if siblings.is_empty() {
         return;
     }
-    ensure_font_system_call();
-    with_font_system(|fs| {
+    if let Some(fs) = fs {
         for sib in &siblings {
             apply_byte_span_to_sibling(sib, start, end, &deleted, replacement, new_rev, fs);
         }
-    });
+    } else {
+        ensure_font_system_call();
+        with_font_system(|fs| {
+            for sib in &siblings {
+                apply_byte_span_to_sibling(sib, start, end, &deleted, replacement, new_rev, fs);
+            }
+        });
+    }
 }
 
 /// Mirror a single-view `ViEditor` undo/redo step into `SharedDoc` history so
@@ -540,7 +547,12 @@ pub(crate) fn mirror_single_view_history(origin: &CodeEditorCore, redo: bool) {
 }
 
 /// Notify all sibling views after a wholesale document rewrite (load/set_text/draft restore).
-pub(crate) fn notify_shared_rewrite(origin: &CodeEditorCore, new_text: &str, new_rev: u64) {
+pub(crate) fn notify_shared_rewrite(
+    origin: &CodeEditorCore,
+    new_text: &str,
+    new_rev: u64,
+    fs: Option<&mut FontSystem>,
+) {
     let Some(sd) = origin.shared_doc() else {
         return;
     };
@@ -557,8 +569,7 @@ pub(crate) fn notify_shared_rewrite(origin: &CodeEditorCore, new_text: &str, new
     if siblings.is_empty() {
         return;
     }
-    ensure_font_system_call();
-    with_font_system(|fs| {
+    let apply_all = |fs: &mut FontSystem| {
         for sib in &siblings {
             apply_text_to_buffer(sib, new_text, fs);
             *sib.doc.lock().unwrap() = super::rope::Rope::from_str(new_text);
@@ -579,12 +590,22 @@ pub(crate) fn notify_shared_rewrite(origin: &CodeEditorCore, new_text: &str, new
                 b.set_redraw(true);
             });
         }
-    });
+    };
+    if let Some(fs) = fs {
+        apply_all(fs);
+    } else {
+        ensure_font_system_call();
+        with_font_system(apply_all);
+    }
 }
 
 /// Shared cross-view undo (`redo = false`) or redo (`redo = true`).
 /// Returns `true` if a history step was applied.
-pub(crate) fn execute_shared_history(origin: &CodeEditorCore, redo: bool) -> bool {
+pub(crate) fn execute_shared_history(
+    origin: &CodeEditorCore,
+    redo: bool,
+    mut fs: Option<&mut FontSystem>,
+) -> bool {
     let Some(sd) = origin.shared_doc() else {
         return false;
     };
@@ -631,8 +652,7 @@ pub(crate) fn execute_shared_history(origin: &CodeEditorCore, redo: bool) -> boo
     new_text.push_str(replacement_now);
     new_text.push_str(&old_text[apply_end..]);
 
-    ensure_font_system_call();
-    with_font_system(|fs| {
+    let apply_origin = |fs: &mut FontSystem| {
         let deleted_lines = count_newlines(deleted_now);
         let inserted_lines = count_newlines(replacement_now);
         let fast_single = deleted_lines == 0
@@ -653,7 +673,13 @@ pub(crate) fn execute_shared_history(origin: &CodeEditorCore, redo: bool) -> boo
         if !did_fast {
             apply_text_to_buffer(origin, &new_text, fs);
         }
-    });
+    };
+    if let Some(fs_ref) = fs.as_deref_mut() {
+        apply_origin(fs_ref);
+    } else {
+        ensure_font_system_call();
+        with_font_system(apply_origin);
+    }
 
     origin
         .doc
@@ -711,7 +737,7 @@ pub(crate) fn execute_shared_history(origin: &CodeEditorCore, redo: bool) -> boo
     let origin_norm = normalize_payload_key(&origin.key);
     let siblings = sd.live_siblings(&origin_norm);
     if !siblings.is_empty() {
-        with_font_system(|fs| {
+        let apply_sibs = |fs: &mut FontSystem| {
             for sib in &siblings {
                 apply_byte_span_to_sibling(
                     sib,
@@ -723,7 +749,13 @@ pub(crate) fn execute_shared_history(origin: &CodeEditorCore, redo: bool) -> boo
                     fs,
                 );
             }
-        });
+        };
+        if let Some(fs_ref) = fs.as_deref_mut() {
+            apply_sibs(fs_ref);
+        } else {
+            ensure_font_system_call();
+            with_font_system(apply_sibs);
+        }
     }
     true
 }
@@ -1119,12 +1151,12 @@ mod tests {
         assert_eq!((l2, col2), (4, 2));
 
         // Undo from SECONDARY view reverts both views with exact CRLF bytes.
-        assert!(execute_shared_history(&c2, false));
+        assert!(execute_shared_history(&c2, false, Some(&mut fs)));
         assert_eq!(c1.text(), orig);
         assert_eq!(c2.text(), orig);
 
         // Redo from PRIMARY view reapplies on both views with exact CRLF bytes.
-        assert!(execute_shared_history(&c1, true));
+        assert!(execute_shared_history(&c1, true, Some(&mut fs)));
         assert_eq!(c1.text(), "PRE\r\nline1\r\nline2\r\nline3\r\nline4\r\n");
         assert_eq!(c2.text(), "PRE\r\nline1\r\nline2\r\nline3\r\nline4\r\n");
 
@@ -1150,7 +1182,7 @@ mod tests {
         let vid2 = r_bind["view_id"].as_u64().unwrap();
         let c2 = CODE_EDITORS.lock().unwrap().get(&normalize_payload_key(view_key)).cloned().unwrap();
 
-        assert!(execute_shared_history(&c2, false));
+        assert!(execute_shared_history(&c2, false, Some(&mut fs)));
         assert_eq!(c1.text(), "hello");
         assert_eq!(c2.text(), "hello");
 

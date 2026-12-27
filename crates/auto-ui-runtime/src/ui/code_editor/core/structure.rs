@@ -613,7 +613,7 @@ pub(super) fn execute_line_edit(
             replacement: spliced.to_owned(),
         });
         core.ape_diagnostics.lock().unwrap().clear();
-        super::shared_doc::notify_shared_edit(core, first_start, last_end, deleted, spliced, new_rev, true);
+        super::shared_doc::notify_shared_edit(core, first_start, last_end, deleted, spliced, new_rev, true, None);
     } else {
         with_font_system(|fs| {
             apply_span_edit(core, &old_text, &li, first_start, last_end, spliced, fs);

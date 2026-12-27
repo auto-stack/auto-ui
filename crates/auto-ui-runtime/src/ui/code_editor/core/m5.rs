@@ -656,7 +656,7 @@ pub fn document_load(key: &str, request_json: &str) -> String {
                         core.bump_after_edit();
                         let _ = core.take_deltas();
                         *core.last_external.lock().unwrap() = Some(String::new());
-                        super::shared_doc::notify_shared_rewrite(&core, text, core.revision());
+                        super::shared_doc::notify_shared_rewrite(&core, text, core.revision(), None);
                         let (eol, trailing) = detect_eol_bytes(&raw);
                         let mut obj = json!({
                             "v": 1,
@@ -1722,7 +1722,7 @@ fn draft_restore(request: &Value) -> String {
             core.bump_after_edit();
             let _ = core.take_deltas();
             *core.last_external.lock().unwrap() = Some(String::new());
-            super::shared_doc::notify_shared_rewrite(&core, text, core.revision());
+            super::shared_doc::notify_shared_rewrite(&core, text, core.revision(), None);
             chosen = Some((body_path, meta.len(), hash, false, ver));
             break;
         }
