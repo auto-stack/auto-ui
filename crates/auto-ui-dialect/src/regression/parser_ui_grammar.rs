@@ -245,6 +245,53 @@ widget App { view { col { text \"hi\" {} } } }
         );
     }
 
+    /// Indexed state reads are legal AutoLang conditions on both sides of the
+    /// UI boundary: timer/action conditions and view guards must retain them.
+    #[test]
+    fn test_action_and_view_conditions_preserve_indexed_state() {
+        setup();
+        let session = auto_host_runtime::session::CompilerSession::ui();
+        let src = "widget App {
+    msg { Poll, ActA }
+    timer {
+        Poll (every_ms: 80, when: .flags[1] == \"running\")
+    }
+    actions {
+        action (id: \"a\", handler: .ActA, title: \"x\", enabled_if: .flags[2] > 0)
+    }
+    view {
+        col {
+            if .flags[0] == \"ready\" { text \"ok\" {} }
+        }
+    }
+    on { .Poll -> { console_log(\"p\") } .ActA -> { console_log(\"x\") } }
+}
+";
+        let mut parser = Parser::from(src).with_session(session);
+        let ast = crate::UiCode(
+            parser
+                .parse_domain(&crate::UiDialect)
+                .expect("indexed UI conditions parse"),
+        );
+        let decl = match ast.domain_stmts().next() {
+            Some(UiStmt::WidgetDecl(d)) => d,
+            _ => panic!("expected widget decl"),
+        };
+        let timer = decl.timer.as_ref().expect("timer").entries.first().expect("timer entry");
+        assert_eq!(timer.when.as_deref(), Some(".flags [ 1 ] == \"running\""));
+        let act = decl.actions.as_ref().expect("actions").actions.first().expect("action");
+        assert_eq!(act.enabled_if.as_deref(), Some(".flags [ 2 ] > 0"));
+        let Some(crate::ast::ViewNode::Element { children, .. }) =
+            decl.view.as_ref().map(|v| &v.root)
+        else {
+            panic!("expected element view root");
+        };
+        let Some(crate::ast::ViewNode::Conditional { condition, .. }) = children.first() else {
+            panic!("expected conditional child");
+        };
+        assert_eq!(condition, ".flags [ 0 ] == \"ready\"");
+    }
+
     /// Plan 425 复审债务修复:块关键字拼写近失(如 `veiw {}`)在 view 可选化
     /// 后会静默解析为视图元素——现在告警提示正确拼写;合法元素不误报。
     #[test]

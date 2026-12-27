@@ -1686,7 +1686,24 @@ fn collect_local_elems(
 
     /// Get the Rust type for a prop
     fn prop_rust_type(&self, prop: &crate::aura::AuraProp) -> String {
-        self.auto_type_to_rust(&prop.type_info)
+        let base = self.auto_type_to_rust(&prop.type_info);
+        if base == "Vec<serde_json::Value>" {
+            if let Some(auto_ui_dialect::ir::Expr::Array(elems)) = &prop.default {
+                use auto_ui_dialect::ir::Expr;
+                let kind = |e: &Expr| match e {
+                    Expr::Int(_) | Expr::Uint(_) | Expr::I64(_) | Expr::U64(_) => Some("i32"),
+                    Expr::Bool(_) => Some("bool"),
+                    Expr::Float(_, _) | Expr::Double(_, _) => Some("f64"),
+                    Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => Some("String"),
+                    _ => None,
+                };
+                let first = elems.first().and_then(kind);
+                if first.is_some() && elems.iter().all(|e| kind(e) == first) {
+                    return format!("Vec<{}>", first.unwrap());
+                }
+            }
+        }
+        base
     }
 
     /// Check if a name is a loop variable
@@ -2917,12 +2934,20 @@ fn collect_local_elems(
         // through that hook. Desktop/VM mode supports all entries via its
         // dynamic timer registry; this keeps the Rust path useful for the
         // common single-settle-timer case without changing Component's API.
-        let periodic_timer = widget.timers.first().map(|timer| {
-            let interval = u32::try_from(timer.every_ms).unwrap_or(u32::MAX);
-            (interval, timer.event.as_str())
-        });
+        // A declared `var interval` is the primary Tick channel. `timer { }`
+        // entries ride the extra_timers hook below while that primary exists;
+        // keeping the historical first-timer fallback when it does not.
+        let has_widget_tick = widget.tick_interval.is_some();
+        let periodic_timer = if has_widget_tick {
+            None
+        } else {
+            widget.timers.first().map(|timer| {
+                let interval = u32::try_from(timer.every_ms).unwrap_or(u32::MAX);
+                (interval, timer.event.as_str())
+            })
+        };
         if let Some((interval, event)) =
-            periodic_timer.or_else(|| widget.tick_interval.map(|interval| (interval, "Tick")))
+            widget.tick_interval.map(|interval| (interval, "Tick")).or(periodic_timer)
         {
             let msg_name = self.current_msg_name();
             code.push_str(&format!(
@@ -2933,6 +2958,26 @@ fn collect_local_elems(
                 "    fn tick_msg(&self) -> Option<{}> {{ Some({}::{}) }}\n",
                 msg_name, msg_name, event
             ));
+            if has_widget_tick {
+                let extra: Vec<_> = widget
+                    .timers
+                    .iter()
+                    .filter(|timer| timer.event != "Tick")
+                    .collect();
+                if !extra.is_empty() {
+                    code.push_str(&format!(
+                        "    fn extra_timers(&self) -> Vec<(u32, {msg_name})> {{\n        vec![\n"
+                    ));
+                    for timer in extra {
+                        let interval = u32::try_from(timer.every_ms).unwrap_or(u32::MAX);
+                        code.push_str(&format!(
+                            "            ({}u32, {}::{}),\n",
+                            interval, msg_name, timer.event
+                        ));
+                    }
+                    code.push_str("        ]\n    }\n");
+                }
+            }
         } else {
             // The native runner polls the root Component. A routed page's
             // existing single timer must therefore travel through its root
@@ -3904,6 +3949,92 @@ fn collect_local_elems(
         code
     }
 
+    /// Scalar type of a computed expression, used when the old String default
+    /// would mis-type arithmetic/boolean getters (PaginationControl.current /
+    /// can_prev / can_next). Recursive through value-position If branches.
+    fn computed_scalar_kind(&self, expr: &auto_ui_dialect::ir::Expr) -> Option<&'static str> {
+        use auto_ui_dialect::ir::Expr;
+        match expr {
+            Expr::Bool(_) => Some("bool"),
+            Expr::Int(_) | Expr::Uint(_) | Expr::I64(_) | Expr::U64(_) => Some("i32"),
+            Expr::Float(_, _) | Expr::Double(_, _) => Some("f64"),
+            Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_) => Some("String"),
+            Expr::Unary(op, inner) => match op {
+                auto_val::Op::Not => Some("bool"),
+                _ => self.computed_scalar_kind(inner),
+            },
+            Expr::Bina(left, op, right) => match op {
+                auto_val::Op::Eq
+                | auto_val::Op::Neq
+                | auto_val::Op::Lt
+                | auto_val::Op::Le
+                | auto_val::Op::Gt
+                | auto_val::Op::Ge
+                | auto_val::Op::And
+                | auto_val::Op::Or => Some("bool"),
+                auto_val::Op::Add => {
+                    if self.computed_scalar_kind(left) == Some("String")
+                        || self.computed_scalar_kind(right) == Some("String")
+                    {
+                        Some("String")
+                    } else {
+                        Some("i32")
+                    }
+                }
+                auto_val::Op::Sub | auto_val::Op::Mul | auto_val::Op::Div | auto_val::Op::Mod => {
+                    Some("i32")
+                }
+                _ => None,
+            },
+            Expr::If(if_expr) => {
+                let first = if_expr.branches.first()?;
+                let first_kind = self.body_last_scalar_kind(&first.body)?;
+                let else_kind = self.body_last_scalar_kind(if_expr.else_.as_ref()?)?;
+                if first_kind == else_kind {
+                    Some(first_kind)
+                } else {
+                    None
+                }
+            }
+            Expr::Ident(name) => self.scalar_name_kind(name.as_str().trim_start_matches('.')),
+            Expr::Dot(obj, field) => {
+                if let Expr::Ident(base) = obj.as_ref() {
+                    if base.as_str() == "." || base.as_str() == "self" {
+                        return self.scalar_name_kind(field.as_str());
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn body_last_scalar_kind(
+        &self,
+        body: &auto_ui_dialect::ir::Body,
+    ) -> Option<&'static str> {
+        use auto_ui_dialect::ir::Stmt;
+        match body.stmts.last()? {
+            Stmt::Expr(expr) => self.computed_scalar_kind(expr),
+            Stmt::Return(expr) => self.computed_scalar_kind(expr.as_ref()),
+            _ => None,
+        }
+    }
+
+    fn scalar_name_kind(&self, name: &str) -> Option<&'static str> {
+        let ty = self
+            .state_types
+            .get(name)
+            .or_else(|| self.prop_types.get(name))?;
+        match ty.as_str() {
+            "bool" => Some("bool"),
+            "i32" | "i64" | "u32" | "u64" => Some("i32"),
+            "f32" | "f64" => Some("f64"),
+            "String" => Some("String"),
+            _ => None,
+        }
+    }
+
     /// Generate computed properties impl block
     fn generate_computed_impl(&self, widget: &AuraWidget) -> String {
         let widget_name = &widget.name;
@@ -3992,6 +4123,8 @@ fn collect_local_elems(
                 (sig.ret_rust_type.as_str(), expr_rust.clone())
             } else if is_string_expr {
                 ("String", expr_rust.clone())
+            } else if let Some(kind) = self.computed_scalar_kind(&computed_prop.expr) {
+                (kind, expr_rust.clone())
             } else {
                 // Default: String for scalar computed (int/bool/str).
                 ("String", expr_rust.clone())
@@ -5016,6 +5149,18 @@ fn collect_local_elems(
                                     }
                                 }
                             }
+                            if let auto_ui_dialect::ir::Expr::NullCoalesce(_, fallback) =
+                                &store.expr
+                            {
+                                if matches!(
+                                    fallback.as_ref(),
+                                    auto_ui_dialect::ir::Expr::Array(_)
+                                ) {
+                                    // `var all = v.rows ?? []` emits get_array_or;
+                                    // its loop/element consumers need Value accessors.
+                                    self.array_locals.insert(name.to_string());
+                                }
+                            }
                             // PLAN-710 G-A：无类型 Dot-on-Value 初始 + 本地是
                             // coalesce 接收者（`var c = v.counts` + `c.same ?? 0`
                             // 族）→ Value 格收格（对象型成员不落标量投影）。
@@ -5106,6 +5251,9 @@ fn collect_local_elems(
                                         // Vec<Value> 专属（typed Vec 元素是 typed）。
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.computed_value_rets.contains(coll)
+                                        || self.array_locals.contains(coll)
+                                        || self.value_locals.contains(coll)
                                     {
                                         self.value_locals.insert(name.to_string());
                                     }
@@ -5148,9 +5296,11 @@ fn collect_local_elems(
                                         .get(field.as_str())
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.computed_value_rets.contains(field.as_str())
                                         || self.value_loop_vars.contains(obase.as_str())
                                         || self.value_prop_names.contains(obase.as_str())
                                         || self.value_locals.contains(obase.as_str())
+                                        || self.array_locals.contains(obase.as_str())
                                     {
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
@@ -5166,6 +5316,9 @@ fn collect_local_elems(
                                     .get(coll)
                                     .map(|ty| ty == "Vec<serde_json::Value>")
                                     .unwrap_or(false)
+                                    || self.computed_value_rets.contains(coll)
+                                    || self.array_locals.contains(coll)
+                                    || self.value_locals.contains(coll)
                                 {
                                     self.value_loop_vars.insert(name.as_str().to_string());
                                 }
@@ -5179,9 +5332,11 @@ fn collect_local_elems(
                                         .get(field.as_str())
                                         .map(|ty| ty == "Vec<serde_json::Value>")
                                         .unwrap_or(false)
+                                        || self.computed_value_rets.contains(field.as_str())
                                         || self.value_loop_vars.contains(obase.as_str())
                                         || self.value_prop_names.contains(obase.as_str())
                                         || self.value_locals.contains(obase.as_str())
+                                        || self.array_locals.contains(obase.as_str())
                                     {
                                         self.value_loop_vars.insert(name.as_str().to_string());
                                     }
@@ -5195,6 +5350,9 @@ fn collect_local_elems(
                                     .get(coll)
                                     .map(|ty| ty == "Vec<serde_json::Value>")
                                     .unwrap_or(false)
+                                    || self.computed_value_rets.contains(coll)
+                                    || self.array_locals.contains(coll)
+                                    || self.value_locals.contains(coll)
                                 {
                                     self.value_loop_vars.insert(name.as_str().to_string());
                                 }
@@ -8442,7 +8600,7 @@ fn collect_local_elems(
                         Some(AuraPropValue::Expr(e)) => format!(
                             // clone 形——&self 态字段（self.store.diff_scroll）
                             // 直移出借位 E0507（scroll-pane 绑定株）。
-                            ".controller(auto_ui_runtime::ui::view::ScrollControllerBinding(std::sync::Arc::from(({}).clone())))",
+                            ".controller(auto_ui_runtime::ui::view::ScrollControllerBinding::new(std::sync::Arc::from(({}).clone())))",
                             self.ast_expr_to_rust(e)
                         ),
                         _ => String::new(),
@@ -11407,6 +11565,10 @@ fn collect_local_elems(
             if Self::child_callback_prop(child, name) {
                 let target = match value {
                     Expr::Ident(name) | Expr::Dot(_, name) => name.to_string(),
+                    Expr::Call(call) => match call.name.as_ref() {
+                        Expr::Ident(name) | Expr::Dot(_, name) => name.to_string(),
+                        _ => "<invalid callback reference>".to_string(),
+                    },
                     _ => "<invalid callback reference>".to_string(),
                 };
                 result.insert(name.clone(), target);
@@ -11433,7 +11595,8 @@ fn collect_local_elems(
             if !Self::child_callback_prop(child, name) {
                 continue;
             }
-            let target = if event.params.is_empty()
+            let single_event = event.params.len() == 1 && event.params[0] == "$event";
+            let target = if (event.params.is_empty() || single_event)
                 && result.get(name).is_none_or(|previous| previous == &event.handler)
             {
                 event.handler.clone()
@@ -11663,6 +11826,37 @@ fn collect_local_elems(
             })
             .collect();
         self.sort_prop_keys_by_decl_order(&mut keys, widget_name);
+        if let Some(order) = WIDGET_PROP_ORDERS.with(|po| po.borrow().get(widget_name).cloned()) {
+            let mut rendered: Vec<String> = Vec::new();
+            for k in &order {
+                if Self::child_callback_prop(widget_name, k) {
+                    continue;
+                }
+                if k == "class" || (k == "style" && !keep_style) || (k == "key" && !keep_key) {
+                    continue;
+                }
+                if let Some(crate::aura::AuraPropValue::Expr(expr)) = props.get(k) {
+                    let raw = self.arg_to_rust(expr);
+                    rendered.push(self.coerce_value_to_typed_prop(widget_name, k, &raw));
+                } else {
+                    // Child constructors receive every declared non-callback
+                    // prop in declaration order. Missing props keep the
+                    // Auto default, whose Rust shape is Default::default()
+                    // for TreeView's list/string/bool defaults.
+                    rendered.push("Default::default()".to_string());
+                }
+            }
+            for k in &keys {
+                if order.iter().any(|p| p.as_str() == k.as_str()) {
+                    continue;
+                }
+                if let crate::aura::AuraPropValue::Expr(expr) = &props[*k] {
+                    let raw = self.arg_to_rust(expr);
+                    rendered.push(self.coerce_value_to_typed_prop(widget_name, k, &raw));
+                }
+            }
+            return rendered.join(", ");
+        }
         keys.iter()
             .filter_map(|k| {
                 if let crate::aura::AuraPropValue::Expr(expr) = &props[*k] {
@@ -12493,6 +12687,51 @@ fn collect_local_elems(
         // AST 的 nil 臂——blog `.store.me != nil` 族）。
         output = self.fix_condition_nil(&output);
 
+        // view conditions arrive as pre-rendered strings; their `.computed`
+        // references were lowered to `self.name` without a getter call.
+        let mut computed: Vec<String> = self.computed_names.iter().cloned().collect();
+        STORE_COMPUTED_NAMES.with(|sn| computed.extend(sn.borrow().iter().cloned()));
+        for name in computed {
+            for sep in [" ", ",", ")"] {
+                output = output.replace(
+                    &format!("self.{}{}", name, sep),
+                    &format!("self.{}(){}", name, sep),
+                );
+            }
+        }
+
+        // A JSON Value loop element compared with a String state field is
+        // valid in Auto's dynamic semantics; project the Value element to its
+        // scalar string form so `root != self.homePath` type-checks.
+        let value_vars: Vec<String> = self.value_loop_vars.iter().cloned().collect();
+        for var in value_vars {
+            for op in ["==", "!="] {
+                let prefix = format!("{} {} self.", var, op);
+                let replacement = format!("__at_str(&({}))", var);
+                let mut search = 0usize;
+                while let Some(rel) = output[search..].find(&prefix) {
+                    let start = search + rel;
+                    let field_start = start + prefix.len();
+                    let field_len: usize = output[field_start..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .map(char::len_utf8)
+                        .sum();
+                    let field = output[field_start..field_start + field_len].to_string();
+                    if self
+                        .state_types
+                        .get(&field)
+                        .is_some_and(|ty| ty == "String")
+                    {
+                        output.replace_range(start..start + var.len(), &replacement);
+                        search = start + replacement.len();
+                    } else {
+                        search = field_start + field_len;
+                    }
+                }
+            }
+        }
+
         output
     }
 
@@ -13147,6 +13386,11 @@ fn collect_local_elems(
                     // 惯用）——a2r 编译轨无 diff/reconcile 面，认知且双轨
                     // 同弃（onmouseenter 先例同款 parity 锚），非拒绝面。
                     "key" => builder.to_string(),
+                    // DOM input ids are browser-targeted hints; the native
+                    // Iced ViewInputBuilder has no DOM id surface. AutoEdit's
+                    // three ids are not referenced by app logic. Recognized
+                    // and intentionally discarded like key/ARIA above.
+                    "id" => builder.to_string(),
                     // PLAN-039 T-06（发现臂同款）：`aria-label`/ARIA 族 =
                     // a11y 提示词（tetris app.at 惯用）——a2r 编译轨无
                     // ARIA 面，认知且双轨同弃（key/onmouseenter parity）。
@@ -14585,6 +14829,22 @@ fn collect_local_elems(
                                         name, value
                                     );
                                 }
+                                if matches!(
+                                    store.ty,
+                                    auto_ui_dialect::ir::Type::List(_)
+                                        | auto_ui_dialect::ir::Type::Array(_)
+                                        | auto_ui_dialect::ir::Type::RuntimeArray(_)
+                                ) && !value.contains(".as_array()")
+                                    && (matches!(
+                                        &store.expr,
+                                        auto_ui_dialect::ir::Expr::Index(..)
+                                    ) || value.contains("json::parse("))
+                                {
+                                    return format!(
+                                        "let mut {} = ({value}).as_array().cloned().unwrap_or_default()",
+                                        name
+                                    );
+                                }
                                 return format!("let mut {} = {}.clone()", name, value);
                             }
                         }
@@ -14626,7 +14886,9 @@ fn collect_local_elems(
                             auto_ui_dialect::ir::Type::List(_)
                                 | auto_ui_dialect::ir::Type::Array(_)
                                 | auto_ui_dialect::ir::Type::RuntimeArray(_)
-                        ) && value.contains("json::parse(")
+                        ) && (value.contains("json::parse(")
+                            || matches!(&store.expr, auto_ui_dialect::ir::Expr::Index(..))
+                            || self.expr_is_value_typed(&store.expr))
                             && !value.contains(".as_array()")
                         {
                             value = format!("({value}).as_array().cloned().unwrap_or_default()");
@@ -15010,9 +15272,35 @@ fn collect_local_elems(
                 let pushed_ref_var: Option<String> = match &for_stmt.iter {
                     auto_ui_dialect::ir::Iter::Named(name)
                     | auto_ui_dialect::ir::Iter::Indexed(_, name) => {
-                        let vn = name.as_str().to_string();
-                        self.active_ref_loop_vars.borrow_mut().push(vn.clone());
-                        Some(vn)
+                        let copy_scalar_iter = matches!(&for_stmt.iter, auto_ui_dialect::ir::Iter::Named(_))
+                            && match &for_stmt.range {
+                                auto_ui_dialect::ir::Expr::Dot(_, field) => self
+                                    .prop_types
+                                    .get(field.as_str())
+                                    .or_else(|| self.state_types.get(field.as_str()))
+                                    .is_some_and(|ty| {
+                                        matches!(
+                                            ty.as_str(),
+                                            "Vec<i32>" | "Vec<i64>" | "Vec<u32>" | "Vec<u64>" | "Vec<bool>"
+                                        )
+                                    }),
+                                auto_ui_dialect::ir::Expr::Ident(id) => {
+                                    self.state_types.get(id.as_str()).is_some_and(|ty| {
+                                        matches!(
+                                            ty.as_str(),
+                                            "Vec<i32>" | "Vec<i64>" | "Vec<u32>" | "Vec<u64>" | "Vec<bool>"
+                                        )
+                                    })
+                                }
+                                _ => false,
+                            };
+                        if copy_scalar_iter {
+                            None
+                        } else {
+                            let vn = name.as_str().to_string();
+                            self.active_ref_loop_vars.borrow_mut().push(vn.clone());
+                            Some(vn)
+                        }
                     }
                     _ => None,
                 };
@@ -15081,9 +15369,20 @@ fn collect_local_elems(
                                 && Self::stmts_mutate_var(&for_stmt.body.stmts, iter_name);
                             let iter_method = if needs_mut { "iter_mut" } else { "iter" };
                             let mut_prefix = if needs_mut { "mut " } else { "" };
+                            let copy_scalar_iter = matches!(&for_stmt.range,
+                                auto_ui_dialect::ir::Expr::Dot(_, field)
+                                    if self.prop_types.get(field.as_str())
+                                        .or_else(|| self.state_types.get(field.as_str()))
+                                        .is_some_and(|ty| matches!(ty.as_str(), "Vec<i32>" | "Vec<i64>" | "Vec<u32>" | "Vec<u64>" | "Vec<bool>"))
+                            );
+                            let iter_tail = if copy_scalar_iter {
+                                ".iter().copied()".to_string()
+                            } else {
+                                format!(".{}()", iter_method)
+                            };
                             format!(
-                                "for {}{} in {}.{}() {{ {} }}",
-                                mut_prefix, iter_name, collection, iter_method, body_str
+                                "for {}{} in {}{} {{ {} }}",
+                                mut_prefix, iter_name, collection, iter_tail, body_str
                             )
                         }
                     }
@@ -15583,6 +15882,15 @@ fn collect_local_elems(
             return None;
         }
         match base {
+            "ui" => match method {
+                "focus" => {
+                    return Some(format!(
+                        "auto_host_runtime::host_runtime::ui_focus::request_ui_focus(format!(\"{{}}\", {}))",
+                        one_str(0)?
+                    ));
+                }
+                _ => {}
+            },
             "fs" => match method {
                 "canonical" | "read_dir" | "parent" | "is_dir" | "remove_dir" | "remove_dir_all" => {
                     return Some(format!(
@@ -15827,6 +16135,10 @@ fn collect_local_elems(
                 )),
                 _ => None,
             },
+            "len_bytes" if kind == "string" => Some(format!(
+                "(({}).as_bytes().len() as i32)",
+                self.ast_expr_to_rust(obj)
+            )),
             "slice" => {
                 let (a, b) = self.two_i32_args(call)?;
                 match kind {
@@ -16097,9 +16409,8 @@ fn collect_local_elems(
         // (Fix 2 / __a push), and #[api] Vec<String> arguments are rewritten by
         // the update_tags special-case in postprocess. Keeping this branch as
         // String avoids breaking those rewrites.
-        if field == "id"
-            || field.ends_with("_id")
-            || field == "idx"
+        if field == "idx"
+            || field == "line"
             || field == "count"
             || field == "x"
             || field == "y"
@@ -16123,6 +16434,10 @@ fn collect_local_elems(
             || field == "mine"
             || field == "revealed"
             || field == "flagged"
+            || field == "focused"
+            || field == "disabled"
+            || field == "canAccept"
+            || field == "showHidden"
         {
             format!("{}[\"{}\"].as_bool().unwrap_or(false)", obj_expr, field)
         } else {
@@ -16256,9 +16571,49 @@ fn collect_local_elems(
             }
             other => {
                 let d = self.ast_expr_to_rust(other);
-                format!(
-                    "auto_host_runtime::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || ({d}))"
-                )
+                let fallback_kind = self
+                    .resolve_expr_name(other)
+                    .and_then(|name| {
+                        if let Some(ty) = self.state_types.get(&name) {
+                            return match ty.as_str() {
+                                "i32" | "i64" | "u32" | "u64" => Some("int"),
+                                "bool" => Some("bool"),
+                                t if t.starts_with("Vec<") => Some("list"),
+                                _ => None,
+                            };
+                        }
+                        self.declared_locals.get(&name).and_then(|kind| match kind.as_str() {
+                            "int" => Some("int"),
+                            "bool" => Some("bool"),
+                            "str_list" | "list" => Some("list"),
+                            _ => None,
+                        })
+                    })
+                    .or_else(|| {
+                        if d.contains("get_int_or") {
+                            Some("int")
+                        } else if d.contains("get_bool_or") {
+                            Some("bool")
+                        } else if d.contains("get_array_or") {
+                            Some("list")
+                        } else {
+                            None
+                        }
+                    });
+                match fallback_kind {
+                    Some("int") => format!(
+                        "(auto_host_runtime::a2r_std::json::get_int_or_with(&({subject}), &[{keys_str}], || ({d} as i64)) as i32)"
+                    ),
+                    Some("bool") => format!(
+                        "auto_host_runtime::a2r_std::json::get_bool_or_with(&({subject}), &[{keys_str}], || ({d}))"
+                    ),
+                    Some("list") => format!(
+                        "auto_host_runtime::a2r_std::json::get_array_or_with(&({subject}), &[{keys_str}], || ({d}))"
+                    ),
+                    _ => format!(
+                        "auto_host_runtime::a2r_std::json::get_str_or_with(&({subject}), &[{keys_str}], || (({d}).clone()))"
+                    ),
+                }
             }
         }
     }
@@ -16330,7 +16685,20 @@ fn collect_local_elems(
                     self.cond_expr_rust(r)
                 )
             }
-            _ => self.ast_expr_to_rust(expr),
+            _ => {
+                let mut s = self.ast_expr_to_rust(expr);
+                let mut computed: Vec<String> = self.computed_names.iter().cloned().collect();
+                STORE_COMPUTED_NAMES.with(|sn| computed.extend(sn.borrow().iter().cloned()));
+                for name in computed {
+                    for sep in [" ", ",", ")"] {
+                        s = s.replace(
+                            &format!("self.{}{}", name, sep),
+                            &format!("self.{}(){}", name, sep),
+                        );
+                    }
+                }
+                s
+            }
         }
     }
 
@@ -16486,6 +16854,20 @@ fn collect_local_elems(
         let mut l = left_str.to_string();
         let mut r = right_str.to_string();
         let mut changed = false;
+        for side in [&mut l, &mut r] {
+            if let Some(name) = side.strip_prefix("self.") {
+                let name = name.to_string();
+                if !name.contains('.')
+                    && !name.contains('(')
+                    && (self.computed_names.contains(&name)
+                        || STORE_COMPUTED_NAMES
+                            .with(|sn| sn.borrow().contains(&name)))
+                {
+                    *side = format!("self.{}()", name);
+                    changed = true;
+                }
+            }
+        }
         // PLAN-285: if left side is already `__at_str(&(...))` (Value loop var) and right side is
         // a heuristic int-projected strish field like `g["id"]`, keep right side as String.
         if l.contains("__at_str(")
@@ -17014,6 +17396,59 @@ fn collect_local_elems(
                 "{ auto_host_runtime::host_runtime::ui_console::ui_console_clear(); true }".to_string(),
             ),
             "file_basename" => Some(format!("auto_host_runtime::a2r_std::fs::basename(&({}))", arg(0)?)),
+            "code_editor_search" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::search_ops::execute(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_draft" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::draft(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_document_open" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_open(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_document_close" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_close(&({a0}))",
+                a0 = arg(0)?
+            )),
+            "code_editor_document_state" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_state(&({a0}))",
+                a0 = arg(0)?
+            )),
+            "code_editor_document_load" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_load(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_document_save" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::document_save(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_apply_edits" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::apply_edits(&({a0}), &({a1}))",
+                a0 = arg(0)?,
+                a1 = arg(1)?
+            )),
+            "code_editor_disk_stamp" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::m5_ops::disk_stamp(&({a0}))",
+                a0 = arg(0)?
+            )),
+            "code_editor_ape_outline" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_outline(&({a0})).unwrap_or_else(|| \"[]\".to_string())",
+                a0 = arg(0)?
+            )),
+            "code_editor_ape_state" => Some(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_state()".to_string(),
+            ),
+            "code_editor_ape_action" => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_action(&({a0}))",
+                a0 = arg(0)?
+            )),
             "code_editor_select_all" | "code_editor_undo" | "code_editor_redo" => Some(format!(
                 "auto_ui_runtime::ui::code_editor::{}(&({}))",
                 fn_name,
@@ -17387,6 +17822,11 @@ fn collect_local_elems(
                 if s == "store" || s == ".store" {
                     return "self.store".to_string();
                 }
+                if self.computed_names.contains(s) {
+                    // Auto desugars the bare `.rows` spelling to an Ident("rows")
+                    // in handlers; widget computed properties are Rust methods.
+                    return format!("self.{}()", s);
+                }
                 if s.starts_with(".store.") {
                     // PLAN-039 T-12（批次 E）：`.store.<field>.<sub>` 多级链
                     // ——中间级为 Value 型 store 字段（记录字面量株，如
@@ -17427,6 +17867,12 @@ fn collect_local_elems(
                             );
                         }
                     }
+                    if !path.contains('.') && self.computed_names.contains(path) {
+                        // Auto source spells a widget computed access as `.rows`;
+                        // the Rust UI impl emits computed properties as methods,
+                        // never struct fields (the old a2r path omitted `()` here).
+                        return format!("self.{}()", path);
+                    }
                     format!("self.{}", path)
                 } else if self.state_types.contains_key(s) || self.prop_names.contains(s) {
                     format!("self.{}", s)
@@ -17447,6 +17893,23 @@ fn collect_local_elems(
             }
             Expr::Dot(obj, field) => {
                 let field_str = field.as_str();
+                if let Expr::Ident(base) = obj.as_ref() {
+                    if (base.as_str() == "." || base.as_str() == "self")
+                        && (self.computed_names.contains(field_str)
+                            || STORE_COMPUTED_NAMES
+                                .with(|sn| sn.borrow().contains(field_str)))
+                    {
+                        return format!("self.{}()", field_str);
+                    }
+                }
+                if field_str == "page" {
+                    let base = self.ast_expr_to_rust(obj);
+                    if base.starts_with("auto_host_runtime::a2r_std::json::parse(") {
+                        return format!(
+                            "(auto_host_runtime::a2r_std::json::get_int_or(&({base}), &[\"page\"], 0) as i32)"
+                        );
+                    }
+                }
                 // Plan 374 Task 2: store.field → self.store.field
                 // EDGE-01/a2r fix: if field is a computed property, use method-call
                 // syntax () — computed generates as fn, not a struct field.
@@ -17611,6 +18074,7 @@ fn collect_local_elems(
                         let is_vec_value = self.state_types.get(resolved_coll)
                             .map(|ty| ty == "Vec<serde_json::Value>")
                             .unwrap_or(false)
+                            || self.computed_value_rets.contains(resolved_coll)
                             // Also check store fields and compound paths
                             || resolved_coll.contains("notes")
                             // PLAN-039 T-12（批次 E）：无类型集合局部
@@ -17623,7 +18087,11 @@ fn collect_local_elems(
                             // Indexing into Vec<Value> produces Value — use bracket access
                             let idx_str = self.ast_expr_to_rust(_idx);
                             let target_str = if is_self_prefixed {
-                                format!("self.{}", coll_name)
+                                if self.computed_names.contains(coll_name.as_str()) {
+                                    format!("self.{}()", coll_name)
+                                } else {
+                                    format!("self.{}", coll_name)
+                                }
                             } else {
                                 coll_name.clone()
                             };
@@ -17699,6 +18167,11 @@ fn collect_local_elems(
                             }
                         }
                     }
+                }
+                if is_computed && (obj_str == "self" || obj_str == "self.store") {
+                    // `.rows`/`.rows_count` are computed widget accessors; their
+                    // Rust UI form is a method on self, not a struct field.
+                    return format!("{}.{}()", obj_str, field_str);
                 }
                 format!("{}.{}", obj_str, field_str)
             }
@@ -19366,6 +19839,33 @@ fn collect_local_elems(
                     }
                 }
                 format!("{{ {} }}", parts.join("; "))
+            }
+            Expr::To { expr: inner, target_type } => {
+                let value = self.ast_expr_to_rust(inner);
+                match target_type {
+                    auto_ui_dialect::ir::Type::StrOwned
+                    | auto_ui_dialect::ir::Type::StrFixed(_)
+                    | auto_ui_dialect::ir::Type::StrSlice => {
+                        format!("({}).to_string()", value)
+                    }
+                    auto_ui_dialect::ir::Type::Int => format!(
+                        "({}).to_string().trim().parse::<i32>().unwrap_or(0)",
+                        value
+                    ),
+                    auto_ui_dialect::ir::Type::I64 => format!(
+                        "({}).to_string().trim().parse::<i64>().unwrap_or(0)",
+                        value
+                    ),
+                    auto_ui_dialect::ir::Type::Uint => format!(
+                        "({}).to_string().trim().parse::<u32>().unwrap_or(0)",
+                        value
+                    ),
+                    auto_ui_dialect::ir::Type::U64 => format!(
+                        "({}).to_string().trim().parse::<u64>().unwrap_or(0)",
+                        value
+                    ),
+                    _ => value,
+                }
             }
             Expr::NullCoalesce(left, right) => self.null_coalesce_rust(left, right),
             _ => format!("/* expr */"),
@@ -21268,6 +21768,42 @@ widget App {
             !code.contains("AppMsg::Tick"),
             "timer entry must retain its message name"
         );
+    }
+
+    #[test]
+    fn timer_block_coexists_with_primary_tick_interval() {
+        let src = r#"
+widget App {
+    msg { Tick, SearchStep }
+    model {
+        var interval int = 250
+        var running bool = true
+    }
+    timer { SearchStep (every_ms: 80, when: .running) }
+    view { text "t" }
+    on {
+        .Tick -> { .running = true }
+        .SearchStep -> { .running = false }
+    }
+}
+"#;
+        let session = auto_host_runtime::session::CompilerSession::ui().with_backend("rust");
+        let mut parser = auto_ui_dialect::UiParser::from(src).with_session(session);
+        let ast = crate::parse_ui(src).expect("parse");
+        let decl = ast
+            .domain_stmts()
+            .find_map(|s| match s {
+                auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d),
+                _ => None,
+            })
+            .expect("widget decl");
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).expect("extract");
+        let code = RustGenerator::new().generate(&widget).expect("generate");
+
+        assert!(code.contains("fn tick_interval_ms(&self) -> Option<u32> { Some(250) }"), "{code}");
+        assert!(code.contains("tick_msg(&self) -> Option<AppMsg> { Some(AppMsg::Tick) }"), "{code}");
+        assert!(code.contains("fn extra_timers(&self) -> Vec<(u32, AppMsg)>"), "{code}");
+        assert!(code.contains("(80u32, AppMsg::SearchStep)"), "{code}");
     }
 
     /// Plan 436 T1(决策 1-A):带 setup 前导槽的 widget 在 Rust 目标显式
@@ -24292,6 +24828,32 @@ mod plan039_a2r_gap_codegen_tests {
         }
         assert!(!code.is_empty(), "no widget generated");
         code
+    }
+
+    #[test]
+    fn indexed_dynamic_list_local_gets_value_list_cast() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Tap }
+    model { var groups = [] }
+    view { col { text "t" } }
+    on {
+        .Tap -> {
+            let rows List = .groups
+            let row List = rows[0]
+            let n int = row.len()
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            code.contains(
+                "let mut row = (__at_idx(&(rows), (0) as i64)).as_array().cloned().unwrap_or_default()"
+            ),
+            "an indexed Value assigned to a declared List must be coerced once:\n{code}"
+        );
     }
 
     #[test]

@@ -542,6 +542,16 @@ pub(crate) fn parse_actions_cond_attr(cx: &mut dyn DomainParseContext) -> AutoRe
             depth += 1;
             parts.push("(".to_string());
             cx.advance();
+        } else if cx.is_kind(TokenKind::LSquare) {
+            // Indexed state reads are valid AutoLang expressions in timer and
+            // enabled_if/checked_if conditions (for example `.flags[0]`).
+            // Keep the brackets in the canonical, space-separated expression
+            // that the VM/Vue condition lowering consumes.
+            parts.push("[".to_string());
+            cx.advance();
+        } else if cx.is_kind(TokenKind::RSquare) {
+            parts.push("]".to_string());
+            cx.advance();
         } else {
             return Err(SyntaxError::Generic {
                 message: format!(

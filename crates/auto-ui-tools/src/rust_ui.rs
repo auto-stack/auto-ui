@@ -546,6 +546,7 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     };
     let mut at_files = collect_front_entry_files(&front_dir)?;
     at_files.extend(bps_widget_files);
+    add_package_import_at_files(&mut at_files);
     crate::util::validate_ui_files(&at_files)?;
     if at_files.is_empty() {
         // PLAN-910: an empty input set for a member that already carries a
@@ -834,6 +835,7 @@ pub(crate) fn compile_rust_ui_app(
     };
     let mut at_files = collect_front_entry_files(&front_dir)?;
     at_files.extend(bps_widget_files);
+    add_package_import_at_files(&mut at_files);
     crate::util::validate_ui_files(&at_files)?;
     if at_files.is_empty() {
         println!(
@@ -3803,14 +3805,14 @@ fn generate_merged_api_client(
                 continue;
             }
             code.push_str(&format!(
-                "pub mod {} {{\n#![allow(unused)]\n{}\n}}\n\n",
+                "pub mod {} {{\n#![allow(unused)]\n{}\nuse super::*;\n}}\n\n",
                 name, src
             ));
         }
         if let Some((_, db_src)) = a.modules.iter().find(|(n, _)| n == "db") {
             code.push_str("pub mod db {\n#![allow(unused)]\n");
             code.push_str(db_src);
-            code.push_str("\n}\n\n");
+            code.push_str("\nuse super::*;\n}\n\n");
         }
     } else {
         code.push_str(api_type_structs);
@@ -3845,7 +3847,7 @@ fn generate_merged_api_client(
         );
         for (name, src) in &ra.companions {
             code.push_str(&format!(
-                "pub mod {} {{\n#![allow(unused)]\ntype Response = auto_host_runtime::a2r_std::http::Response;\ntype dynamic = serde_json::Value;\n#[inline]\nfn __ra_str(v: &serde_json::Value) -> &str {{ v.as_str().unwrap_or(\"\") }}\n{}\n}}\n\n",
+                "pub mod {} {{\n#![allow(unused)]\nuse super::*;\ntype Response = auto_host_runtime::a2r_std::http::Response;\ntype dynamic = serde_json::Value;\n#[inline]\nfn __ra_str(v: &serde_json::Value) -> &str {{ v.as_str().unwrap_or(\"\") }}\n{}\n}}\n\n",
                 name, src
             ));
         }
@@ -4975,6 +4977,47 @@ fn wrap_example(
 
 use auto_ui_runtime::ui::{{Component, View}};
 
+// PLAN-006/auto-pacs: legacy Auto sources use these bare aliases. They used
+// to arrive via auto_lang::a2r_std's prelude; emit them once at the assembled
+// main.rs root (child modules inherit them via `use super::*`).
+type List = Vec<serde_json::Value>;
+type list = Vec<serde_json::Value>;
+
+// PLAN-006/auto-pacs: AutoEdit's checked backend still uses the VM's static
+// Regex facade. Project it onto the same regex functions the Rust host uses.
+pub struct Regex;
+impl Regex {{
+    pub fn test<T: AsRef<str>, P: AsRef<str>>(&self, text: T, pattern: P) -> bool {{
+        auto_host_runtime::a2r_std::re::test(text.as_ref(), pattern.as_ref())
+    }}
+    pub fn replace<T: AsRef<str>, P: AsRef<str>, R: AsRef<str>, F: AsRef<str>>(
+        &self,
+        text: T,
+        pattern: P,
+        replacement: R,
+        flags: F,
+    ) -> String {{
+        auto_host_runtime::a2r_std::re::replace(
+            text.as_ref(),
+            pattern.as_ref(),
+            replacement.as_ref(),
+            flags.as_ref(),
+        )
+    }}
+}}
+
+// Auto's `field != nil` on optional JSON strings is commonly lowered by the
+// Rust UI accessor to `field.as_str().unwrap_or_default().to_string().is_null()`.
+// Empty and null string projections both denote the absent value here.
+pub trait __AutoStringIsNull {{
+    fn is_null(&self) -> bool;
+}}
+impl __AutoStringIsNull for String {{
+    fn is_null(&self) -> bool {{
+        self.is_empty()
+    }}
+}}
+
 // 014 内存哨兵:记账分配器(存活字节 + 大块分配点回溯;超限冻结时
 // 自动落盘分配报告到 %TEMP%/auto-term-mem-report.txt)。
 #[global_allocator]
@@ -5405,7 +5448,7 @@ fn resolve_bps_dependencies(
                     segs.join(".")
                 ));
                 fn_code.push_str(&format!(
-                    "mod {} {{\n#![allow(unused)]\n{}\n}}\nuse {}::*;\n",
+                    "mod {} {{\n#![allow(unused)]\n{}\nuse super::*;\n}}\nuse {}::*;\n",
                     mod_name, rs, mod_name
                 ));
             }
@@ -5432,6 +5475,61 @@ fn collect_front_entry_files(dir: &Path) -> AutoResult<Vec<PathBuf>> {
         .into_iter()
         .filter(|path| !is_secondary_app_file(path, &primary_app))
         .collect())
+}
+
+/// PLAN-006/auto-pacs: `use { package: name from "dir" }` widget packages are
+/// part of the Auto UI input graph. Vue lowers them via package plugins, but
+/// the Rust generator used only front/*.at + BPS widgets, leaving imported
+/// components (`FileDialog`) with references and no definitions. Scan all
+/// already-collected sources, add each imported package directory's .at
+/// files (recursively for transitive packages like pagination), and dedupe by
+/// canonical path. In-tree `./components` imports already collected by
+/// collect_front_entry_files are no-ops.
+fn add_package_import_at_files(at_files: &mut Vec<PathBuf>) {
+    let mut seen: std::collections::HashSet<PathBuf> = at_files
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect();
+    let mut i = 0usize;
+    while i < at_files.len() {
+        let file = at_files[i].clone();
+        i += 1;
+        let Ok(src) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Some(parent) = file.parent() else {
+            continue;
+        };
+        for line in src.lines() {
+            let t = line.trim();
+            if !t.starts_with("use") || !t.contains("package:") || !t.contains(" from ") {
+                continue;
+            }
+            let Some(from_pos) = t.find(" from ") else {
+                continue;
+            };
+            let rest = t[from_pos + " from ".len()..].trim();
+            let Some(start) = rest.find('"') else {
+                continue;
+            };
+            let Some(end_rel) = rest[start + 1..].find('"') else {
+                continue;
+            };
+            let rel = &rest[start + 1..start + 1 + end_rel];
+            let package_dir = parent.join(rel);
+            let Ok(package_files) = collect_at_files(&package_dir) else {
+                continue;
+            };
+            for f in package_files {
+                let Ok(canon) = f.canonicalize() else {
+                    continue;
+                };
+                if seen.insert(canon) {
+                    at_files.push(f);
+                }
+            }
+        }
+    }
 }
 
 /// PLAN-287: When a project has `src/front/app.at`, exclude standalone probe
@@ -10276,8 +10374,47 @@ fn generate_type_struct(type_decl: &auto_ui_dialect::ir::TypeDecl) -> String {
 /// （start/end 容差钳制）；str 数值降串不带引号（as_str 直通，其余走
 /// Value Display）；lower/upper/trim 走 as_str 缺省空串。
 const AT_BUILTIN_METHOD_SHIMS: &str = r#"#[allow(dead_code)]
-fn __at_num(v: &serde_json::Value) -> i32 {
-    v.as_i64().unwrap_or(0) as i32
+trait __AtNumValue {
+    fn __at_num_value(&self) -> i32;
+}
+impl __AtNumValue for serde_json::Value {
+    fn __at_num_value(&self) -> i32 {
+        self.as_i64().unwrap_or(0) as i32
+    }
+}
+impl __AtNumValue for i32 {
+    fn __at_num_value(&self) -> i32 { *self }
+}
+impl __AtNumValue for i64 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for u32 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for u64 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for f32 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for f64 {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for bool {
+    fn __at_num_value(&self) -> i32 { *self as i32 }
+}
+impl __AtNumValue for str {
+    fn __at_num_value(&self) -> i32 { self.parse().unwrap_or(0) }
+}
+impl __AtNumValue for String {
+    fn __at_num_value(&self) -> i32 { self.parse().unwrap_or(0) }
+}
+impl<T: __AtNumValue + ?Sized> __AtNumValue for &T {
+    fn __at_num_value(&self) -> i32 { (**self).__at_num_value() }
+}
+#[allow(dead_code)]
+fn __at_num<T: __AtNumValue + ?Sized>(v: &T) -> i32 {
+    v.__at_num_value()
 }
 #[allow(dead_code)]
 fn __at_len(v: &serde_json::Value) -> i32 {
@@ -10298,12 +10435,35 @@ fn __at_slice_v(v: &serde_json::Value, a: i32, b: i32) -> String {
 fn __at_slice(s: &str, a: i32, b: i32) -> String {
     s.chars().skip(a.max(0) as usize).take((b - a).max(0) as usize).collect()
 }
-#[allow(dead_code)]
-fn __at_str(v: &serde_json::Value) -> String {
-    match v.as_str() {
-        Some(s) => s.to_string(),
-        None => v.to_string(),
+trait __AtStrValue {
+    fn __at_str_value(&self) -> String;
+}
+impl __AtStrValue for serde_json::Value {
+    fn __at_str_value(&self) -> String {
+        match self.as_str() {
+            Some(s) => s.to_string(),
+            None => self.to_string(),
+        }
     }
+}
+impl __AtStrValue for String {
+    fn __at_str_value(&self) -> String {
+        self.clone()
+    }
+}
+impl __AtStrValue for str {
+    fn __at_str_value(&self) -> String {
+        self.to_string()
+    }
+}
+impl<T: __AtStrValue + ?Sized> __AtStrValue for &T {
+    fn __at_str_value(&self) -> String {
+        (**self).__at_str_value()
+    }
+}
+#[allow(dead_code)]
+fn __at_str<T: __AtStrValue + ?Sized>(v: &T) -> String {
+    v.__at_str_value()
 }
 #[allow(dead_code)]
 fn __at_lower(v: &serde_json::Value) -> String {
@@ -10564,6 +10724,14 @@ fn type_to_rust_str(ty: &auto_ui_dialect::ir::Type) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn at_num_shim_accepts_typed_array_elements_and_json_values() {
+        let shim = super::AT_BUILTIN_METHOD_SHIMS;
+        assert!(shim.contains("impl __AtNumValue for i32"), "{shim}");
+        assert!(shim.contains("impl __AtNumValue for serde_json::Value"), "{shim}");
+        assert!(shim.contains("fn __at_num<T: __AtNumValue + ?Sized>"), "{shim}");
+    }
+
     /// PLAN-980 RUST：交付投影剥 dev-only 跨仓依赖（DIALECT 批 ace-core
     /// dev-dep 越根致交付生成具名拒的回归面）。原形剥除、投影形幂等。
     #[test]
