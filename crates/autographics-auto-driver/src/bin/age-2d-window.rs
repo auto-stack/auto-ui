@@ -127,7 +127,7 @@ fn run_headless_with_session(mut session: Window2dSession, args: &CliArgs) -> Re
     fs::write(&report_path, &report_json)
         .map_err(|e| format!("write report {}: {e}", report_path.display()))?;
     println!("{report_json}");
-    finish_fixed(&session, args)
+    finish_fixed(&mut session, args)
 }
 
 fn write_json(path: &std::path::Path, data: &impl serde::Serialize) -> Result<(), String> {
@@ -138,7 +138,7 @@ fn write_json(path: &std::path::Path, data: &impl serde::Serialize) -> Result<()
     fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-fn finish_fixed(session: &Window2dSession, args: &CliArgs) -> Result<(), String> {
+fn finish_fixed(session: &mut Window2dSession, args: &CliArgs) -> Result<(), String> {
     if let Some(fixed) = session.fixed_report() {
         if let Some(path) = &args.record {
             if !fixed.error.as_ref().is_some_and(|e| e.hook == "input") {
@@ -154,6 +154,7 @@ fn finish_fixed(session: &Window2dSession, args: &CliArgs) -> Result<(), String>
                 if session.has_world_input() {
                     let c = &session.cam;
                     report["camera_rect"] = serde_json::json!([c.left, c.top, c.width, c.height]);
+                    if let Some(hud) = session.builder_view()? { report["builder"] = serde_json::json!(hud); }
                 }
                 write_json(path, &report)?;
             }
@@ -547,7 +548,7 @@ fn main() {
             fault_shown: false,
         };
         event_loop.run_app(&mut app).expect("run_app");
-        if let Err(e) = finish_fixed(&app.session, &args) {
+        if let Err(e) = finish_fixed(&mut app.session, &args) {
             eprintln!("error: {e}");
             std::process::exit(1);
         }

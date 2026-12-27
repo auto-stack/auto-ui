@@ -1,8 +1,9 @@
 //! Opt-in presentation controller. Only released construction anchors enter the simulation.
+use super::super::builder_hud;
 use super::super::{
     compute_stretch_viewport, frame_uv, TileMapV2Camera, Window2dSession, WorldDisplayConfig,
 };
-use super::{FixedCommand, FixedSimulation, Input};
+use super::{builder::Builder, BuilderConfig, FixedCommand, FixedSimulation, Input, State};
 use agp::gameplay2d::{ControlKind2d, UiRect2d};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -17,6 +18,7 @@ pub struct WorldInputConfig {
     pub min_zoom: f32,
     pub max_zoom: f32,
     pub display: Option<WorldDisplayConfig>,
+    pub builder: Option<BuilderConfig>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -68,6 +70,7 @@ impl Stroke {
 
 pub(super) struct WorldController {
     pub(super) config: WorldInputConfig,
+    pub(super) builder: Option<Builder>,
     zoom: f32,
     pointer: Option<[f32; 2]>,
     pan: Option<[f32; 2]>,
@@ -75,7 +78,11 @@ pub(super) struct WorldController {
 }
 
 impl WorldController {
-    pub(super) fn new(config: &WorldInputConfig, commands: &[String]) -> Result<Self, String> {
+    pub(super) fn new(
+        config: &WorldInputConfig,
+        commands: &[String],
+        initial: &State,
+    ) -> Result<Self, String> {
         let [l, t, r, b] = config.bounds;
         let [w, h] = config.footprint;
         if l < -128
@@ -101,6 +108,11 @@ impl WorldController {
         }
         Ok(Self {
             config: config.clone(),
+            builder: config
+                .builder
+                .as_ref()
+                .map(|spec| Builder::new(spec, config, commands, initial))
+                .transpose()?,
             zoom: 1.0,
             pointer: None,
             pan: None,
@@ -115,6 +127,11 @@ impl WorldController {
     pub(super) fn cancel(&mut self, leave: bool) {
         self.stroke = Stroke::default();
         self.pan = None;
+        if let Some(b) = &mut self.builder {
+            b.hover_cell = None;
+            b.outside = false;
+            b.hovered = None;
+        }
         if leave {
             self.pointer = None;
         }
@@ -150,31 +167,54 @@ impl WorldController {
 }
 
 impl FixedSimulation {
+    pub(super) fn stroke_command(
+        &self,
+        action: &str,
+        index: usize,
+        [x, y]: [i32; 2],
+    ) -> Result<FixedCommand, String> {
+        Ok(FixedCommand {
+            session: self.schedule.session,
+            target_tick: self
+                .schedule
+                .clock
+                .tick()
+                .checked_add(1)
+                .ok_or("world tick overflow")?,
+            seq: self
+                .schedule
+                .last_seq
+                .checked_add(index as u64 + 1)
+                .ok_or("world sequence overflow")?,
+            action: action.to_string(),
+            arg: Some((y + 128) * 256 + x + 128),
+        })
+    }
     fn send_stroke(&mut self) -> Result<(), String> {
-        let control = self.world.as_mut().unwrap();
-        let stroke = std::mem::take(&mut control.stroke);
-        if stroke.anchors.is_empty() {
+        let control = self.world.as_ref().unwrap();
+        if control.stroke.anchors.is_empty() {
             return Ok(());
         }
         let action = control.config.command.clone();
-        let session = self.schedule.session;
-        let target_tick = self
-            .schedule
-            .clock
-            .tick()
-            .checked_add(1)
-            .ok_or("world tick overflow")?;
-        let seq = self.schedule.last_seq;
-        seq.checked_add(stroke.anchors.len() as u64)
+        let remove = control
+            .builder
+            .as_ref()
+            .is_some_and(|b| b.selected == b.cards.len());
+        let anchors = if remove {
+            let cells = self.removal_cells();
+            self.world.as_mut().unwrap().cancel(false);
+            cells?
+        } else {
+            std::mem::take(&mut self.world.as_mut().unwrap().stroke).anchors
+        };
+        // Reserve the sequence range before enqueuing the first command.
+        self.schedule
+            .last_seq
+            .checked_add(anchors.len() as u64)
             .ok_or("world sequence overflow")?;
-        for (i, [x, y]) in stroke.anchors.into_iter().enumerate() {
-            self.submit(Input::QueueCommand(FixedCommand {
-                session,
-                target_tick,
-                seq: seq + i as u64 + 1,
-                action: action.clone(),
-                arg: Some((y + 128) * 256 + x + 128),
-            }))?;
+        for cell in anchors {
+            let cmd = self.stroke_command(&action, 0, cell)?;
+            self.submit(Input::QueueCommand(cmd))?;
         }
         Ok(())
     }
@@ -221,10 +261,20 @@ impl Window2dSession {
         .render_rect_px;
         let l = (x / w).max(0.0);
         let t = (y / h).max(0.0);
+        let edge = if self
+            .fixed
+            .as_ref()
+            .and_then(|f| f.world.as_ref())
+            .is_some_and(|c| c.builder.is_some())
+        {
+            1.0 - builder_hud::sidebar_width(self.viewport) / w
+        } else {
+            1.0
+        };
         [
             l,
             t,
-            ((x + rw) / w).min(1.0) - l,
+            (((x + rw) / w).min(edge) - l).max(0.0),
             ((y + rh) / h).min(1.0) - t,
         ]
     }
@@ -256,7 +306,14 @@ impl Window2dSession {
                 .atlas_images
                 .get(&display.atlas)
                 .ok_or_else(|| format!("unknown world display atlas {}", display.atlas))?;
-            for rect in [display.built_rect, display.preview_rect] {
+            let tools = world
+                .builder
+                .iter()
+                .flat_map(|b| b.cards.iter().map(|c| c.rect));
+            for rect in [display.built_rect, display.preview_rect]
+                .into_iter()
+                .chain(tools)
+            {
                 frame_uv(rect, image.width, image.height, false)
                     .map_err(|e| format!("world display: {e}"))?;
             }
@@ -359,8 +416,13 @@ impl Window2dSession {
             self.stretch_aspect,
         )
         .render_rect_px;
-        if !(l.max(0.0)..(l + rw).min(w)).contains(&px[0])
-            || !(t.max(0.0)..(t + rh).min(h)).contains(&px[1])
+        // The builder overlay uses physical pixels, including letterbox margins.
+        let rail = world.builder.is_some()
+            && (w - builder_hud::sidebar_width(self.viewport)..w).contains(&px[0])
+            && (0.0..h).contains(&px[1]);
+        if !rail
+            && (!(l.max(0.0)..(l + rw).min(w)).contains(&px[0])
+                || !(t.max(0.0)..(t + rh).min(h)).contains(&px[1]))
         {
             world.cancel(false);
             return Ok(());
@@ -388,6 +450,20 @@ impl Window2dSession {
         let f = self.fixed.as_mut().unwrap();
         f.check_running()?;
         let world = f.world.as_mut().unwrap();
+        if let Some(b) = &mut world.builder {
+            b.hovered = None;
+            if rail {
+                let button = builder_hud::hit(self.viewport, px, b.cards.len());
+                world.cancel(false);
+                if matches!(event, LeftDown) {
+                    if let Some(index) = button {
+                        world.select_tool(index);
+                    }
+                }
+                world.builder.as_mut().unwrap().hovered = button;
+                return Ok(());
+            }
+        }
         let grid = self.map.projection();
         let tile = [grid.tile_w, grid.tile_h];
         let cam = &mut self.cam;
@@ -419,7 +495,18 @@ impl Window2dSession {
                     cam.top = point[1] - uv[1] * cam.height;
                     world.zoom = zoom;
                     world.clamp(cam, tile, visible);
+                    if world.builder.is_some() {
+                        return self.world_pointer(Move { position: px });
+                    }
                 }
+            }
+            Move { .. } if world.stroke.anchors.is_empty() && world.builder.is_some() => {
+                let [x, y] = grid.world_to_cell(point[0], point[1], 0.0);
+                let [l, t, r, b] = world.config.bounds;
+                let builder = world.builder.as_mut().unwrap();
+                builder.outside = !(l..r).contains(&x) || !(t..b).contains(&y);
+                builder.hover_cell = (!builder.outside).then_some([x, y]);
+                builder.last = None;
             }
             LeftDown | Move { .. } if world.pan.is_none() => {
                 if matches!(event, LeftDown) {
@@ -431,6 +518,9 @@ impl Window2dSession {
                 let [l, t, r, b] = world.config.bounds;
                 if !(l..r).contains(&x) || !(t..b).contains(&y) {
                     world.cancel(false);
+                    if let Some(builder) = &mut world.builder {
+                        builder.outside = true;
+                    }
                 } else {
                     world.stroke.extend([x, y], world.config.footprint);
                 }

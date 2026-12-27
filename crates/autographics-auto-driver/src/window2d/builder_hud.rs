@@ -304,7 +304,7 @@ impl Rail<'_> {
         };
         self.block(5., y, WIDTH - 5., 136., INSET);
         self.block(5., y, WIDTH - 5., 1., EDGE);
-        let label = if hud.total == 0 && hud.reason.is_some() {
+        let label = if hud.total == 0 && hud.reason.is_some() && hud.reason != Some(2) {
             "LAST ACTION"
         } else if remove {
             "REMOVABLE"
