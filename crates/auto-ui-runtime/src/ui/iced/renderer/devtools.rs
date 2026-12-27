@@ -1158,6 +1158,8 @@ pub(crate) fn is_global_shortcut_when_captured(shortcut: &str) -> bool {
             | "Alt+J"
             | "Ctrl+Alt+ArrowUp"
             | "Ctrl+Alt+ArrowDown"
+            | "Ctrl+Alt+ArrowLeft"
+            | "Ctrl+Alt+ArrowRight"
             | "Ctrl+Alt+Shift+ArrowUp"
             | "Ctrl+Alt+Shift+ArrowDown"
             | "Ctrl+Alt+Shift+ArrowLeft"
@@ -1391,6 +1393,30 @@ fn m7_line_edit_shortcuts_and_shifted_punctuation() {
     for sc in [
         "Ctrl+/", "Ctrl+[", "Ctrl+]", "Alt+ArrowUp", "Alt+ArrowDown",
         "Alt+Shift+ArrowDown", "Ctrl+Shift+\\", "Ctrl+Shift+[", "Ctrl+Shift+]",
+    ] {
+        assert!(is_global_shortcut_when_captured(sc), "missing global shortcut: {sc}");
+    }
+}
+
+#[test]
+fn test_plan043_split_pane_global_shortcuts() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::ArrowLeft), ctrl_alt).as_deref(),
+        Some("Ctrl+Alt+ArrowLeft")
+    );
+    assert_eq!(
+        component_shortcut_key(Key::Named(Named::ArrowRight), ctrl_alt).as_deref(),
+        Some("Ctrl+Alt+ArrowRight")
+    );
+    for sc in [
+        "Ctrl+1",
+        "Ctrl+2",
+        "Ctrl+\\",
+        "F6",
+        "Ctrl+Alt+ArrowLeft",
+        "Ctrl+Alt+ArrowRight",
     ] {
         assert!(is_global_shortcut_when_captured(sc), "missing global shortcut: {sc}");
     }
