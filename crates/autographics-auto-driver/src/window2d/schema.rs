@@ -244,6 +244,9 @@ pub struct NodeScript2dBinding {
     pub on_signal: Option<String>,
     #[serde(default)]
     pub on_ui_action: Option<String>,
+    /// Receives `event=tile_click:X,Y;` for unhandled clicks on the map grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_tile_click: Option<String>,
     #[serde(default)]
     pub on_interact: Option<String>,
     #[serde(default)]

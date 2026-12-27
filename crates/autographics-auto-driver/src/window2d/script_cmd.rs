@@ -2172,6 +2172,7 @@ impl Window2dSession {
                 "update" => binding.on_update.as_ref(),
                 "signal" => binding.on_signal.as_ref(),
                 "ui_action" => binding.on_ui_action.as_ref(),
+                "tile_click" => binding.on_tile_click.as_ref(),
                 "interact" => binding.on_interact.as_ref(),
                 "timer" => binding.on_timer.as_ref(),
                 "area_enter" => binding.on_area_enter.as_ref(),

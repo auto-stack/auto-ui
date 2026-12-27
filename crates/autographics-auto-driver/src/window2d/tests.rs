@@ -3571,6 +3571,57 @@ fn write_p10_meadow(dir: &Path) {
 }
 
 #[test]
+fn tile_click_routes_visible_grid_cells_after_ui() {
+    let dir = std::env::temp_dir().join(format!("age_tile_click_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    write_p10_meadow(&dir);
+    fs::write(dir.join("pick.at"), r#"
+pub fn pick(ctx str) str {
+    if ctx.contains("event=tile_click:2,3;") { return "kv_add|picked|1" }
+    return "kv_add|unexpected|1"
+}
+"#).unwrap();
+    let project = serde_json::json!({
+        "schema": "age.game2d/2", "title": "Pick", "tilemap": "map.json",
+        "viewport": [800,600], "base_viewport": [600,600],
+        "stretch_mode": "canvas_items", "stretch_aspect": "keep",
+        "camera": {"left": 1.0, "top": 1.0, "width": 8.0, "height": 6.0},
+        "player": {"spawn": [4,3], "atlas": "a", "rect": [0,0,16,16],
+            "size": [1,1], "radius": 0.25, "speed": 1, "jump_impulse": 1},
+        "ui_tree": {"skin": {"modals": ["dialog"]}, "root": {
+            "id": "root", "anchor": "full_rect", "kind": {"type":"panel"},
+            "children": [
+                {"id": "button", "anchor": "center", "min_size": [80,40], "focus_mode": "all",
+                    "kind": {"type":"button", "label": "Menu", "action_id": "menu"}},
+                {"id": "dialog", "visible": false, "kind": {"type":"panel"}}
+            ]
+        }},
+        "auto_scripts": {"node_scripts": [
+            {"node_name":"Map", "script":"pick.at", "on_tile_click":"pick"}
+        ]}
+    });
+    fs::write(dir.join("project.json"), serde_json::to_vec(&project).unwrap()).unwrap();
+    let mut s = Window2dSession::load(&dir).unwrap();
+    let px = [120.0, 240.0];
+    assert_eq!(s.ui_click(px).unwrap(), None);
+    assert_eq!(s.ui_click_controls(px).unwrap(), None);
+    assert_eq!(s.script_kv["picked"], "1");
+    assert_eq!(s.ui_click([400.0, 300.0]).unwrap().as_deref(), Some("menu"));
+    for outside in [[99.0, 240.0], [700.0, 240.0], [120.0, -1.0], [120.0, 600.0]] {
+        s.ui_click(outside).unwrap();
+    }
+    s.ui_tree.as_mut().unwrap().set_visible("dialog", true);
+    s.ui_click(px).unwrap();
+    s.ui_tree = None;
+    s.map.clear_tile(0, 2, 3).unwrap();
+    s.ui_click(px).unwrap();
+    assert_eq!(s.script_kv["picked"], "1");
+    assert!(!s.script_kv.contains_key("unexpected"));
+    assert_eq!(s.ui_actions_triggered, ["menu"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn environment_zone_brush_round_trip_and_wind_on_gpu() {
     let dir = std::env::temp_dir().join(format!("age_meadow_zones_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

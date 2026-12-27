@@ -171,7 +171,7 @@ impl ApplicationHandler for Window2dApp {
                         .and_then(|t| t.focused_id.as_deref())
                         .is_some_and(|id| id.starts_with("bag_") || id.starts_with("hotbar_"))
                     {
-                        let _ = self.session.ui_click(self.cursor_pos);
+                        let _ = self.session.ui_click_controls(self.cursor_pos);
                     }
                 }
                 if self.session.fishing.phase != agp::gameplay2d::FishingPhase::Idle {
