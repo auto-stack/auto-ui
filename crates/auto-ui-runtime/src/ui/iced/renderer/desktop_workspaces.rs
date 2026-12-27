@@ -419,6 +419,9 @@ impl DesktopHostState {
         self.cancel_capture();
         self.ws.current = id;
         self.ws.show_desktop = show_desktop;
+        self.grid
+            .sync_context(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+        self.push_desktop_surface();
         self.sync_shell_projection(false);
     }
 

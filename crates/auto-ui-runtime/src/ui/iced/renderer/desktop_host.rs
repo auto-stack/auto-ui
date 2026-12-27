@@ -58,6 +58,10 @@ use crate::AppResult;
 mod desktop_wallpaper;
 use desktop_wallpaper::WallpaperPicker;
 
+#[path = "desktop_grid.rs"]
+mod desktop_grid;
+use desktop_grid::DesktopGridState;
+
 // Shell h-14 is a startup hint only. Its projector insets the whole row.
 const SHELL_BAND_H: f32 = 56.0;
 const BG_WID: u64 = 1;
@@ -83,6 +87,10 @@ pub(super) enum DesktopHostMsg {
     PickWallpaper(usize),
     DismissPicker,
     PickerInterior,
+    EditCommit,
+    EditCancel,
+    EditUndo,
+    EditRedo,
     Focus(bool),
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     KeysReleasedAway(u64, BTreeSet<u64>),
@@ -124,6 +132,15 @@ pub(crate) enum DesktopBusCmd {
     Chrome(bool),
     Switcher,
     NotesClose,
+    DesktopEditToggle,
+    DesktopEditCommit,
+    DesktopEditCancel,
+    DesktopEditUndo,
+    DesktopEditRedo,
+    DesktopIconDragStart(String),
+    DesktopIconDropAt(String),
+    DesktopIconRemove(String),
+    DesktopIconsReset,
     Other,
 }
 
@@ -144,6 +161,12 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         "show_desktop" => return DesktopBusCmd::ShowDesktop(true),
         "showdesk_return" => return DesktopBusCmd::ShowDesktop(false),
         "notes_close" => return DesktopBusCmd::NotesClose,
+        "desktop_edit_toggle" => return DesktopBusCmd::DesktopEditToggle,
+        "desktop_edit_commit" => return DesktopBusCmd::DesktopEditCommit,
+        "desktop_edit_cancel" => return DesktopBusCmd::DesktopEditCancel,
+        "desktop_edit_undo" => return DesktopBusCmd::DesktopEditUndo,
+        "desktop_edit_redo" => return DesktopBusCmd::DesktopEditRedo,
+        "desktop_icons_reset" => return DesktopBusCmd::DesktopIconsReset,
         _ => {}
     }
     if let Some(ws) = record.strip_prefix("workspace\t") {
@@ -190,6 +213,15 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             DesktopBusCmd::LayoutToggle(kind.to_string())
         }
         (Some("open_settings"), _) => DesktopBusCmd::OpenSettings,
+        (Some("desktop_icon_drag_start"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::DesktopIconDragStart(id.to_string())
+        }
+        (Some("desktop_icon_drop_at"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::DesktopIconDropAt(id.to_string())
+        }
+        (Some("desktop_icon_remove"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::DesktopIconRemove(id.to_string())
+        }
         _ => DesktopBusCmd::Other,
     }
 }
@@ -440,6 +472,7 @@ pub(crate) struct DesktopHostState {
     widgets: Vec<DashboardFace>,
     /// Wallpaper image shown under the desktop face (`None` = solid colour).
     wallpaper: Option<String>,
+    grid: DesktopGridState,
     picker: Option<WallpaperPicker>,
     picker_pending: bool,
     context_pending: bool,
@@ -501,6 +534,7 @@ impl DesktopHostState {
         if let Some(path) = wallpaper.as_deref() {
             eprintln!("[session] wallpaper: {path}");
         }
+        let grid = DesktopGridState::boot(viewport, 1.0, &config, &registry, &widgets);
         crate::syslog!(
             crate::ui::syslog::SyslogLevel::Info,
             "host",
@@ -568,6 +602,7 @@ impl DesktopHostState {
             layout: String::new(),
             widgets,
             wallpaper,
+            grid,
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -642,9 +677,16 @@ impl DesktopHostState {
                     let changed = (self.viewport.width - w).abs() > 0.5
                         || (self.viewport.height - h).abs() > 0.5;
                     self.viewport = Size::new(w, h);
+                    self.grid.sync_viewport(
+                        self.viewport,
+                        self.scale,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                    );
                     self.fit_windows();
                     if changed {
                         self.resize_shell();
+                        self.push_desktop_surface();
                     }
                     return self
                         .window_id
@@ -657,6 +699,12 @@ impl DesktopHostState {
             DesktopHostMsg::Scale(scale) => {
                 eprintln!("[session] window scale factor {scale}");
                 self.scale = scale;
+                self.grid.sync_viewport(
+                    self.viewport,
+                    self.scale,
+                    self.ws.current,
+                    &self.config.wallpaper_path,
+                );
                 for window in self.spawned.iter_mut().filter_map(|s| s.window.as_mut()) {
                     window.send_scale(scale);
                 }
@@ -665,6 +713,7 @@ impl DesktopHostState {
             DesktopHostMsg::Focus(active) => {
                 if !active {
                     self.cancel_capture();
+                    self.grid.on_focus_loss();
                     self.modifiers = 0;
                 }
                 let keys = self.ws.set_host_focus(active, self.window_id);
@@ -677,6 +726,15 @@ impl DesktopHostState {
                 return Task::none();
             }
             DesktopHostMsg::Keyboard(kb) => {
+                if self.grid.handle_key(
+                    &kb,
+                    self.ws.current,
+                    &self.config.wallpaper_path,
+                    self.trace_ux,
+                ) {
+                    self.push_desktop_surface();
+                    return self.sync_focused_ime();
+                }
                 self.keyboard(&kb);
                 return self.sync_focused_ime();
             }
@@ -688,12 +746,45 @@ impl DesktopHostState {
                 }
             }
             DesktopHostMsg::PickerInterior => {}
+            DesktopHostMsg::EditCommit => {
+                self.grid
+                    .commit_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::EditCancel => {
+                self.grid
+                    .cancel_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::EditUndo => {
+                self.grid
+                    .undo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::EditRedo => {
+                self.grid
+                    .redo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                self.push_desktop_surface();
+                return self.sync_focused_ime();
+            }
             DesktopHostMsg::Live(input) => {
                 self.live(&input);
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::PointerMoved(x, y) => {
                 self.cursor = (x, y);
+                if self.grid.has_active_drag() {
+                    let _ = self.grid.update_drag_pointer(
+                        x,
+                        y,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                        self.trace_ux,
+                    );
+                }
                 if self.pointer(None) {
                     return Task::none();
                 }
@@ -712,6 +803,16 @@ impl DesktopHostState {
                 }
                 if matches!(button, MouseButton::Left) {
                     if let Some(id) = self.dashboard_card_at(self.cursor.0, self.cursor.1) {
+                        if self.grid.is_editing() {
+                            self.grid.record_suppressed_business_click(
+                                &id,
+                                self.ws.current,
+                                &self.config.wallpaper_path,
+                                self.trace_ux,
+                            );
+                            self.ws.consume_release(button);
+                            return self.sync_focused_ime();
+                        }
                         self.dismiss_panel();
                         self.launch_or_activate(&id);
                         self.ws.consume_release(button);
@@ -910,6 +1011,14 @@ impl DesktopHostState {
         let requested = !next.wallpaper_request.is_empty()
             && next.wallpaper_request != self.config.wallpaper_request;
         self.config = next;
+        if changed {
+            self.grid.sync_context(
+                self.ws.current,
+                &self.config.wallpaper_path,
+                self.trace_ux,
+            );
+            self.push_desktop_surface();
+        }
         if requested {
             self.open_picker();
         }
@@ -1221,16 +1330,27 @@ impl DesktopHostState {
     /// declares a mini view. The mini-session host is retired, so a card shows
     /// the app's state (running or placeholder) and opens the app on click.
     fn dashboard_faces(&self) -> Vec<DashboardFace> {
+        let migrated = self.grid.migrated_widget_spans();
         self.widgets
             .iter()
-            .map(|w| DashboardFace {
-                status: if self.spawned.iter().any(|s| s.record.app == w.id) {
-                    "running"
+            .filter_map(|w| {
+                let span = if let Some(ref map) = migrated {
+                    let s = map.get(&w.id)?;
+                    s.to_string()
                 } else {
-                    "placeholder"
-                }
-                .to_string(),
-                ..w.clone()
+                    let parsed = w.span.parse::<usize>().unwrap_or(2);
+                    if parsed == 3 { "3" } else { "2" }.to_string()
+                };
+                Some(DashboardFace {
+                    status: if self.spawned.iter().any(|s| s.record.app == w.id) {
+                        "running"
+                    } else {
+                        "placeholder"
+                    }
+                    .to_string(),
+                    span,
+                    ..w.clone()
+                })
             })
             .collect()
     }
@@ -1367,37 +1487,25 @@ impl DesktopHostState {
     /// from the retired interpreted desktop host (`build_desktop_surface_snapshot`
     /// and `desktop_icon_cells`).
     fn desktop_surface_snapshot(&self) -> DesktopSurfaceSnapshot {
-        let hidden = load_desktop_id_list("shell.desktop.hidden");
-        let order = load_desktop_id_list("shell.desktop.icons");
-        let entry = |id: &str| self.registry.iter().find(|e| e.id == id);
-        let icons: Vec<DesktopIconEntry> = order
-            .iter()
-            .filter(|id| !hidden.contains(id))
-            .map(|id| DesktopIconEntry {
-                id: id.clone(),
-                icon: entry(id)
-                    .map(|e| e.icon.clone())
-                    .unwrap_or_else(|| "app-window".to_string()),
-                label: entry(id)
-                    .map(|e| e.display_title().to_string())
-                    .unwrap_or_else(|| id.clone()),
-                src: "custom".to_string(),
-                color: badge_color_for(id).to_string(),
-            })
-            .collect();
+        // PLAN-118 (UX-02): Unified grid (`self.grid` / `desktop-layout.json`)
+        // is the single source of truth for visible icons, positions, hidden
+        // exclusions, and edit-mode state. Legacy `desktop-storage.json` is
+        // only read once at boot migration, never during live rendering.
+        let (icons, cells, cell_ids, cell_cs, cell_rs, hidden, grid_fp) =
+            self.grid.build_surface_cells(&self.registry);
         let wallpaper = self.config.wallpaper_path.as_str();
-        let layout_key = wallpaper_layout_key_for(wallpaper);
-        let positions = load_desktop_positions_for(layout_key.as_deref());
-        // Rows follow the viewport height above the shell band (80 px per row).
-        let rows = ((self.window_area().height / 80.0).floor() as usize).clamp(4, 24);
-        let (cells, cell_ids, cell_cs, cell_rs) =
-            desktop_icon_cells(&order, &hidden, &self.registry, &positions, rows);
-        let running_csv = self.running_csv();
+        let base_running = self.running_csv();
+        let running_csv = if self.grid.is_editing() {
+            format!("{base_running}__editing__,")
+        } else {
+            base_running
+        };
         let bg = if wallpaper.starts_with('#') {
             format!("bg-[{wallpaper}]")
         } else {
             String::new()
         };
+        let fp = format!("{running_csv}|{grid_fp}|{bg}");
         DesktopSurfaceSnapshot {
             icons,
             cells,
@@ -1406,10 +1514,10 @@ impl DesktopHostState {
             cell_rs,
             bg,
             label_dark: wallpaper_luma_dark(wallpaper).unwrap_or(self.config.dark_theme),
-            hidden: hidden.join(","),
-            running_csv: running_csv.clone(),
+            hidden,
+            running_csv,
             events: Vec::new(),
-            fp: running_csv,
+            fp,
         }
     }
 
@@ -1503,8 +1611,18 @@ impl DesktopHostState {
                     }
                 }
                 DesktopBusCmd::Activate(id) => {
-                    let (status, detail) = self.launch_or_activate(&id);
-                    self.launcher_receipt(&id, status, &detail, None);
+                    if source == BG_WID && self.grid.is_editing() {
+                        self.grid.record_suppressed_business_click(
+                            &id,
+                            self.ws.current,
+                            &self.config.wallpaper_path,
+                            self.trace_ux,
+                        );
+                        self.push_desktop_surface();
+                    } else {
+                        let (status, detail) = self.launch_or_activate(&id);
+                        self.launcher_receipt(&id, status, &detail, None);
+                    }
                 }
                 DesktopBusCmd::FocusWid(wid) => {
                     self.raise_slot(wid);
@@ -1560,7 +1678,70 @@ impl DesktopHostState {
                     should_shutdown = true;
                 }
                 DesktopBusCmd::WallpaperPick if source == BG_WID => self.open_picker(),
-                DesktopBusCmd::WallpaperPick | DesktopBusCmd::Other => {}
+                DesktopBusCmd::DesktopEditToggle => {
+                    self.grid
+                        .toggle_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditCommit => {
+                    self.grid
+                        .commit_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditCancel => {
+                    self.grid
+                        .cancel_edit(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditUndo => {
+                    self.grid
+                        .undo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopEditRedo => {
+                    self.grid
+                        .redo(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopIconDragStart(id) if source == BG_WID => {
+                    self.grid.begin_drag(id, self.cursor.0, self.cursor.1);
+                }
+                DesktopBusCmd::DesktopIconDropAt(id) if source == BG_WID => {
+                    if self.grid.drop_at(
+                        &id,
+                        self.cursor.0,
+                        self.cursor.1,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                        self.trace_ux,
+                    ) {
+                        self.push_desktop_surface();
+                    }
+                }
+                DesktopBusCmd::DesktopIconRemove(id) if source == BG_WID => {
+                    self.grid.remove_shortcut_reference(
+                        &id,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                        self.trace_ux,
+                    );
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::DesktopIconsReset if source == BG_WID => {
+                    self.grid.reset_hidden_shortcuts(
+                        &self.registry,
+                        self.ws.current,
+                        &self.config.wallpaper_path,
+                        self.trace_ux,
+                    );
+                    self.push_desktop_surface();
+                }
+                DesktopBusCmd::WallpaperPick
+                | DesktopBusCmd::DesktopIconDragStart(_)
+                | DesktopBusCmd::DesktopIconDropAt(_)
+                | DesktopBusCmd::DesktopIconRemove(_)
+                | DesktopBusCmd::DesktopIconsReset
+                | DesktopBusCmd::Other => {}
             }
         }
         (should_shutdown, any_frame)
@@ -2443,6 +2624,12 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
             layers.push(drawlist_element(&icons));
         }
     }
+    if let Some(grid_objs) = state
+        .grid
+        .desktop_objects_view(&state.registry, state.config.dark_theme)
+    {
+        layers.push(grid_objs);
+    }
     state.window_layers(&mut layers);
     if let Some(conn) = &state.shell {
         if let Some(chrome_list) = conn.face_drawlist(CHROME_WID) {
@@ -2500,6 +2687,9 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         layers.push(rqhost::ime_listener(state.focused_ime_request()));
     }
 
+    if let Some(grid_overlay) = state.grid.overlay_view() {
+        layers.push(grid_overlay);
+    }
     if let Some(picker) = &state.picker {
         layers.push(picker.view(state.wallpaper.as_deref(), state.viewport.width));
     }
@@ -2586,6 +2776,7 @@ impl DesktopHostState {
             layout: String::new(),
             widgets: Vec::new(),
             wallpaper: None,
+            grid: DesktopGridState::for_test(Size::new(1280., 800.)),
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -2870,6 +3061,183 @@ mod tests {
             parse_desktop_bus_cmd("dashboard_close"),
             DesktopBusCmd::DashboardClose
         );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_toggle"),
+            DesktopBusCmd::DesktopEditToggle
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_commit"),
+            DesktopBusCmd::DesktopEditCommit
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_cancel"),
+            DesktopBusCmd::DesktopEditCancel
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_undo"),
+            DesktopBusCmd::DesktopEditUndo
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_edit_redo"),
+            DesktopBusCmd::DesktopEditRedo
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_icon_drag_start\t015-notes"),
+            DesktopBusCmd::DesktopIconDragStart("015-notes".to_string())
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_icon_drop_at\t015-notes"),
+            DesktopBusCmd::DesktopIconDropAt("015-notes".to_string())
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_icon_remove\t015-notes"),
+            DesktopBusCmd::DesktopIconRemove("015-notes".to_string())
+        );
+        assert_eq!(
+            parse_desktop_bus_cmd("desktop_icons_reset"),
+            DesktopBusCmd::DesktopIconsReset
+        );
+    }
+
+    #[test]
+    fn grid_state_live_surface_drag_ghost_showcases_and_context_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_dir = tmp.path().join("Desktop");
+        let docs_dir = tmp.path().join("Docs");
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(docs_dir.join("readme.md"), b"hello").unwrap();
+
+        let mut grid = DesktopGridState::for_test(Size::new(1280.0, 800.0));
+        grid.store = Some(crate::ui::desktop_layout::LayoutStore::new(
+            tmp.path().join("desktop-layout.json"),
+        ));
+        grid.doc = crate::ui::desktop_layout::DesktopLayoutDoc::default();
+        let k1 = grid.active_key(1, "");
+        grid.doc.ensure_sheet(&k1, None);
+        let oid_a = "shortcut:011-calculator".to_string();
+        grid.doc.objects.insert(
+            oid_a.clone(),
+            crate::ui::desktop_layout::DesktopObject {
+                id: oid_a.clone(),
+                kind: crate::ui::desktop_layout::ObjectKind::Shortcut,
+                source_ref: "011-calculator".into(),
+                instance_id: "i1".into(),
+                config: crate::ui::desktop_layout::ObjectConfig {
+                    title: "Calc".into(),
+                    bounds: crate::ui::desktop_layout::SpanBounds::shortcut(),
+                    ..Default::default()
+                },
+                grant_ref: None,
+                all_workspaces: false,
+            },
+        );
+        grid.doc
+            .sheets
+            .get_mut(&k1.encode())
+            .unwrap()
+            .placements
+            .push(crate::ui::desktop_layout::Placement {
+                object_id: oid_a.clone(),
+                col: 0,
+                row: 0,
+                w: 1,
+                h: 1,
+                locked: false,
+                collapsed: false,
+            });
+        grid.refresh_adapted(1, "");
+
+        // F-01: surface cells consume self.grid directly.
+        let (icons, cells, _, _, _, _, _) = grid.build_surface_cells(&[]);
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons[0].id, "011-calculator");
+        assert!(cells.iter().any(|c| !c.spacer && c.id == "011-calculator"));
+
+        // F-02: live PointerMoved 6px gate -> 5px no ghost, 6px+ spawns drag_preview.
+        grid.enter_edit(1, "", false);
+        let origin_x = grid.metrics.origin_x + 40.0;
+        let origin_y = grid.metrics.origin_y + 36.0;
+        grid.begin_drag("011-calculator".into(), origin_x, origin_y);
+        assert!(!grid.update_drag_pointer(origin_x + 5.0, origin_y, 1, "", false));
+        assert!(grid.drag_preview.is_none());
+        assert!(grid.update_drag_pointer(origin_x + 90.0, origin_y, 1, "", false));
+        assert!(grid.drag_preview.is_some());
+        assert!(grid.overlay_view().is_some());
+        assert!(grid.drop_at("011-calculator", origin_x + 90.0, origin_y, 1, "", false));
+        grid.commit_edit(1, "", false);
+        assert!(grid.doc.revision >= 1);
+
+        // F-02: remove shortcut reference updates grid without writing legacy storage.
+        grid.remove_shortcut_reference("011-calculator", 1, "", false);
+        let (icons_after, _, _, _, _, hidden_csv, _) = grid.build_surface_cells(&[]);
+        assert!(icons_after.is_empty());
+        assert_eq!(hidden_csv, "011-calculator");
+        grid.reset_hidden_shortcuts(&[], 1, "", false);
+        let (icons_restored, _, _, _, _, _, _) = grid.build_surface_cells(&[]);
+        assert_eq!(icons_restored.len(), 1);
+
+        // F-03: live AppShowcase + FolderShowcase (Seam B) + revoke.
+        let sc = grid
+            .create_app_showcase_live(
+                "Tools",
+                vec!["012-clock".into(), "013-todo".into()],
+                2,
+                0,
+                4,
+                4,
+                1,
+                "",
+                false,
+            )
+            .expect("create showcase");
+        assert!(grid.desktop_objects_view(&[], true).is_some());
+        assert!(grid.dissolve_showcase_live(&sc, 1, "", false));
+        let folder_oid = grid
+            .attach_folder_showcase_live(
+                "g-docs",
+                &docs_dir,
+                &desktop_dir,
+                "Docs",
+                4,
+                0,
+                4,
+                2,
+                1,
+                "",
+                false,
+            )
+            .expect("attach folder");
+        assert_eq!(folder_oid, "folder:g-docs");
+        assert!(grid.desktop_objects_view(&[], true).is_some());
+        assert!(grid.revoke_folder_grant_live("g-docs", 1, "", false));
+        assert_eq!(
+            grid.doc.folder_grants.get("g-docs").unwrap().status,
+            crate::ui::desktop_layout::FolderGrantStatus::Revoked
+        );
+
+        // F-04: sync_context inherits sheet once for workspace 2 / wallpaper B.
+        grid.sync_context(2, "/wp/b.png", false);
+        assert_eq!(grid.active_ws, 2);
+        assert_eq!(grid.active_wallpaper, "/wp/b.png");
+        assert!(!grid.adapted.visible.is_empty());
+
+        // R2-01: resize viewport (new output_profile) -> enter_edit preserves
+        // items via LayoutKey::decode fallback, and cancel_edit leaves
+        // `grid.doc.sheets` strictly unmodified.
+        let sheets_before = grid.doc.sheets.len();
+        let visible_before = grid.adapted.visible.len();
+        grid.sync_viewport(Size::new(1100.0, 700.0), 1.0, 2, "/wp/b.png");
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
+        grid.enter_edit(2, "/wp/b.png", false);
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
+        assert_eq!(grid.doc.sheets.len(), sheets_before);
+        grid.cancel_edit(2, "/wp/b.png", false);
+        assert_eq!(grid.doc.sheets.len(), sheets_before);
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
+        // Context sync on resized output also preserves all objects.
+        grid.sync_context(2, "/wp/b.png", false);
+        assert_eq!(grid.adapted.visible.len() + grid.adapted.staged.len(), visible_before);
     }
 
     #[test]

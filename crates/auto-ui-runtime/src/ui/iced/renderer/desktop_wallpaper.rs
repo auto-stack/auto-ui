@@ -49,6 +49,11 @@ impl DesktopHostState {
                 // Let the next poll read any external edit racing with the write.
                 self.config_mtime = None;
                 self.dismiss_panel();
+                self.grid.sync_context(
+                    self.ws.current,
+                    &self.config.wallpaper_path,
+                    self.trace_ux,
+                );
                 self.push_desktop_surface();
                 return;
             }
