@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use ace_av_core::age_gfx::{AgeGfxFault, AgeGfxHost, AgeGfxReturn};
 use ace_av_core::contract::Value;
-use ace_av_core::mir::{MirInstr, MirModule, MirType};
+use ace_av_core::mir::{CalleeRef, MirInstr, MirModule, MirType};
 use agp::assets::AssetSource;
 use agp::render2d::tileset::is_safe_relative;
 use sha2::{Digest, Sha256};
@@ -105,7 +105,15 @@ fn validate_entry(module: &MirModule, hook: &str) -> Result<(), String> {
             return Err(format!("forbidden import {}", import.symbol));
         }
     }
-    for func in &module.funcs {
+    // The compiler also links unused standard-library routines. Follow all
+    // reachable calls (including helper cycles), never only the entry body.
+    let mut seen = vec![false; module.funcs.len()];
+    let mut work = vec![module.entry];
+    while let Some(index) = work.pop() {
+        if std::mem::replace(&mut seen[index as usize], true) {
+            continue;
+        }
+        let func = &module.funcs[index as usize];
         for op in func.blocks.iter().flat_map(|block| &block.instrs) {
             use MirInstr::*;
             match op {
@@ -114,7 +122,10 @@ fn validate_entry(module: &MirModule, hook: &str) -> Result<(), String> {
                 | Bin { .. }
                 | Un { .. }
                 | Conv { .. }
-                | Call { .. }
+                | Call {
+                    callee: CalleeRef::Import(_),
+                    ..
+                }
                 | Clone { .. }
                 | Move { .. }
                 | View { .. }
@@ -135,6 +146,10 @@ fn validate_entry(module: &MirModule, hook: &str) -> Result<(), String> {
                 | CharToCodepoint { .. }
                 | CharFromCodepoint { .. }
                 | TextDisplay { .. } => {}
+                Call {
+                    callee: CalleeRef::Func(child),
+                    ..
+                } => work.push(*child),
                 _ => return Err(format!("forbidden operation in {}: {op:?}", func.name)),
             }
         }
