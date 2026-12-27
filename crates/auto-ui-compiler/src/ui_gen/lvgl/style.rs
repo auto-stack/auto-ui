@@ -93,6 +93,10 @@ pub fn style_str_to_lvgl_stmts(obj: &str, style_str: &str) -> Vec<String> {
                 stmts.push(format!("lv_obj_add_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
                 continue;
             }
+            "text-wrap" | "whitespace-normal" => {
+                stmts.push(format!("lv_label_set_long_mode({}, LV_LABEL_LONG_WRAP);", obj));
+                continue;
+            }
             _ => {}
         }
 

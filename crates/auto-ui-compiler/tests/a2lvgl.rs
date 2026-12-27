@@ -457,7 +457,7 @@ widget DataGallery {
     assert!(out.source.contains("lv_table_create("));
     assert!(out.source.contains("lv_table_set_cell_value_fmt(ui->tbl_tasks, 1u, 1u, \"%d%%\", (int)m->cpu_pct);"));
     assert!(out.source.contains("lv_list_create("));
-    assert!(out.source.contains("lv_list_add_button(ui->lst_nav, LV_SYMBOL_SETTINGS, \"ESP32-P4\")"));
+    assert!(out.source.contains("lv_list_add_button(ui->lst_nav, NULL, LV_SYMBOL_SETTINGS \"  \" \"ESP32-P4\")"));
     assert!(out.source.contains("lv_calendar_create("));
     assert!(out.source.contains("lv_calendar_header_arrow_create(ui->cal_now);"));
     assert!(out.source.contains("lv_obj_add_flag(ui->scr_area, LV_OBJ_FLAG_SCROLLABLE);"));

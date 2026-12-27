@@ -1021,17 +1021,18 @@ impl WidgetLowerer {
                                     })
                                 })
                                 .unwrap_or_default();
-                            let icon_c = Self::extract_str_prop(cprops, "icon")
-                                .map(|n| icon_name_to_lv_symbol(&n))
-                                .unwrap_or("NULL");
                             let h = self.alloc_handle(Self::extract_id_prop(cprops).as_deref(), "litem");
                             let item_obj = format!("ui->{}", h);
+                            let label_expr = if let Some(icon_name) = Self::extract_str_prop(cprops, "icon") {
+                                format!("{} \"  \" {}", icon_name_to_lv_symbol(&icon_name), c_str_lit(&txt))
+                            } else {
+                                c_str_lit(&txt)
+                            };
                             self.init_lines.push(format!(
-                                "{} = lv_list_add_button({}, {}, {});",
+                                "{} = lv_list_add_button({}, NULL, {});",
                                 item_obj,
                                 obj,
-                                icon_c,
-                                c_str_lit(&txt)
+                                label_expr
                             ));
                             self.apply_style_props(&item_obj, cprops);
                             if let Some(ev) = aura_events_get_base(cevents, "onclick") {
@@ -1104,6 +1105,8 @@ impl WidgetLowerer {
                     .push(format!("{} = lv_obj_create({});", obj, parent_expr));
                 self.init_lines
                     .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_size({}, LV_PCT(100), LV_SIZE_CONTENT);", obj));
                 self.init_lines
                     .push(format!("lv_obj_set_layout({}, LV_LAYOUT_GRID);", obj));
                 self.init_lines.push(format!(
@@ -1318,6 +1321,8 @@ impl WidgetLowerer {
                     .push(format!("{} = lv_obj_create({});", obj, mount));
                 self.init_lines
                     .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_add_flag({}, LV_OBJ_FLAG_FLOATING);", obj));
                 if is_toast {
                     self.init_lines
                         .push(format!("lv_obj_set_size({}, LV_SIZE_CONTENT, LV_SIZE_CONTENT);", obj));
@@ -1548,7 +1553,13 @@ impl WidgetLowerer {
                 };
                 let count = Self::extract_int_prop(props, "count")
                     .map(|v| v.max(1) as usize)
-                    .unwrap_or_else(|| static_points.len().max(8));
+                    .unwrap_or_else(|| {
+                        if static_points.is_empty() {
+                            8
+                        } else {
+                            static_points.len()
+                        }
+                    });
 
                 self.init_lines
                     .push(format!("{} = lv_chart_create({});", obj, parent_expr));
@@ -1778,6 +1789,8 @@ impl WidgetLowerer {
                     .push(format!("{} = lv_obj_create({});", obj, parent_expr));
                 self.init_lines
                     .push(format!("lv_obj_remove_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
+                self.init_lines
+                    .push(format!("lv_obj_set_size({}, LV_PCT(100), LV_SIZE_CONTENT);", obj));
                 self.init_lines
                     .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
                 self.init_lines
@@ -2070,6 +2083,8 @@ impl WidgetLowerer {
                     "col" | "column" => {
                         self.init_lines
                             .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
+                        self.init_lines
+                            .push(format!("lv_obj_set_height({}, LV_SIZE_CONTENT);", obj));
                     }
                     "row" => {
                         self.init_lines
@@ -2093,6 +2108,8 @@ impl WidgetLowerer {
                     "card" | "grid-item" | "griditem" => {
                         self.init_lines
                             .push(format!("lv_obj_set_flex_flow({}, LV_FLEX_FLOW_COLUMN);", obj));
+                        self.init_lines
+                            .push(format!("lv_obj_set_height({}, LV_SIZE_CONTENT);", obj));
                     }
                     _ => {}
                 }
