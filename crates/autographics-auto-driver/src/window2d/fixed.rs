@@ -8,6 +8,11 @@ use std::{
     time::Duration,
 };
 
+#[path = "world_input.rs"]
+mod world_input;
+pub use world_input::{WorldInputConfig, WorldPointer};
+use world_input::WorldController;
+
 const STEP: Duration = Duration::from_nanos(16_666_667);
 const CAP: u32 = 4;
 const MODE: &str = "fixed_v1";
@@ -22,6 +27,8 @@ pub struct Simulation2dConfig {
     pub keys: BTreeMap<String, String>,
     #[serde(default)]
     pub initial: State,
+    #[serde(default)]
+    pub world_input: Option<WorldInputConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -175,6 +182,7 @@ impl Schedule {
 
 pub(super) struct FixedSimulation {
     cfg: Simulation2dConfig,
+    world: Option<WorldController>,
     vm: FixedVm,
     command_hook: String,
     tick_hook: String,
@@ -266,6 +274,9 @@ impl FixedSimulation {
             stop_tick: 0,
         };
         Ok(Some(Self {
+            world: cfg.world_input.as_ref()
+                .map(|config| WorldController::new(config, &cfg.commands))
+                .transpose()?,
             cfg: cfg.clone(),
             vm,
             command_hook: b.on_fixed_command.clone().unwrap(),
@@ -329,6 +340,9 @@ impl FixedSimulation {
             }
             Input::ResetSession => {
                 self.schedule = Schedule::new(self.schedule.session + 1);
+                if let Some(world) = &mut self.world {
+                    world.cancel(true);
+                }
                 self.state = self.cfg.initial.clone();
                 self.error = None;
                 self.recording.stop_tick = 0;
@@ -520,6 +534,17 @@ impl FixedSimulation {
 }
 
 impl Window2dSession {
+    pub(super) fn world_visuals(&self) -> Option<(
+        &super::WorldDisplayConfig,
+        [i32; 2],
+        &State,
+        &[[i32; 2]],
+    )> {
+        let fixed = self.fixed.as_ref()?;
+        let world = fixed.world.as_ref()?;
+        Some((world.config.display.as_ref()?, world.config.footprint, &fixed.state, world.preview()))
+    }
+
     pub fn is_fixed(&self) -> bool {
         self.fixed.is_some()
     }
@@ -576,7 +601,12 @@ impl Window2dSession {
             .fixed
             .as_mut()
             .ok_or("action requires simulation.mode = fixed_v1")?;
-        let result = f.action(action);
+        let result = if let Game2dAction::WorldPointer { event } = action {
+            self.world_pointer(*event)
+        } else {
+            f.action(action)
+        };
+        let f = self.fixed.as_mut().unwrap();
         if let Err(e) = &result {
             f.record_rejection(e.clone());
         }

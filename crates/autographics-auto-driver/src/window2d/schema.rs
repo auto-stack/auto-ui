@@ -744,6 +744,7 @@ pub struct Joint2dSceneSpec {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Game2dAction {
+    WorldPointer { event: WorldPointer },
     QueueCommand(FixedCommand),
     AdvanceTicks { steps: u64 },
     Pause,
