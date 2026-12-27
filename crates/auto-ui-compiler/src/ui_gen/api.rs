@@ -151,6 +151,40 @@ pub fn transpile_lvgl_split_aura(
     Err("No widget declaration found in source".to_string())
 }
 
+/// Transpile a `.at` file on disk into split LVGL v9 `.h` + `.c`, resolving
+/// `use stylekit.styles:` and sibling style recipe imports relative to the file's directory.
+pub fn transpile_lvgl_file_split_aura(
+    input_path: impl AsRef<Path>,
+    config: LvglConfig,
+) -> Result<LvglOutput, String> {
+    let path = input_path.as_ref();
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let recipe_imports = crate::design_tokens::recipe::prepare_style_recipe_imports(base_dir, &source)
+        .map_err(|e| format!("Failed to prepare style imports for {}: {}", path.display(), e))?;
+    let ast = crate::parse_validated_ui(&source).map_err(|e| format!("Failed to parse: {:?}", e))?;
+    crate::aura::extract::clear_view_fragments();
+    for stmt in ast.domain_stmts() {
+        if let auto_ui_dialect::UiStmt::ViewFragmentDecl(frag) = stmt {
+            crate::aura::extract::register_view_fragment(frag);
+        }
+    }
+    crate::design_tokens::recipe::load_and_validate_style_recipes_with_imports(&recipe_imports, &ast)
+        .map_err(|e| format!("Failed to load style recipes for {}: {}", path.display(), e))?;
+    let mut generator = LvglGenerator::with_config(config);
+    for stmt in ast.domain_stmts() {
+        if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
+            let aura_widget = extract_widget_from_decl(widget_decl)
+                .map_err(|e| format!("Failed to extract widget: {}", e))?;
+            return generator
+                .generate_split(&aura_widget)
+                .map_err(|e| format!("Failed to generate LVGL C: {}", e));
+        }
+    }
+    Err(format!("No widget declaration found in {}", path.display()))
+}
+
 // ============================================================================
 // Plan 043 stream phase: resolve streaming endpoints from back/api.at
 // ============================================================================

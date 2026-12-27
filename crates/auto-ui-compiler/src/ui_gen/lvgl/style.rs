@@ -1,10 +1,222 @@
 //! Tailwind / AURA style class translation to LVGL v9 C API calls.
 //!
-//! Supports both static utility strings (emitted once in `<prefix>_init`) and
-//! conditional style expressions (`if .dark_mode { ... } else { ... }`, emitted
-//! inside `<prefix>_apply_dirty` guarded by the exact referenced `DIRTY_*` bits).
+//! Supports:
+//! - Static utility classes (emitted once in `<prefix>_init`)
+//! - Official semantic design tokens (`bg-background`, `bg-card`, `bg-primary`,
+//!   `bg-secondary`, `bg-muted`, `bg-accent`, `bg-success`, `bg-destructive`,
+//!   `text-foreground`, `text-muted-foreground`, `text-primary`, `border-border`, ...)
+//!   resolved across **Auto Light**, **Auto Dark**, **Solarized Light**, and **Solarized Dark**
+//! - Gradients (`bg-gradient-to-r`, `bg-gradient-to-b`, `from-*`, `to-*`) mapped to
+//!   LVGL `lv_obj_set_style_bg_grad_color` + `LV_GRAD_DIR_HOR` / `LV_GRAD_DIR_VER`
+//! - Conditional style expressions (`if .dark_mode { ... } else { ... }`)
 
 use crate::style::{Color, SizeValue, StyleClass, StyleParser};
+
+/// Semantic color palette for AutoUI design-token lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePalette {
+    AutoLight,
+    AutoDark,
+    SolarizedLight,
+    SolarizedDark,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PaletteColors {
+    background: u32,
+    foreground: u32,
+    card: u32,
+    card_fg: u32,
+    primary: u32,
+    primary_fg: u32,
+    secondary: u32,
+    secondary_fg: u32,
+    muted: u32,
+    muted_fg: u32,
+    accent: u32,
+    accent_fg: u32,
+    destructive: u32,
+    destructive_fg: u32,
+    success: u32,
+    border: u32,
+    input: u32,
+}
+
+fn palette_colors(p: ThemePalette) -> PaletteColors {
+    match p {
+        ThemePalette::AutoLight => PaletteColors {
+            background: 0xf8fafc,
+            foreground: 0x0f172a,
+            card: 0xffffff,
+            card_fg: 0x0f172a,
+            primary: 0x2563eb,
+            primary_fg: 0xffffff,
+            secondary: 0xe2e8f0,
+            secondary_fg: 0x1e293b,
+            muted: 0xf1f5f9,
+            muted_fg: 0x64748b,
+            accent: 0x6366f1,
+            accent_fg: 0xffffff,
+            destructive: 0xef4444,
+            destructive_fg: 0xffffff,
+            success: 0x22c55e,
+            border: 0xcbd5e1,
+            input: 0xcbd5e1,
+        },
+        ThemePalette::AutoDark => PaletteColors {
+            background: 0x0f172a,
+            foreground: 0xf8fafc,
+            card: 0x1e293b,
+            card_fg: 0xf8fafc,
+            primary: 0x3b82f6,
+            primary_fg: 0xffffff,
+            secondary: 0x334155,
+            secondary_fg: 0xf1f5f9,
+            muted: 0x1e293b,
+            muted_fg: 0x94a3b8,
+            accent: 0x818cf8,
+            accent_fg: 0x0f172a,
+            destructive: 0xf87171,
+            destructive_fg: 0x0f172a,
+            success: 0x4ade80,
+            border: 0x334155,
+            input: 0x475569,
+        },
+        ThemePalette::SolarizedLight => PaletteColors {
+            background: 0xfdf6e3,
+            foreground: 0x073642,
+            card: 0xeee8d5,
+            card_fg: 0x073642,
+            primary: 0x268bd2,
+            primary_fg: 0xfdf6e3,
+            secondary: 0xe2dcc8,
+            secondary_fg: 0x586e75,
+            muted: 0xeee8d5,
+            muted_fg: 0x657b83,
+            accent: 0x2aa198,
+            accent_fg: 0xfdf6e3,
+            destructive: 0xdc322f,
+            destructive_fg: 0xfdf6e3,
+            success: 0x859900,
+            border: 0xd3cbb7,
+            input: 0xc9c1ad,
+        },
+        ThemePalette::SolarizedDark => PaletteColors {
+            background: 0x002b36,
+            foreground: 0xeee8d5,
+            card: 0x073642,
+            card_fg: 0xeee8d5,
+            primary: 0x268bd2,
+            primary_fg: 0xfdf6e3,
+            secondary: 0x0c4250,
+            secondary_fg: 0x93a1a1,
+            muted: 0x073642,
+            muted_fg: 0x839496,
+            accent: 0x2aa198,
+            accent_fg: 0x002b36,
+            destructive: 0xdc322f,
+            destructive_fg: 0xfdf6e3,
+            success: 0x859900,
+            border: 0x184e5c,
+            input: 0x235c6b,
+        },
+    }
+}
+
+fn strip_opacity_suffix(tok: &str) -> &str {
+    tok.split('/').next().unwrap_or(tok)
+}
+
+fn resolve_semantic_color(tok: &str, pal: PaletteColors) -> Option<(&'static str, u32)> {
+    let base = strip_opacity_suffix(tok);
+    if let Some(role) = base.strip_prefix("bg-") {
+        let hex = match role {
+            "background" => pal.background,
+            "card" => pal.card,
+            "primary" => pal.primary,
+            "secondary" => pal.secondary,
+            "muted" => pal.muted,
+            "accent" => pal.accent,
+            "destructive" => pal.destructive,
+            "success" => pal.success,
+            "input" => pal.input,
+            _ => return None,
+        };
+        return Some(("bg", hex));
+    }
+    if let Some(role) = base.strip_prefix("text-") {
+        let hex = match role {
+            "foreground" => pal.foreground,
+            "card-foreground" => pal.card_fg,
+            "primary" => pal.primary,
+            "primary-foreground" => pal.primary_fg,
+            "secondary-foreground" => pal.secondary_fg,
+            "muted-foreground" => pal.muted_fg,
+            "accent-foreground" => pal.accent_fg,
+            "destructive" => pal.destructive,
+            "destructive-foreground" => pal.destructive_fg,
+            "success" => pal.success,
+            _ => return None,
+        };
+        return Some(("text", hex));
+    }
+    if let Some(role) = base.strip_prefix("border-") {
+        let hex = match role {
+            "border" => pal.border,
+            "input" => pal.input,
+            "primary" => pal.primary,
+            "destructive" => pal.destructive,
+            "secondary" => pal.secondary,
+            _ => return None,
+        };
+        return Some(("border", hex));
+    }
+    None
+}
+
+/// Return true if `style_str` uses any semantic design token (`bg-card`, `text-foreground`, etc.).
+pub fn has_semantic_tokens(style_str: &str) -> bool {
+    let pal = palette_colors(ThemePalette::AutoLight);
+    style_str
+        .split_whitespace()
+        .any(|tok| resolve_semantic_color(tok, pal).is_some())
+}
+
+/// Emit ONLY the semantic design-token color statements for `palette` (used for reactive theme swaps).
+pub fn semantic_style_stmts(obj: &str, style_str: &str, palette: ThemePalette) -> Vec<String> {
+    let pal = palette_colors(palette);
+    let mut stmts = Vec::new();
+    for raw in style_str.split_whitespace() {
+        if raw.contains(':') {
+            continue; // skip hover:/active:/dark: modifiers
+        }
+        if let Some((kind, hex)) = resolve_semantic_color(raw, pal) {
+            match kind {
+                "bg" => {
+                    stmts.push(format!(
+                        "lv_obj_set_style_bg_color({}, lv_color_hex(0x{:06x}u), 0);",
+                        obj, hex
+                    ));
+                    stmts.push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
+                }
+                "text" => {
+                    stmts.push(format!(
+                        "lv_obj_set_style_text_color({}, lv_color_hex(0x{:06x}u), 0);",
+                        obj, hex
+                    ));
+                }
+                "border" => {
+                    stmts.push(format!(
+                        "lv_obj_set_style_border_color({}, lv_color_hex(0x{:06x}u), 0);",
+                        obj, hex
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    stmts
+}
 
 /// Convert an AURA `Color` into a 24-bit RGB hex integer (`0xRRGGBB`).
 pub fn color_to_hex(color: &Color) -> u32 {
@@ -58,20 +270,84 @@ fn parse_bracket_hex(token: &str, prefix: &str) -> Option<u32> {
     }
 }
 
-/// Emit LVGL v9 style statements for a space-separated utility class string
-/// targeting C expression `obj` (e.g. `"ui->ctrl_card"`).
-///
-/// Flex alignment tokens (`justify-*`, `items-*`) are combined into a single
-/// `lv_obj_set_flex_align(obj, main, cross, cross)` call when present.
+/// Emit LVGL v9 style statements using the default palette (`AutoLight`).
 pub fn style_str_to_lvgl_stmts(obj: &str, style_str: &str) -> Vec<String> {
+    style_str_to_lvgl_stmts_themed(obj, style_str, ThemePalette::AutoLight)
+}
+
+/// Emit LVGL v9 style statements for a space-separated utility class string
+/// targeting C expression `obj`, resolving semantic tokens via `palette`.
+pub fn style_str_to_lvgl_stmts_themed(
+    obj: &str,
+    style_str: &str,
+    palette: ThemePalette,
+) -> Vec<String> {
     let mut stmts = Vec::new();
     let mut flex_main: Option<&'static str> = None;
     let mut flex_cross: Option<&'static str> = None;
+    let mut grad_dir: Option<&'static str> = None;
+    let mut grad_from: Option<u32> = None;
+    let mut grad_to: Option<u32> = None;
 
+    let pal = palette_colors(palette);
     let parser = StyleParser::new();
 
     for raw in style_str.split_whitespace() {
-        // 1. Handle tokens that StyleParser doesn't include or that need exact px/hex overrides.
+        // Ignore state-variant prefixes (`hover:`, `active:`, `focus:`, `dark:`) for static base style.
+        if raw.contains(':') && !raw.starts_with('[') {
+            continue;
+        }
+
+        // 0. Semantic design tokens (Auto / Solarized Light & Dark).
+        if let Some((kind, hex)) = resolve_semantic_color(raw, pal) {
+            match kind {
+                "bg" => {
+                    stmts.push(format!(
+                        "lv_obj_set_style_bg_color({}, lv_color_hex(0x{:06x}u), 0);",
+                        obj, hex
+                    ));
+                    stmts.push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
+                }
+                "text" => {
+                    stmts.push(format!(
+                        "lv_obj_set_style_text_color({}, lv_color_hex(0x{:06x}u), 0);",
+                        obj, hex
+                    ));
+                }
+                "border" => {
+                    stmts.push(format!(
+                        "lv_obj_set_style_border_color({}, lv_color_hex(0x{:06x}u), 0);",
+                        obj, hex
+                    ));
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        // 1. Gradients (`bg-gradient-to-r`, `bg-gradient-to-b`, `from-*`, `to-*`).
+        if raw == "bg-gradient-to-r" || raw == "bg-gradient-to-l" {
+            grad_dir = Some("LV_GRAD_DIR_HOR");
+            continue;
+        }
+        if raw == "bg-gradient-to-b" || raw == "bg-gradient-to-t" {
+            grad_dir = Some("LV_GRAD_DIR_VER");
+            continue;
+        }
+        if let Some(c) = raw.strip_prefix("from-") {
+            if let Some(hex) = parse_color_prop(c) {
+                grad_from = Some(hex);
+                continue;
+            }
+        }
+        if let Some(c) = raw.strip_prefix("to-") {
+            if let Some(hex) = parse_color_prop(c) {
+                grad_to = Some(hex);
+                continue;
+            }
+        }
+
+        // 2. Layout / typography / sizing helpers not covered by StyleParser.
         match raw {
             "justify-evenly" => {
                 flex_main = Some("LV_FLEX_ALIGN_SPACE_EVENLY");
@@ -89,7 +365,7 @@ pub fn style_str_to_lvgl_stmts(obj: &str, style_str: &str) -> Vec<String> {
                 stmts.push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_TRANSP, 0);", obj));
                 continue;
             }
-            "scrollable" => {
+            "scrollable" | "overflow-y-auto" => {
                 stmts.push(format!("lv_obj_add_flag({}, LV_OBJ_FLAG_SCROLLABLE);", obj));
                 continue;
             }
@@ -97,11 +373,71 @@ pub fn style_str_to_lvgl_stmts(obj: &str, style_str: &str) -> Vec<String> {
                 stmts.push(format!("lv_label_set_long_mode({}, LV_LABEL_LONG_WRAP);", obj));
                 continue;
             }
+            "leading-relaxed" | "leading-normal" => {
+                stmts.push(format!("lv_label_set_long_mode({}, LV_LABEL_LONG_WRAP);", obj));
+                stmts.push(format!("lv_obj_set_width({}, LV_PCT(100));", obj));
+                continue;
+            }
+            "mx-auto" => {
+                stmts.push(format!("lv_obj_align({}, LV_ALIGN_TOP_MID, 0, 24);", obj));
+                continue;
+            }
+            "underline" => {
+                stmts.push(format!(
+                    "lv_obj_set_style_text_decor({}, LV_TEXT_DECOR_UNDERLINE, 0);",
+                    obj
+                ));
+                continue;
+            }
+            "min-h-screen" | "h-screen" => {
+                stmts.push(format!("lv_obj_set_height({}, LV_PCT(100));", obj));
+                continue;
+            }
+            "w-fit" | "max-w-fit" => {
+                stmts.push(format!("lv_obj_set_width({}, LV_SIZE_CONTENT);", obj));
+                continue;
+            }
+            "max-w-sm" | "w-96" => {
+                stmts.push(format!("lv_obj_set_width({}, 384);", obj));
+                continue;
+            }
+            "max-w-md" | "w-112" => {
+                stmts.push(format!("lv_obj_set_width({}, 448);", obj));
+                continue;
+            }
+            "max-w-lg" => {
+                stmts.push(format!("lv_obj_set_width({}, 512);", obj));
+                continue;
+            }
+            "max-w-xl" => {
+                stmts.push(format!("lv_obj_set_width({}, 576);", obj));
+                continue;
+            }
+            "max-w-2xl" => {
+                stmts.push(format!("lv_obj_set_width({}, 672);", obj));
+                continue;
+            }
+            "border-b" => {
+                stmts.push(format!("lv_obj_set_style_border_width({}, 1, 0);", obj));
+                stmts.push(format!(
+                    "lv_obj_set_style_border_side({}, LV_BORDER_SIDE_BOTTOM, 0);",
+                    obj
+                ));
+                continue;
+            }
+            "border-t" => {
+                stmts.push(format!("lv_obj_set_style_border_width({}, 1, 0);", obj));
+                stmts.push(format!(
+                    "lv_obj_set_style_border_side({}, LV_BORDER_SIDE_TOP, 0);",
+                    obj
+                ));
+                continue;
+            }
             _ => {}
         }
 
         // Arbitrary bracket tokens: bg-[#...], text-[#...], border-[#...],
-        // w-[Npx], h-[Npx], rounded-[Npx], gap-[Npx], gap-y-[Npx], gap-x-[Npx], p-[Npx], border-[Npx].
+        // w-[Npx], h-[Npx], max-w-[Npx], min-w-[Npx], rounded-[Npx], gap-[Npx], p-[Npx], border-[Npx].
         if let Some(hex) = parse_bracket_hex(raw, "bg-[") {
             stmts.push(format!(
                 "lv_obj_set_style_bg_color({}, lv_color_hex(0x{:06x}u), 0);",
@@ -126,6 +462,14 @@ pub fn style_str_to_lvgl_stmts(obj: &str, style_str: &str) -> Vec<String> {
         }
         if let Some(px) = parse_bracket_px(raw, "w-[") {
             stmts.push(format!("lv_obj_set_width({}, {});", obj, px));
+            continue;
+        }
+        if let Some(px) = parse_bracket_px(raw, "max-w-[") {
+            stmts.push(format!("lv_obj_set_style_max_width({}, {}, 0);", obj, px));
+            continue;
+        }
+        if let Some(px) = parse_bracket_px(raw, "min-w-[") {
+            stmts.push(format!("lv_obj_set_style_min_width({}, {}, 0);", obj, px));
             continue;
         }
         if let Some(px) = parse_bracket_px(raw, "h-[") {
@@ -157,7 +501,7 @@ pub fn style_str_to_lvgl_stmts(obj: &str, style_str: &str) -> Vec<String> {
             continue;
         }
 
-        // 2. Delegate standard Tailwind / semantic tokens to AutoUI's unified StyleParser.
+        // 3. Delegate standard Tailwind classes to AutoUI's unified StyleParser.
         let Ok(classes) = parser.parse(raw) else {
             continue;
         };
@@ -344,6 +688,21 @@ pub fn style_str_to_lvgl_stmts(obj: &str, style_str: &str) -> Vec<String> {
                 _ => {}
             }
         }
+    }
+
+    // Emit LVGL gradient if `from-*` / `to-*` / `bg-gradient-to-*` were specified.
+    if let (Some(from_hex), Some(to_hex)) = (grad_from, grad_to) {
+        let dir = grad_dir.unwrap_or("LV_GRAD_DIR_HOR");
+        stmts.push(format!(
+            "lv_obj_set_style_bg_color({}, lv_color_hex(0x{:06x}u), 0);",
+            obj, from_hex
+        ));
+        stmts.push(format!(
+            "lv_obj_set_style_bg_grad_color({}, lv_color_hex(0x{:06x}u), 0);",
+            obj, to_hex
+        ));
+        stmts.push(format!("lv_obj_set_style_bg_grad_dir({}, {}, 0);", obj, dir));
+        stmts.push(format!("lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);", obj));
     }
 
     if flex_main.is_some() || flex_cross.is_some() {

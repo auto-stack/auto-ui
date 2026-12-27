@@ -50,7 +50,8 @@ pub use widget::{WidgetCategory, WidgetRegistry, WidgetSpec};
 // Re-export transpiler API (Plan 175 Phase 3 + Plan 361 §3)
 pub use api::{
     generate_component_from_file, transpile_aura, transpile_file, transpile_lvgl_aura,
-    transpile_lvgl_split_aura, transpile_vue_aura, ComponentGenOptions, GeneratedComponent,
+    transpile_lvgl_file_split_aura, transpile_lvgl_split_aura, transpile_vue_aura,
+    ComponentGenOptions, GeneratedComponent,
 };
 
 use crate::aura::AuraWidget;

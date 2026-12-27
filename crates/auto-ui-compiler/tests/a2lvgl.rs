@@ -1,7 +1,7 @@
 //! Unit tests for the `a2lvgl` (AURA -> static LVGL v9 C11) compiler backend (M-05).
 
 use auto_ui_compiler::ui_gen::{
-    transpile_lvgl_aura, transpile_lvgl_split_aura, LvglConfig,
+    transpile_lvgl_aura, transpile_lvgl_file_split_aura, transpile_lvgl_split_aura, LvglConfig,
 };
 
 #[test]
@@ -464,4 +464,140 @@ widget DataGallery {
     assert!(out.source.contains("ui->acc_sec0_body"));
     assert!(out.source.contains("ui->dlg_confirm"));
     assert!(out.source.contains("ui->toast_ok"));
+}
+
+#[test]
+fn handlers_computed_is_match_and_init_self_compile_to_freestanding_c11() {
+    let src = r##"
+widget SmartCounter {
+    msg { Inc, Dec, SetStep(int), SetLabel(str), ModeSwitch(int) }
+    model {
+        var count int = 0
+        var step int = 1
+        var label str = "Ready"
+        var mode int = 0
+    }
+    computed {
+        doubled => .count * 2
+    }
+    view {
+        col {
+            style: "p-4 gap-3"
+            text f"${.label}: ${.count} (x2=${.doubled})" { id: "lbl_out" }
+            row {
+                button "+" { id: "btn_inc", onclick: () => { .count += .step } }
+                button "Step 5" { id: "btn_s5", onclick: .SetStep(5) }
+                button "Tag" { id: "btn_tag", onclick: .SetLabel("Live") }
+                button "M1" { id: "btn_m1", onclick: .ModeSwitch(1) }
+            }
+        }
+    }
+    on {
+        .Inc -> { .count += .step }
+        .Dec -> { .count -= .step }
+        .SetStep(n) -> { .step = n }
+        .SetLabel(s) -> {
+            if s == "Live" {
+                .label = "Active"
+            } else {
+                .label = s
+            }
+        }
+        .ModeSwitch(v) -> {
+            is v {
+                0 -> { .mode = 0 }
+                1 -> { .mode = 10 }
+                else -> { .mode = 99 }
+            }
+        }
+    }
+}
+"##;
+    let out = transpile_lvgl_split_aura(src, LvglConfig::default()).expect("SmartCounter compile");
+    assert!(out.header.contains("uint32_t smart_counter_dispatch("));
+    assert!(out.header.contains("void smart_counter_init_self("));
+    assert!(out.source.contains("smart_counter_computed_doubled(const SmartCounterModel *m)"));
+    assert!(out.source.contains("SMART_COUNTER_DIRTY_COUNT"));
+    assert!(out.source.contains("smart_counter_streq("));
+    assert!(out.source.contains("smart_counter_evt_str_pairs[]"));
+    assert!(out.source.contains("m->mode = 10;"));
+    assert!(!out.header.contains("<stdio.h>"));
+    assert!(!out.header.contains("<stdlib.h>"));
+}
+
+#[test]
+fn bounded_for_loop_grid_fixed_array_and_timer_compile_statically() {
+    let src = r##"
+widget MiniGrid {
+    msg { Tap(int), Tick }
+    model {
+        var ticks int = 0
+        var cells = [0, 0, 0, 0]
+    }
+    timer {
+        Tick (every_ms: 250)
+    }
+    view {
+        col {
+            text f"Ticks: ${.ticks}" { id: "lbl_t" }
+            grid (id: "g_board", cols: 2, gap: 8) {
+                for i in 0..4 {
+                    button f"C${i}: ${.cells[i]}" {
+                        onclick: .Tap(i)
+                    }
+                }
+            }
+        }
+    }
+    on {
+        .Tick -> { .ticks += 1 }
+        .Tap(idx) -> { .cells[idx] += 1 }
+    }
+}
+"##;
+    let out = transpile_lvgl_split_aura(src, LvglConfig::default()).expect("MiniGrid compile");
+    assert!(out.header.contains("int32_t cells[4];"));
+    assert!(out.header.contains("lv_timer_t *timer_0;"));
+    assert!(out.source.contains("lv_timer_create(mini_grid_on_timer_0, 250u, ui);"));
+    assert!(out.source.contains("lv_timer_delete(ui->timer_0)"));
+    // 4 unrolled cells in a 2x2 grid.
+    assert!(out.source.contains("lv_obj_set_grid_cell("));
+    assert!(out.source.contains("m->cells[3]"));
+    assert!(out.source.contains("MINI_GRID_DIRTY_CELLS"));
+}
+
+#[test]
+fn official_examples_001_through_008_compile_directly_via_a2lvgl() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let examples_root = manifest_dir.join("../../examples/ui");
+    let demos = [
+        "001-helloworld",
+        "002-counter",
+        "003-converter",
+        "004-profile-card",
+        "005-login",
+        "006-hero-section",
+        "007-stats-board",
+        "008-pricing-table",
+    ];
+    for demo in demos {
+        let app_at = examples_root.join(demo).join("src/front/app.at");
+        let out = transpile_lvgl_file_split_aura(&app_at, LvglConfig::default())
+            .unwrap_or_else(|e| panic!("a2lvgl failed on {}: {}", demo, e));
+        assert!(
+            out.header.contains("typedef struct {"),
+            "{}: missing header struct",
+            demo
+        );
+        assert!(
+            out.source.contains("app_init_self("),
+            "{}: missing init_self",
+            demo
+        );
+        assert!(
+            !out.header.contains("<stdio.h>") && !out.header.contains("<stdlib.h>"),
+            "{}: non-freestanding header include",
+            demo
+        );
+    }
 }

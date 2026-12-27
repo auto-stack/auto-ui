@@ -3,7 +3,7 @@
 //! Usage:
 //!   a2lvgl <input.at> <out_dir> [--header <header_name.h>] [--source <source_name.c>]
 
-use auto_ui_compiler::ui_gen::{transpile_lvgl_split_aura, LvglConfig};
+use auto_ui_compiler::ui_gen::{transpile_lvgl_file_split_aura, LvglConfig};
 use std::path::PathBuf;
 
 fn main() {
@@ -37,15 +37,10 @@ fn main() {
         }
     }
 
-    let src = std::fs::read_to_string(&input).unwrap_or_else(|e| {
-        eprintln!("failed to read {}: {}", input.display(), e);
-        std::process::exit(1);
-    });
-
     let cfg = LvglConfig {
         header_include: header_override.clone(),
     };
-    let out = transpile_lvgl_split_aura(&src, cfg).unwrap_or_else(|e| {
+    let out = transpile_lvgl_file_split_aura(&input, cfg).unwrap_or_else(|e| {
         eprintln!("a2lvgl compilation failed for {}: {}", input.display(), e);
         std::process::exit(1);
     });
