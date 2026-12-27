@@ -1618,6 +1618,7 @@ impl Window2dSession {
             "update" => b.on_update.is_some(),
             "signal" => b.on_signal.is_some(),
             "ui_action" => b.on_ui_action.is_some(),
+            "tile_click" => b.on_tile_click.is_some(),
             "interact" => b.on_interact.is_some(),
             "timer" => b.on_timer.is_some(),
             "area_enter" => b.on_area_enter.is_some(),
@@ -2765,7 +2766,41 @@ impl Window2dSession {
         Ok(triggered)
     }
 
+    fn clicked_tile(&self, [x, y]: [f32; 2]) -> Option<[i32; 2]> {
+        let [w, h] = self.viewport.map(|n| n as f32);
+        let [left, top, width, height] = compute_stretch_viewport(
+            self.base_viewport, self.viewport, self.stretch_mode, self.stretch_aspect,
+        ).render_rect_px;
+        // The world fills the physical target. The UI then paints letterbox
+        // bars over it, so clip to the visible area without rescaling the map.
+        if !(left.max(0.0)..(left + width).min(w)).contains(&x)
+            || !(top.max(0.0)..(top + height).min(h)).contains(&y)
+        {
+            return None;
+        }
+        let wx = self.cam.left + x / w * self.cam.width;
+        let wy = self.cam.top + y / h * self.cam.height;
+        let [tx, ty] = self.map.world_to_cell(wx, wy, 0.0);
+        // Sparse maps have no rectangular bounds. Only pick populated cells.
+        self.map.layers().iter().enumerate()
+            .any(|(i, layer)| layer.visible && self.map.get_tile(i, tx, ty).is_some())
+            .then_some([tx, ty])
+    }
+
     pub fn ui_click(&mut self, px: [f32; 2]) -> Result<Option<String>, String> {
+        let triggered = self.ui_click_controls(px)?;
+        if triggered.is_none() && self.has_node_hook("tile_click")
+            && !self.ui_tree.as_ref().is_some_and(|tree| tree.active_modal().is_some())
+        {
+            if let Some([tx, ty]) = self.clicked_tile(px) {
+                self.dispatch_node_scripts("tile_click", &format!("{tx},{ty}"), 0)?;
+            }
+        }
+        Ok(triggered)
+    }
+
+    /// Retry an item-slot click on release without sending a second map click.
+    pub fn ui_click_controls(&mut self, px: [f32; 2]) -> Result<Option<String>, String> {
         let (vp, pt) = self.logical_ui_viewport_and_point(px);
         let triggered = if let Some(tree) = self.ui_tree.as_mut() {
             let layout = tree.compute_layout(vp);
