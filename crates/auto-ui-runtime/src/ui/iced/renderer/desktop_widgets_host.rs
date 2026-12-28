@@ -393,15 +393,20 @@ impl DesktopWidgetsHost {
                     },
                 );
                 if let Some(sheet) = cand.sheets.get_mut(&sheet_key) {
-                    sheet.placements.push(Placement {
-                        object_id: oid,
-                        col: c,
-                        row: r,
-                        w: 2,
-                        h: 2,
-                        locked: false,
-                        collapsed: false,
-                    });
+                    if let Some(existing) = sheet.placements.iter_mut().find(|p| p.object_id == oid) {
+                        existing.col = c;
+                        existing.row = r;
+                    } else {
+                        sheet.placements.push(Placement {
+                            object_id: oid,
+                            col: c,
+                            row: r,
+                            w: 2,
+                            h: 2,
+                            locked: false,
+                            collapsed: false,
+                        });
+                    }
                 }
                 if let Some(store) = grid.store.as_ref() {
                     if let Ok(saved) =

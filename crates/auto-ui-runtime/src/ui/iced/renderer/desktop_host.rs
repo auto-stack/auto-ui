@@ -793,35 +793,34 @@ impl DesktopHostState {
                         {
                             self.raise_slot(slot);
                         }
+                        self.widgets_host.hub.island.hovered = self
+                            .widgets_host
+                            .island_contains(self.cursor.0, self.cursor.1, self.viewport.width);
                         return self.sync_focused_ime();
                     }
-                    if modifiers.alt()
-                        && matches!(key, iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("i"))
+                    if let Some(action) =
+                        island_shortcut_action(key, *modifiers, &self.widgets_host.hub.island)
                     {
-                        let focus = self.focus_slot();
-                        if let Some(slot) =
-                            self.widgets_host
-                                .toggle_island(focus, self.ws.current, self.trace_ux)
-                        {
-                            self.raise_slot(slot);
+                        match action {
+                            IslandShortcut::Toggle => {
+                                let focus = self.focus_slot();
+                                if let Some(slot) = self.widgets_host.toggle_island(
+                                    focus,
+                                    self.ws.current,
+                                    self.trace_ux,
+                                ) {
+                                    self.raise_slot(slot);
+                                }
+                            }
+                            IslandShortcut::CycleForward => {
+                                self.widgets_host
+                                    .cycle_island(true, self.ws.current, self.trace_ux);
+                            }
+                            IslandShortcut::CycleBackward => {
+                                self.widgets_host
+                                    .cycle_island(false, self.ws.current, self.trace_ux);
+                            }
                         }
-                        return self.sync_focused_ime();
-                    }
-                    if modifiers.alt()
-                        && matches!(
-                            key,
-                            iced::keyboard::Key::Named(
-                                iced::keyboard::key::Named::ArrowRight
-                                    | iced::keyboard::key::Named::ArrowLeft
-                            )
-                        )
-                    {
-                        let fwd = matches!(
-                            key,
-                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight)
-                        );
-                        self.widgets_host
-                            .cycle_island(fwd, self.ws.current, self.trace_ux);
                         return self.sync_focused_ime();
                     }
                 }
@@ -921,6 +920,9 @@ impl DesktopHostState {
                 {
                     self.raise_slot(slot);
                 }
+                self.widgets_host.hub.island.hovered = self
+                    .widgets_host
+                    .island_contains(self.cursor.0, self.cursor.1, self.viewport.width);
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::IslandAction(act) => {
@@ -996,6 +998,9 @@ impl DesktopHostState {
                     {
                         self.raise_slot(slot);
                     }
+                    self.widgets_host.hub.island.hovered = self
+                        .widgets_host
+                        .island_contains(self.cursor.0, self.cursor.1, self.viewport.width);
                     self.ws.consume_release(button);
                     return self.sync_focused_ime();
                 }
@@ -1131,6 +1136,7 @@ impl DesktopHostState {
                             ) {
                                 self.push_desktop_surface();
                             }
+                            self.ws.take_release(button);
                             return Task::none();
                         }
                     }
@@ -3172,6 +3178,44 @@ impl DesktopHostState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IslandShortcut {
+    Toggle,
+    CycleForward,
+    CycleBackward,
+}
+
+/// R2-01: Strictly match Activity Island keyboard shortcuts without ever
+/// hijacking PLAN-117 workspace shortcuts (`Ctrl+Alt+ArrowLeft/Right` or
+/// `Ctrl+Alt+Shift+ArrowLeft/Right`).
+fn island_shortcut_action(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+    island: &crate::ui::desktop_widgets::ActivityIslandState,
+) -> Option<IslandShortcut> {
+    let pure_alt =
+        modifiers.alt() && !modifiers.control() && !modifiers.shift() && !modifiers.logo();
+    if modifiers.alt()
+        && !modifiers.control()
+        && !modifiers.logo()
+        && matches!(key, iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("i"))
+    {
+        return Some(IslandShortcut::Toggle);
+    }
+    if pure_alt && (island.expanded || island.keyboard_active) && !island.items.is_empty() {
+        match key {
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => {
+                return Some(IslandShortcut::CycleForward);
+            }
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => {
+                return Some(IslandShortcut::CycleBackward);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     fn reg(id: &str, icon: &str) -> AppRegistryEntry {
@@ -3683,6 +3727,81 @@ mod tests {
     fn daemon_env_key_formats_upper_snake() {
         assert_eq!(daemon_env_key("ace-hello"), "ACE_HELLO_DAEMON");
         assert_eq!(daemon_env_key("auto_kanban"), "AUTO_KANBAN_DAEMON");
+    }
+
+    #[test]
+    fn r2_island_shortcuts_do_not_hijack_workspace_keys_and_widget_drag_clears_release() {
+        use iced::keyboard::{key::Named, Key, Modifiers};
+        let mut island = crate::ui::desktop_widgets::ActivityIslandState::default();
+        island.upsert(crate::ui::desktop_widgets::ActivityItem {
+            id: "activity:music".into(),
+            task_identity: crate::ui::desktop_widgets::TaskActivityIdentity {
+                provider_id: "020-music-player".into(),
+                task_id: "m1".into(),
+            },
+            kind: crate::ui::desktop_widgets::ActivityKind::Media,
+            title: "Track".into(),
+            subtitle: "Artist".into(),
+            progress_pct: Some(25),
+            pinned: false,
+            paused: false,
+            private_title: false,
+            authorized_on_lockscreen: true,
+            actions: Vec::new(),
+            updated_rev: 1,
+        });
+
+        // Collapsed & unfocused: Alt+ArrowRight must NOT be intercepted.
+        assert_eq!(
+            island_shortcut_action(&Key::Named(Named::ArrowRight), Modifiers::ALT, &island),
+            None
+        );
+        // Expanded: Ctrl+Alt+ArrowRight & Ctrl+Alt+Shift+ArrowRight (PLAN-117 workspace
+        // switching / cross-workspace move) MUST NOT be hijacked!
+        island.set_expanded(true, None);
+        assert_eq!(
+            island_shortcut_action(
+                &Key::Named(Named::ArrowRight),
+                Modifiers::CTRL | Modifiers::ALT,
+                &island
+            ),
+            None
+        );
+        assert_eq!(
+            island_shortcut_action(
+                &Key::Named(Named::ArrowLeft),
+                Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT,
+                &island
+            ),
+            None
+        );
+        // Pure Alt+ArrowRight while expanded & non-empty cycles island.
+        assert_eq!(
+            island_shortcut_action(&Key::Named(Named::ArrowRight), Modifiers::ALT, &island),
+            Some(IslandShortcut::CycleForward)
+        );
+        assert_eq!(
+            island_shortcut_action(&Key::Named(Named::ArrowLeft), Modifiers::ALT, &island),
+            Some(IslandShortcut::CycleBackward)
+        );
+        // Pure Alt+I toggles island; Ctrl+Alt+I is ignored.
+        assert_eq!(
+            island_shortcut_action(&Key::Character("i".into()), Modifiers::ALT, &island),
+            Some(IslandShortcut::Toggle)
+        );
+        assert_eq!(
+            island_shortcut_action(
+                &Key::Character("i".into()),
+                Modifiers::CTRL | Modifiers::ALT,
+                &island
+            ),
+            None
+        );
+        // R2-02: Widget drag consume_release -> take_release leaves pending_releases empty.
+        let mut state = DesktopHostState::boot(DesktopOptions::default());
+        state.ws.consume_release(MouseButton::Left);
+        assert!(state.ws.take_release(MouseButton::Left));
+        assert!(!state.ws.take_release(MouseButton::Left));
     }
 
     #[test]
