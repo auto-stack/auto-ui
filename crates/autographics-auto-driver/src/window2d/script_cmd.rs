@@ -23,6 +23,7 @@ pub enum HostScriptCmd {
     SetBanner { text: String },
     AddGold { delta: i64 },
     WarpZone { zone: String, x: Option<f32>, y: Option<f32> },
+    TryWarpZone { zone: String },
     InvAdd { item: String, count: u32, quality: ItemQuality },
     InvRemove { item: String, count: u32 },
     InvCraft { recipe: String },
@@ -383,6 +384,9 @@ pub fn parse_host_commands(raw: &str) -> Vec<HostScriptCmd> {
                         id: id.trim().to_string(),
                     });
                 }
+            }
+            ["try_warp_zone", zone] if !zone.trim().is_empty() => {
+                cmds.push(HostScriptCmd::TryWarpZone { zone: zone.trim().to_string() });
             }
             ["warp_zone", zone] => {
                 if !zone.trim().is_empty() {
@@ -2251,6 +2255,13 @@ impl Window2dSession {
         Ok(())
     }
 
+    fn emit_node_signal(&mut self, owner: &str, emitter: &str, name: &str) {
+        let src = self.scene_tree.find_by_path(emitter)
+            .or_else(|| self.scene_tree.roots().first().copied())
+            .unwrap_or(NodeId::INVALID);
+        self.signal_bus.emit(src, name.to_owned(), SignalPayload::Str(owner.to_owned()));
+    }
+
     fn apply_host_script_commands(
         &mut self,
         owner_node: &str,
@@ -2359,16 +2370,7 @@ impl Window2dSession {
                     }
                 }
                 HostScriptCmd::EmitSignal { emitter, signal } => {
-                    let src_id = self
-                        .scene_tree
-                        .find_by_path(emitter)
-                        .or_else(|| self.scene_tree.roots().first().copied())
-                        .unwrap_or(NodeId::INVALID);
-                    self.signal_bus.emit(
-                        src_id,
-                        signal.clone(),
-                        SignalPayload::Str(owner_node.to_string()),
-                    );
+                    self.emit_node_signal(owner_node, emitter, signal);
                     emitted_signals.push(signal.clone());
                 }
                 HostScriptCmd::PlaySfx { id } => {
@@ -2411,6 +2413,17 @@ impl Window2dSession {
                 HostScriptCmd::WarpZone { zone, x, y } => {
                     let spawn = x.zip(*y).map(|(px, py)| [px, py]);
                     self.switch_zone(zone, spawn)?;
+                }
+                HostScriptCmd::TryWarpZone { zone } => {
+                    // Deliver the result through the existing bounded signal
+                    // queue, after the requesting callback has finished.
+                    let name = if self.switch_zone(zone, None).is_ok() {
+                        "zone_entered"
+                    } else {
+                        "zone_failed"
+                    };
+                    self.emit_node_signal(owner_node, owner_node, name);
+                    emitted_signals.push(name.to_owned());
                 }
                 HostScriptCmd::InvAdd { item, count, quality } => {
                     let _ = self

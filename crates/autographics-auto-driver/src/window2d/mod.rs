@@ -106,6 +106,7 @@ mod world_art;
 mod trades;
 mod trade_fx;
 mod environment;
+mod browse;
 mod minimap;
 mod shadows;
 pub use environment::*;
@@ -243,6 +244,7 @@ pub struct Window2dSession {
     pub(super) raycast_hits: Vec<Option<RaycastHitRecord>>,
     pub(super) camera_fx_enabled: bool,
     pub camera2d: Camera2d,
+    browse: browse::BrowseCamera,
     pub lighting_enabled: bool,
     pub modulate: CanvasModulate,
     pub lights: Vec<PointLight2d>,
@@ -632,9 +634,34 @@ impl Window2dSession {
             if !is_safe_relative(&z_doc.tilemap) {
                 return Err(format!("game2d.zone `{z_id}`: unsafe tilemap {:?}", z_doc.tilemap));
             }
+            if z_doc.browse_camera {
+                let valid_bounds = z_doc.camera_bounds.is_some_and(|[l, t, r, b]| {
+                    [r - l, b - t].into_iter().all(|n| n.is_finite() && n > 0.0)
+                });
+                let valid_size = [doc.camera.width, doc.camera.height]
+                    .into_iter().all(|n| n.is_finite() && n > 0.0);
+                let spawn = z_doc.spawn.unwrap_or(doc.player.spawn);
+                if !valid_bounds || !valid_size || !spawn.into_iter().all(f32::is_finite)
+                    || doc.camera_fx.is_some() || fixed.is_some()
+                {
+                    return Err(format!(
+                        "game2d.zone {z_id:?}: browse_camera requires finite bounds, camera and spawn without camera_fx or fixed_v1"
+                    ));
+                }
+            }
             if z_id != &current_map {
-                let z_map = TileMapV2::load_from_source(&source, &z_doc.tilemap)
-                    .map_err(|e| source.context(&z_doc.tilemap, e))?;
+                let z_map = if z_doc.optional {
+                    let Some(map) = optional_zone_map(&source, &z_doc.tilemap)
+                        .map_err(|e| source.context(&z_doc.tilemap, e))?
+                    else {
+                        source.advance()?;
+                        continue;
+                    };
+                    map
+                } else {
+                    TileMapV2::load_from_source(&source, &z_doc.tilemap)
+                        .map_err(|e| source.context(&z_doc.tilemap, e))?
+                };
                 for atlas in z_map.tileset().atlases() {
                     if !atlas_images.contains_key(&atlas.id) {
                         let raw = source
@@ -1221,7 +1248,7 @@ impl Window2dSession {
         postfx_cfg.water_regions =
             Self::resolve_zone_water_regions(&doc.zones, &current_map, &default_water_regions);
         source.advance()?;
-        let session = Self {
+        let mut session = Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
             map,
@@ -1243,6 +1270,7 @@ impl Window2dSession {
             raycast_hits: Vec::new(),
             camera_fx_enabled,
             camera2d,
+            browse: browse::BrowseCamera::new([doc.camera.width, doc.camera.height]),
             lighting_enabled,
             modulate,
             lights,
@@ -1617,6 +1645,7 @@ impl Window2dSession {
             script3_state: Script3RuntimeState::default(),
             script3_calls_executed: 0,
         };
+        session.reset_browse_camera(effective_spawn);
         Ok(PreparedWindow2d::new(session))
     }
 
@@ -2640,22 +2669,46 @@ impl Window2dSession {
         zone_id: &str,
         spawn_override: Option<[f32; 2]>,
     ) -> Result<(), String> {
-        if zone_id != self.current_map && !self.zone_maps.contains_key(zone_id) {
-            return Err(format!("game2d.switch_zone: unknown zone {zone_id:?}"));
-        }
-        if self.trades.is_some() && self.fishing.phase != FishingPhase::Idle {
-            self.fishing.cancel();
-            self.fishing_hold_reel = false;
-        }
-        if self.trades.is_some() {
-            self.floating_texts.clear();
-            self.player_hit_flash = None;
-        }
         let target_spawn = spawn_override
             .or_else(|| self.zone_docs.get(zone_id).and_then(|z| z.spawn))
             .unwrap_or(self.player_doc.spawn);
 
+        if !target_spawn.into_iter().all(f32::is_finite) {
+            return Err(format!("game2d.switch_zone: non-finite spawn for {zone_id:?}"));
+        }
         if zone_id != self.current_map {
+            // Prepare against borrowed destination data. No map, props, visit
+            // history, trade state or camera may change on a collider error.
+            let map = self.zone_maps.get(zone_id).ok_or_else(|| {
+                if let Some(zone) = self.zone_docs.get(zone_id).filter(|z| z.optional) {
+                    format!("game2d.switch_zone: unavailable map {:?} for {zone_id:?}", zone.tilemap)
+                } else {
+                    format!("game2d.switch_zone: unknown zone {zone_id:?}")
+                }
+            })?;
+            let props = self.zone_props.get(zone_id)
+                .or_else(|| self.zone_docs.get(zone_id).map(|z| &z.props))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
+            let player_body = physics.add_body(BodySpec2d {
+                kind: BodyKind2d::Kinematic,
+                pos: target_spawn,
+                shape: ColliderShape2d::Circle {
+                    radius: self.player_doc.radius,
+                },
+                is_sensor: false,
+                base_elevation: 0.0,
+                height: 1.0,
+                tag: "player".into(),
+            })?;
+            let (raw_solid, merged, footprints) = add_map_and_prop_colliders(
+                &mut physics,
+                map,
+                props,
+                &self.atlas_images,
+            )?;
+
             let mut next_map = self
                 .zone_maps
                 .remove(zone_id)
@@ -2732,24 +2785,6 @@ impl Window2dSession {
             self.floating_texts.clear();
             self.water_ripple_cooldown = 0.0;
 
-            let mut physics = PhysicsWorld2d::new([0.0, 0.0]);
-            let player_body = physics.add_body(BodySpec2d {
-                kind: BodyKind2d::Kinematic,
-                pos: target_spawn,
-                shape: ColliderShape2d::Circle {
-                    radius: self.player_doc.radius,
-                },
-                is_sensor: false,
-                base_elevation: 0.0,
-                height: 1.0,
-                tag: "player".into(),
-            })?;
-            let (raw_solid, merged, footprints) = add_map_and_prop_colliders(
-                &mut physics,
-                &self.map,
-                &self.props,
-                &self.atlas_images,
-            )?;
             self.physics = physics;
             self.player_body = player_body;
             self.raw_solid_tiles = raw_solid;
@@ -2764,6 +2799,14 @@ impl Window2dSession {
         } else {
             self.physics.set_body_pos(self.player_body, target_spawn)?;
         }
+        if self.trades.is_some() && self.fishing.phase != FishingPhase::Idle {
+            self.fishing.cancel();
+            self.fishing_hold_reel = false;
+        }
+        if self.trades.is_some() {
+            self.floating_texts.clear();
+            self.player_hit_flash = None;
+        }
 
         if self.camera_fx_enabled {
             self.camera2d.snap_to(target_spawn);
@@ -2772,6 +2815,7 @@ impl Window2dSession {
             self.cam.left = target_spawn[0] - self.cam.width * 0.5;
             self.cam.top = target_spawn[1] - self.cam.height * 0.5;
         }
+        self.reset_browse_camera(target_spawn);
         Ok(())
     }
 
@@ -2839,8 +2883,9 @@ impl Window2dSession {
     }
 
     pub fn ui_click(&mut self, px: [f32; 2]) -> Result<Option<String>, String> {
+        let blocked = self.has_browse_camera() && self.world_ui_hit(px, None);
         let triggered = self.ui_click_controls(px)?;
-        if triggered.is_none() && self.has_node_hook("tile_click")
+        if triggered.is_none() && !blocked && self.has_node_hook("tile_click")
             && !self.ui_tree.as_ref().is_some_and(|tree| tree.active_modal().is_some())
         {
             if let Some([tx, ty]) = self.clicked_tile(px) {
@@ -4731,6 +4776,31 @@ impl Window2dSession {
         self.skill_projectiles
             .retain(|p| !p.hit && p.age < p.ttl_sec);
     }
+}
+
+/// Keep I/O, cancellation, path, metadata budget and shared tileset errors
+/// outside the recoverable boundary. Only the map document itself may fail.
+/// Use the normal TileMapV2 parser after resolving its dependency explicitly.
+fn optional_zone_map(source: &dyn AssetSource, path: &str) -> Result<Option<TileMapV2>, String> {
+    use agp::render2d::tileset::{TileSetV2, MAX_TILESET_JSON_BYTES};
+
+    #[derive(serde::Deserialize)]
+    struct MapHeader {
+        tileset: String,
+    }
+
+    let bytes = source.read_bytes(path)?;
+    if bytes.len() > MAX_TILESET_JSON_BYTES {
+        return Err(format!("tilemap_v2.budget: {path} exceeds 4MiB"));
+    }
+    let Ok(header) = serde_json::from_slice::<MapHeader>(&bytes) else {
+        return Ok(None);
+    };
+    if !is_safe_relative(&header.tileset) {
+        return Err(format!("game2d.zone: unsafe tileset path {:?}", header.tileset));
+    }
+    let tileset = TileSetV2::load_from_source(source, &header.tileset)?;
+    Ok(TileMapV2::from_json_bytes(&bytes, tileset).ok())
 }
 
 fn add_map_and_prop_colliders(

@@ -269,6 +269,12 @@ pub struct NodeScript2dBinding {
 #[serde(deny_unknown_fields)]
 pub struct Zone2dDoc {
     pub tilemap: String,
+    /// Isolate malformed tilemap content for a non-initial destination.
+    #[serde(default)]
+    pub optional: bool,
+    /// Opt in to a bounded pointer camera for ordinary (non-fixed) sessions.
+    #[serde(default)]
+    pub browse_camera: bool,
     #[serde(default)]
     pub environment: Option<Environment2d>,
     #[serde(default)]
