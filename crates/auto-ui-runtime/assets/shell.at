@@ -10,7 +10,8 @@
 //   出：`__desktop_cmd`（候选 B 命令总线 —— 宿主每周期读+清；记录
 //       "verb\targ"，多条以 "\n" 连接。词表：launch/close/focus/layout/
 //       summon/workspace/workspace_next/activate + v1.1 增量
-//       workspace_add/workspace_close/send_to + v1.2 增量
+//       workspace_add/workspace_close/send_to + UX-01 的 switcher_toggle、
+//       chrome_open/chrome_close（显式栏菜单独占输入）+ v1.2 增量
 //       notify/notes_toggle/notes_clear/notes_dismiss + v1.3 增量
 //       focus_native/close_native——arg 直传条目 wid "N<slot>"，宿主侧
 //       剥 N 前缀取 slot id + v1.4 增量
@@ -59,23 +60,30 @@ widget Desktop {
         // ——同排空周期多命令换行连接不互相覆盖；宿主 parse_records 按
         // 记录切分逐条执行，协议 v1.8 登记追加语义）。
         SendCmd(str),
-        LayoutGrid, LayoutStack,
+        LayoutGrid, LayoutStack, LayoutFree,
         WinFocus(str), WinClose(str), WinMin(str),
         ActivateApp(str), SetWorkspace(str),
         // PLAN-040 F2c：任务栏窗口条目单击（外层 mouse-area 承载——
         // popover 开启期锚点点击被捕获，按钮 onclick 不可达）。菜单开
         // = 只收菜单；否则 = 聚焦/恢复该窗。
         IconClick(str),
-        WorkspaceAdd,
+        WorkspaceAdd, WorkspaceTemplate(str), WorkspaceDuplicate(str), WorkspaceDelete(str), WorkspaceDeleteConfirm, WorkspaceDeleteCancel, WorkspaceMenu, MoveWindow(str, str),
         NotificationToggle,
         NativeFocus(str), NativeClose(str),
         OpenSettingsPanel,
-        // PLAN-526 T18：分区切换面板开合（触发 icon；热键切换由宿主
-        // 直写 switcher_open 并计时收起）。
+        // PLAN-118 (UX-02)：任务栏笔钮切换桌面整理模式（desktop_edit_toggle）。
+        DesktopEditToggle,
+        // PLAN-119 (UX-03)：活动岛展开/收起切换（island_toggle）。
+        IslandToggle,
+        // PLAN-122 (UX-06)：托盘控制中心、输入源切换与时钟日历/提醒弹层。
+        TrayToggle,
+        TrayInputCycle,
+        TrayClockToggle,
+        // Ctrl+Tab 与任务栏共用同一个 MRU 切换器。
         SwitcherToggle,
         // PLAN-526 T8：dock 条目右键菜单（win_menu 态门控 popover 内容
         // 切换——hover 缩略 / 菜单二态；条目聚焦/最小化/关闭三动作）。
-        WinMenu(str),
+        WinMenu(str), PinMenu(str),
         // PLAN-010 N6c：菜单态关闭（icon 菜单 MenuClose 同构——popover
         // ondismiss 专用；hover 离开不再兼清菜单，菜单项方可触及）。
         WinMenuClose,
@@ -104,6 +112,12 @@ widget Desktop {
         // PLAN-012 v1.6：通知面板可见性（"1"/""；宿主 overlay 组件直读
         // 投影——铃铛打开态高亮唯一事实源，外点/×/Esc 自隐后同步翻转）。
         var __wm_notes_visible str = ""
+        // PLAN-122 (UX-06)：系统托盘与输入源投影态（宿主按会话能力与视口宽度派生）。
+        var __wm_tray_input str = "US"
+        var __wm_tray_status str = ""
+        var __wm_tray_privacy str = ""
+        var __wm_tray_open str = ""
+        var __wm_tray_battery str = ""
         // PLAN-024 v1.8：dashboard 面板可见性投影（"1"/""——dock Dashboard 钮
         // 打开态高亮判据；__wm_notes_visible 同型）。
         var __wm_dashboard str = ""
@@ -160,9 +174,8 @@ widget Desktop {
         var win_menu str = ""
         // PLAN-526 T11：关机确认面板态（"1" = 待确认）。
         var shutdown_ask str = ""
-        // PLAN-526 T18：分区切换预览面板态（"1" = 开；热键切换时宿主
-        // 置位 + switcher_until 计时自动收起）。
-        var switcher_open str = ""
+        // 工作区菜单只控制当前面弹层，工作区身份始终来自宿主投影。
+        var workspace_open str = ""
     }
 
     view {
@@ -202,6 +215,82 @@ widget Desktop {
                         onclick: .SummonLauncher
                         style: "h-11 w-11 px-0 text-4xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
                     }
+                    // UX-01：窗口切换与工作区分开。只在栏内显示当前编号，
+                    // 其余桌面放在菜单里，避免窗口变多时挤走状态区。
+                    button (icon: "iconfile:desktop-switch", variant: "ghost") {
+                        onclick: .SwitcherToggle
+                        style: "h-11 w-11 px-0 text-4xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
+                    }
+                    row {
+                        style: "items-center gap-0"
+                        for active in .__wm_workspaces {
+                            if active.current == "1" {
+                                popover (open: .workspace_open == "1", placement: "top-start", ondismiss: .WinMenuClose, class: "p-2 border rounded-xl bg-card") {
+                                    button (text: active.name + " ▾", variant: "ghost") {
+                                        onclick: .WorkspaceMenu
+                                        style: "w-24 h-11 rounded-lg text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/20 truncate"
+                                    }
+                                    col {
+                                        style: "w-64 gap-2"
+                                        text "工作区总览" { style: "text-sm font-medium text-foreground" }
+                                        for ws in .__wm_workspaces {
+                                            button (text: ws.name, variant: "ghost") {
+                                                onclick: .SetWorkspace(ws.id)
+                                                style: if ws.current == "1" {
+                                                    "w-64 h-9 rounded-lg bg-primary text-primary-foreground text-sm"
+                                                } else {
+                                                    "w-64 h-9 rounded-lg bg-muted/60 text-foreground hover:bg-primary/10 text-sm"
+                                                }
+                                            }
+                                        }
+                                        button (text: "＋ 新建桌面", variant: "ghost") {
+                                            onclick: .WorkspaceAdd
+                                            style: "w-64 h-9 rounded-lg bg-muted text-foreground hover:bg-primary/20 text-sm"
+                                        }
+                                        row {
+                                            style: "w-64 gap-1"
+                                            button (text: "工作模板", variant: "ghost") {
+                                                onclick: .WorkspaceTemplate("work")
+                                                style: "flex-1 h-8 rounded-lg bg-muted text-foreground hover:bg-primary/20 text-xs"
+                                            }
+                                            button (text: "休闲模板", variant: "ghost") {
+                                                onclick: .WorkspaceTemplate("leisure")
+                                                style: "flex-1 h-8 rounded-lg bg-muted text-foreground hover:bg-primary/20 text-xs"
+                                            }
+                                        }
+                                        row {
+                                            style: "w-64 gap-1"
+                                            button (text: "复制布局", variant: "ghost") {
+                                                onclick: .WorkspaceDuplicate(active.id)
+                                                style: "flex-1 h-8 rounded-lg bg-muted/60 text-foreground hover:bg-primary/15 text-xs"
+                                            }
+                                            button (text: "删除当前区", variant: "ghost") {
+                                                onclick: .WorkspaceDelete(active.id)
+                                                style: "flex-1 h-8 rounded-lg bg-muted/60 text-foreground hover:bg-destructive/20 text-xs"
+                                            }
+                                        }
+                                        row {
+                                            style: "w-64 gap-1"
+                                            button (text: "确认迁移删除", variant: "ghost") {
+                                                onclick: .WorkspaceDeleteConfirm
+                                                style: "flex-1 h-7 rounded-lg bg-muted/40 text-foreground hover:bg-destructive/20 text-xs"
+                                            }
+                                            button (text: "取消删除", variant: "ghost") {
+                                                onclick: .WorkspaceDeleteCancel
+                                                style: "flex-1 h-7 rounded-lg bg-muted/40 text-foreground hover:bg-primary/10 text-xs"
+                                            }
+                                        }
+                                        text "Ctrl+Alt+←/→ 切换，加 Shift 移窗" { style: "text-xs text-muted-foreground" }
+                                        text "Ctrl+Alt+N 新建  ·  Ctrl+Alt+D 显示桌面" { style: "text-xs text-muted-foreground" }
+                                    }
+                                }
+                            }
+                        }
+                        button (text: "＋", variant: "ghost") {
+                            onclick: .WorkspaceAdd
+                            style: "w-9 h-11 px-0 text-xl rounded-lg bg-muted text-foreground hover:bg-primary/10"
+                        }
+                    }
                     // Plan 503：dock 图标格 48px rounded-xl(stella 签名)。
                     // Plan 518 G3：格常驻透明(hover 才出格,rounded-xl 保留),
                     // 运行指示改贴底宽条(原侧位 4px 圆点可感知性弱,形态实机定)。
@@ -214,19 +303,19 @@ widget Desktop {
                             // 条带 mt-[3px]（用户实测裁定：2px 时视觉贴高亮框，
                             // 下移 1px 留缝；五处条带臂同值——pinned 三态 +
                             // 窗口条目二态）。
-                            style: "h-14 items-center justify-start pt-1.5"
+                            style: "w-12 h-14 justify-start pt-1.5"
                             // PLAN-012 W4：pinned 图标右键菜单（win_menu 态
-                            // 复用同一 popover 容器，菜单键 = pinned id）——
+                            // 复用同一 popover 容器，菜单键 = app: 加 pinned id）——
                             // 「取消固定」+ 该 app 逐窗「聚焦/关闭」（Win11
                             // 跳表形态；最小化延后，见 PLAN-012 非目标）。
                             // PLAN-012 W7：聚焦附加底色高亮（与 hover 同款
                             // bg-foreground/10 常驻——Win11 形态；判据 =
                             // __wm_focused_app 标量投影）。
-                            popover (open: .win_menu == p.id, placement: "top", ondismiss: .WinMenuClose, class: "p-1 border rounded bg-card") {
+                            popover (open: .win_menu == "app:" + p.id, placement: "top", ondismiss: .WinMenuClose, class: "p-1 border rounded bg-card") {
                                 button (icon: p.icon, variant: "ghost") {
                                     onclick: .ActivateApp(p.id)
-                                    oncontextmenu.prevent: .WinMenu(p.id)
-                                    style: if .__wm_focused_app == p.id {
+                                    oncontextmenu.prevent: .PinMenu(p.id)
+                                    style: if .__wm_focused_app == "" + p.id {
                                         "h-11 w-11 px-0 text-4xl rounded-xl bg-white/50 text-foreground hover:bg-white/50"
                                     } else {
                                         "h-11 w-11 px-0 text-4xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
@@ -243,6 +332,14 @@ widget Desktop {
                                             button (text: "聚焦 " + w.title, variant: "ghost") {
                                                 onclick: .WinFocus(w.wid)
                                                 style: "h-8 px-2 text-sm rounded-md bg-transparent text-foreground hover:bg-primary/10 text-left truncate max-w-full"
+                                            }
+                                            for ws in .__wm_workspaces {
+                                                if ws.id != w.workspace {
+                                                    button (text: "移至桌面 " + ws.label, variant: "ghost") {
+                                                        onclick: .MoveWindow(w.wid, ws.id)
+                                                        style: "w-40 h-9 rounded-md text-sm bg-muted text-foreground hover:bg-primary/20"
+                                                    }
+                                                }
                                             }
                                             button (text: "关闭 " + w.title, variant: "ghost") {
                                                 onclick: .WinClose(w.wid)
@@ -261,10 +358,10 @@ widget Desktop {
                             // 调用死点（求值器无方法臂，恒 false，实机探针
                             // 定性：运行中 pinned 图标永无灰条）。
                             if .__wm_focused_app == p.id {
-                                div { style: "h-1 w-6 rounded-full bg-primary mt-[3px]" }
+                                div { style: "h-1 w-11 rounded-full bg-primary mt-[3px]" }
                             } else {
                                 if p.running == "1" {
-                                    div { style: "h-1 w-6 rounded-full bg-muted-foreground/60 mt-[3px]" }
+                                    div { style: "h-1 w-11 rounded-full bg-muted-foreground/60 mt-[3px]" }
                                 } else {
                                     // 无指示条也占位（透明），保证按钮纵位恒定。
                                     div { style: "h-1 w-6 mt-[3px]" }
@@ -325,7 +422,7 @@ widget Desktop {
                                 col {
                                     // 2026-09-15：同 pinned 列——全高固定，条带
                                     // 不挤动按钮。
-                                    style: "h-14 items-center justify-start pt-1.5"
+                                    style: "w-12 h-14 justify-start pt-1.5"
                                     // PLAN-012 W7：聚焦左竖条退役（实机被感知为
                                     // "分隔符"）——聚焦语义由底条主色 + 底色高亮
                                     // 承接（Win11 形态，与 pinned 图标同款三态）。
@@ -359,6 +456,9 @@ widget Desktop {
                                         // 秒关（菜单项不可达，用户实测）。
                                         popover (open: (.dock_hover == w.wid && .win_menu == "") || .win_menu == w.wid, placement: "top", ondismiss: .WinMenuClose, class: "p-1 border rounded bg-card") {
                                             button (icon: w.icon, variant: "ghost") {
+                                                // The compiled button requires a primary action even when
+                                                // the outer mouse-area handles an open preview.
+                                                onclick: .IconClick(w.wid)
                                                 oncontextmenu.prevent: .WinMenu(w.wid)
                                                 style: if w.focused == "1" {
                                                     "h-11 w-11 px-0 text-4xl rounded-xl bg-white/50 text-foreground hover:bg-white/50"
@@ -376,6 +476,14 @@ widget Desktop {
                                                     button (text: "最小化", variant: "ghost") {
                                                         onclick: .WinMin(w.wid)
                                                         style: "h-8 px-2 text-sm rounded-md bg-transparent text-foreground hover:bg-primary/10 text-left"
+                                                    }
+                                                    for ws in .__wm_workspaces {
+                                                        if ws.id != w.workspace {
+                                                            button (text: "移至桌面 " + ws.label, variant: "ghost") {
+                                                                onclick: .MoveWindow(w.wid, ws.id)
+                                                                style: "w-36 h-9 rounded-md text-sm bg-muted text-foreground hover:bg-primary/20"
+                                                            }
+                                                        }
                                                     }
                                                     button (text: "关闭", variant: "ghost") {
                                                         onclick: .WinClose(w.wid)
@@ -409,9 +517,9 @@ widget Desktop {
                                     // PLAN-012 W7：条目底条——窗口条目必在运行
                                     //（本组未固定条目），二态即可：聚焦主色 / 非聚焦灰。
                                     if w.focused == "1" {
-                                        div { style: "h-1 w-6 rounded-full bg-primary mt-[3px]" }
+                                        div { style: "h-1 w-11 rounded-full bg-primary mt-[3px]" }
                                     } else {
-                                        div { style: "h-1 w-6 rounded-full bg-muted-foreground/60 mt-[3px]" }
+                                        div { style: "h-1 w-11 rounded-full bg-muted-foreground/60 mt-[3px]" }
                                     }
                                 }
                             }
@@ -419,58 +527,6 @@ widget Desktop {
                     }
                     spacer {
                         style: "flex-1 h-8"
-                    }
-                    // PLAN-526 T18：分区切换器触发 icon（原直列分区条
-                    // "1 ×/2 ×/+/⇥" 整组退役——点击开合上方悬浮预览面板，
-                    // 热键切换时宿主 transient 置位同面板）。
-                    // PLAN-012 W7：开关型图标两态（面板/窗打开 = 底色常驻
-                    // 高亮 bg-foreground/10 与 hover 同款，关闭 = 透明——
-                    // Win11 flyout 形态；本钮判据 = 本地态 switcher_open）。
-                    // PLAN-012 W3：面板本体迁入 popover（锚 = 本钮，top-end
-                    // 右锚定；open 条件直读 switcher_open——热键置位/1.6s
-                    // tick 收起路径不变；ondismiss = 外点/Esc 关闭，Win11
-                    // 任务视图形态让位外点关闭语义）。
-                    popover (open: .switcher_open == "1", placement: "top-end", ondismiss: .SwitcherToggle, class: "p-2 border rounded bg-card") {
-                        // 2026-09-15 用户裁定：square-stack lucide → desktop-switch
-                        // 位图（双窗循环箭头，assets/icons/desktop-switch）。
-                        button (icon: "iconfile:desktop-switch", variant: "ghost") {
-                            onclick: .SwitcherToggle
-                            style: if .switcher_open == "1" {
-                                "h-11 w-11 px-0 text-4xl rounded-xl bg-white/50 text-foreground hover:bg-white/50"
-                            } else {
-                                "h-11 w-11 px-0 text-4xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
-                            }
-                        }
-                        row {
-                            style: "items-center gap-2 px-1 pb-1"
-                            // PLAN-012 W3：分区卡点击用 mouse-area 承载（绕开
-                            // "popover content 内 for 循环体 button 不物化"的
-                            // VM 模板转换问题——二分定位在案 scratch/p012；
-                            // 卡片边框/高亮样式由 col 条件样式承载）。
-                            for ws in .__wm_workspaces {
-                                mouse-area (onclick: .SetWorkspace(ws.id)) {
-                                    col {
-                                        style: if ws.current == "1" {
-                                            "w-44 p-2 rounded-xl border-2 border-primary bg-card/95 text-foreground hover:bg-white/50"
-                                        } else {
-                                            "w-44 p-2 rounded-xl border bg-card/95 text-foreground hover:bg-white/50"
-                                        }
-                                        text ws.label { style: "text-xs text-muted-foreground" }
-                                        workspace_preview (ws: ws.id, fallback: "app-window") {
-                                            style: "w-44 h-16 rounded-lg"
-                                        }
-                                    }
-                                }
-                            }
-                            // 2026-09-15：新建虚拟桌面卡（WorkspaceAdd →
-                            // workspace_add 动词，宿主建区后回注本面板）。
-                            mouse-area (onclick: .WorkspaceAdd) {
-                                col {
-                                    style: "w-12 h-[88px] rounded-xl border bg-card/95 text-muted-foreground items-center justify-center hover:bg-white/50 cursor-pointer"
-                                    text "+" { style: "text-xl text-muted-foreground" }
-                                }
-                            }
-                                                }
                     }
                     // PLAN-526 T17：布局钮 lucide 化（文字字形 ▦▤▢ 与
                     // 矢量 icon 的视觉尺寸差不复存在）。
@@ -495,6 +551,16 @@ widget Desktop {
                         } else {
                             "h-11 w-11 px-0 text-4xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
                         }
+                    }
+                    // PLAN-118 (UX-02)：桌面整理笔钮（鼠标与键盘可达，切换统一网格编辑事务）。
+                    button (icon: "pencil", variant: "ghost") {
+                        onclick: .DesktopEditToggle
+                        style: "h-11 w-11 px-0 text-xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
+                    }
+                    // PLAN-119 (UX-03)：活动岛入口（任务栏系统区可达，收放共用岛）。
+                    button (icon: "sparkles", variant: "ghost") {
+                        onclick: .IslandToggle
+                        style: "h-11 w-11 px-0 text-xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
                     }
                     // PLAN-526 T35：Free 布局钮（square）退役——T33 同预设
                     // 再按即回手动排布，独立 Free 钮冗余（用户八轮反馈 #2）。
@@ -584,31 +650,37 @@ widget Desktop {
                             }
                         }
                     }
-                    // Plan 497 G2：托盘组右置尾部——[状态图标挂载点容器]
-                    // [时钟]。挂载点 v1 为空 row（app 图标注册 API 为
-                    // 非目标；容器先行占位，后续状态图标挂此）；
-                    // 铃铛（479）/齿轮（487）/电源（526）即组内既有成员。
+                    // PLAN-122 (UX-06)：系统托盘实装——输入源切换钮 + 控制中心/设备状态钮
+                    // （隐私采集红点可见；窄屏由宿主自动折叠文字为紧凑图标）。
                     row {
-                        style: "items-center gap-0"
-                    }
-                    // PLAN-014 W-06'：时钟两行（上行 HH:MM / 下行 M月D日
-                    // 周X——__wm_clock/__wm_date 独立注入独立脏帧；无点击
-                    // 臂——注册表无日历 app，§10-Q3）。
-                    // PLAN-035 T-01：justify-center 退役——适配层对无 width
-                    // 类的 justify-center 列给包装容器 width=Fill（垂直居
-                    // 中实现副作用，renderer.rs apply_column_style），clock
-                    // 列由此成为任务栏行第二个 Fill 元素与 spacer 平分剩余
-                    // 空间，右组图标被夹屏幕中央（实机+headless 双证，
-                    // tmp/p035/attribution.md #1）。行 items-center 已承载
-                    // 垂直居中，列须 shrink 包裹（SD-05 布局合同：任务栏
-                    // 主轴 Fill 元素恰一）。
-                    col {
-                        style: "items-center px-2"
-                        text .__wm_clock {
-                            style: "text-xs text-muted-foreground tabular-nums leading-tight"
+                        style: "items-center gap-1"
+                        button (text: .__wm_tray_input, variant: "ghost") {
+                            onclick: .TrayInputCycle
+                            style: "h-9 px-2 text-xs font-semibold rounded-lg bg-muted/60 text-foreground hover:bg-primary/20"
                         }
-                        text .__wm_date {
-                            style: "text-[10px] text-muted-foreground leading-tight"
+                        button (text: if .__wm_tray_status != "" { .__wm_tray_status } else { "控制" }, variant: "ghost") {
+                            onclick: .TrayToggle
+                            style: if .__wm_tray_open == "1" {
+                                "h-9 px-2 text-xs rounded-lg bg-primary text-primary-foreground"
+                            } else {
+                                if .__wm_tray_privacy == "1" {
+                                    "h-9 px-2 text-xs rounded-lg bg-error/25 text-error"
+                                } else {
+                                    "h-9 px-2 text-xs rounded-lg bg-muted/60 text-foreground hover:bg-primary/20"
+                                }
+                            }
+                        }
+                    }
+                    // PLAN-122 (UX-06)：点击时钟打开日历/时区/提醒弹层（tray_clock_toggle）。
+                    mouse-area (onclick: .TrayClockToggle) {
+                        col {
+                            style: "items-center px-2 cursor-pointer"
+                            text .__wm_clock {
+                                style: "text-xs text-muted-foreground tabular-nums leading-tight"
+                            }
+                            text .__wm_date {
+                                style: "text-[10px] text-muted-foreground leading-tight"
+                            }
                         }
                     }
                     // PLAN-019 v1.7：显示桌面 sliver（任务栏最右缘细条——
@@ -649,15 +721,17 @@ widget Desktop {
                     }
                 }
             }
-            // PLAN-526 T18：分区切换悬浮预览面板 → PLAN-012 W3 已迁入任务栏
-            // square-stack 钮的 popover（top-end 右锚定 + 外点关闭）——原
-            // 内联 if 行退役（非 popover 无 ondismiss = 外点关闭不可达根因）。
             // 虚拟窗层让位（flex-1 在 iced 适配器只映射主轴（row=宽），
             // 纵向撑开须显式 h-full —— 463 T5 实测修正）。
             spacer {
                 style: "w-full h-full"
             }
         }
+    }
+
+    // 窗口退出时菜单锚点可能已消失，Esc 仍能释放栏的输入权。
+    bind {
+        "Escape" -> .WinMenuClose
     }
 
     on {
@@ -681,31 +755,42 @@ widget Desktop {
         .LayoutStack -> { .SendCmd("layout_toggle\tmaster-stack") }
         // PLAN-526 T8：菜单态随动作消费清零（动作项与条目本体共用消息，
         // 非菜单路径清空为无害幂等）。
-        .WinFocus(wid) -> { .SendCmd("focus\t" + wid); .win_menu = ""; .dock_hover = "" }
+        .WinFocus(wid) -> { .WinMenuClose(); .SendCmd("focus\t" + wid) }
         // PLAN-040 F2c：icon 单击 = 菜单开只收菜单；否则恢复/聚焦该窗。
         .IconClick(wid) -> {
             if .win_menu == "" {
                 .SendCmd("focus\t" + wid)
             }
-            .win_menu = ""
-            .dock_hover = ""
+            .WinMenuClose()
         }
-        .WinClose(wid) -> { .SendCmd("close\t" + wid); .win_menu = "" }
-        .WinMin(wid) -> { .SendCmd("win_min\t" + wid); .win_menu = "" }
+        .WinClose(wid) -> { .WinMenuClose(); .SendCmd("close\t" + wid) }
+        .WinMin(wid) -> { .WinMenuClose(); .SendCmd("win_min\t" + wid) }
         .ActivateApp(app) -> { .SendCmd("activate\t" + app) }
-        .SetWorkspace(id) -> { .SendCmd("workspace\t" + id); .switcher_open = "" }
-        // PLAN-526 T18：面板开合（触发 icon 二态翻转；热键切换由宿主
-        // 直写 switcher_open 并 ServiceTick 计时收起）。PLAN-012 W3：
-        // popover ondismiss 复用本臂（开态下外点/Esc → 翻转即收）。
-        .SwitcherToggle -> {
-            if .switcher_open == "1" {
-                .switcher_open = ""
-            } else {
-                .switcher_open = "1"
+        .SetWorkspace(id) -> { .WinMenuClose(); .SendCmd("workspace\t" + id) }
+        .MoveWindow(wid, id) -> {
+            .WinMenuClose()
+            .SendCmd("send_to\t" + wid + "\t" + id)
+        }
+        .SwitcherToggle -> { .SendCmd("switcher_toggle") }
+        .WorkspaceMenu -> {
+            .workspace_open = "1"
+            .SendCmd("chrome_open")
+        }
+        .WorkspaceAdd -> {
+            .SendCmd("workspace_add")
+            // 保持原区和编辑会话，等回注的真实编号再允许跳转。
+            if .workspace_open == "" {
+                if .__wm_workspaces.len() > 0 {
+                    .WorkspaceMenu()
+                }
             }
         }
-        // Plan 478 T5：pager 增/删分区（协议 v1.1 动词；非空/末分区门在宿主臂）。
-        .WorkspaceAdd -> { .SendCmd("workspace_add") }
+        .WorkspaceTemplate(tpl) -> { .SendCmd("workspace_template\t" + tpl) }
+        .WorkspaceDuplicate(id) -> { .SendCmd("workspace_duplicate\t" + id) }
+        .WorkspaceDelete(id) -> { .SendCmd("workspace_delete\t" + id) }
+        .WorkspaceDeleteConfirm -> { .WinMenuClose(); .SendCmd("workspace_delete_confirm") }
+        .WorkspaceDeleteCancel -> { .SendCmd("workspace_delete_cancel") }
+        .LayoutFree -> { .SendCmd("layout\tfree") }
         // Plan 479 T4：通知中心开关（协议 v1.2 无参动词；宿主臂落
         // toggle_notification_center 执行体——开面板即未读清零）。
         .NotificationToggle -> { .SendCmd("notes_toggle") }
@@ -715,29 +800,48 @@ widget Desktop {
         .DashboardToggle -> { .SendCmd("dashboard_toggle") }
         // Plan 486 v1.3：native 条目聚焦/关闭（arg 直传 wid "N<slot>"，
         // 宿主 parse 剥 N 前缀取 slot id——shell 零字符串加工）。
-        .NativeFocus(wid) -> { .SendCmd("focus_native\t" + wid); .win_menu = "" }
-        .NativeClose(wid) -> { .SendCmd("close_native\t" + wid); .win_menu = "" }
+        .NativeFocus(wid) -> { .WinMenuClose(); .SendCmd("focus_native\t" + wid) }
+        .NativeClose(wid) -> { .WinMenuClose(); .SendCmd("close_native\t" + wid) }
         // Plan 487 M4 v1.4：设置面板召唤（无参动词；宿主臂落
         // toggle_settings 执行体——二态翻转，面板可见再点即关）。
         .OpenSettingsPanel -> { .SendCmd("open_settings") }
+        .DesktopEditToggle -> { .SendCmd("desktop_edit_toggle") }
+        .IslandToggle -> { .SendCmd("island_toggle") }
+        .TrayToggle -> { .SendCmd("tray_toggle") }
+        .TrayInputCycle -> { .SendCmd("tray_input_cycle") }
+        .TrayClockToggle -> { .SendCmd("tray_clock_toggle") }
         // PLAN-526 T8：条目右键 → 菜单态（popover open 条件或合 hover）。
-        .WinMenu(wid) -> { .win_menu = wid }
+        .PinMenu(app) -> { .WinMenu("app:" + app) }
+        .WinMenu(wid) -> {
+            .win_menu = wid
+            .workspace_open = ""
+            .shutdown_ask = ""
+            .SendCmd("chrome_open")
+        }
         // PLAN-012 W4 v1.6：单枚固定/取消固定（菜单动作消费即清菜单态；
         // 持久化与投影热同步在宿主执行臂）。
-        .DockPin(app) -> { .SendCmd("dock_pin\t" + app); .win_menu = "" }
-        .DockUnpin(app) -> { .SendCmd("dock_unpin\t" + app); .win_menu = "" }
+        .DockPin(app) -> { .WinMenuClose(); .SendCmd("dock_pin\t" + app) }
+        .DockUnpin(app) -> { .WinMenuClose(); .SendCmd("dock_unpin\t" + app) }
         // PLAN-526 T11：关机确认三态（确认落 shutdown 无参动词；
         // Escape 退出热键退役——T13——后唯一图形退出入口）。
-        .ShutdownRequest -> { .shutdown_ask = "1" }
-        .ShutdownCancel -> { .shutdown_ask = "" }
-        .ShutdownConfirm -> { .SendCmd("shutdown"); .shutdown_ask = "" }
+        .ShutdownRequest -> { .shutdown_ask = "1"; .SendCmd("chrome_open") }
+        .ShutdownCancel -> { .WinMenuClose() }
+        .ShutdownConfirm -> { .WinMenuClose(); .SendCmd("shutdown") }
         // Plan 497 G5：hover 预览态翻转（mouse-area enter/exit 驱动）。
         // PLAN-010 N6c：HoverEnd 退役——hover 离开只清预览态；菜单关闭
         // 走 WinMenuClose（popover ondismiss 外点/Esc + 三动作自带清态），
         // 与 desktop.at icon 菜单（MenuClose）完全同构。
         .HoverWin(wid) -> { .dock_hover = wid }
         .HoverLeave -> { .dock_hover = "" }
-        .WinMenuClose -> { .win_menu = ""; .dock_hover = "" }
+        .WinMenuClose -> {
+            if .win_menu != "" || .workspace_open == "1" || .shutdown_ask == "1" {
+                .SendCmd("chrome_close")
+            }
+            .win_menu = ""
+            .dock_hover = ""
+            .workspace_open = ""
+            .shutdown_ask = ""
+        }
         // PLAN-019 v1.7：显示桌面 sliver（toggle 判据 = __wm_showdesk
         // 宿主投影等式；负一屏上开 picker 时返回臂幂等先关 picker）。
         .ShowDesktopToggle -> {

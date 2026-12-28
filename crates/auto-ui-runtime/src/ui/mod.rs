@@ -13,6 +13,7 @@ pub use auto_val;
 pub mod component;
 pub mod desktop_notifications;
 pub mod desktop_surface_client;
+pub mod desktop_tray;
 pub mod desktop_ux04;
 pub mod file_dialog;
 pub mod modal;

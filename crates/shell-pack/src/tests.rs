@@ -850,6 +850,38 @@ mod desktop_interactions {
     }
 
     #[test]
+    fn shell_tray_input_status_and_clock_buttons_emit_bus_cmds() {
+        let mut faces = desktop_faces();
+        let proj = ShellProjection {
+            tray_input_label: "US".into(),
+            tray_status_summary: "Wi-Fi · 50%".into(),
+            tray_privacy_active: true,
+            tray_open: false,
+            tray_has_battery: false,
+            ..Default::default()
+        };
+        let mut payload = Vec::new();
+        proj.wire_encode(&mut payload);
+        assert!(faces.apply_projection(shell_face::SHELL, &payload));
+        faces.apply_clock(shell_face::SHELL, "12:08", "12/28");
+        let bar = faces.render(shell_face::SHELL).unwrap();
+
+        let (ix, iy) = point(&bar, "US").expect("tray input button rendered");
+        let (sx, sy) = point(&bar, "Wi-Fi · 50%").expect("tray status button rendered");
+        let (cx, cy) = point(&bar, "12:08").expect("tray clock rendered");
+        eprintln!("[shell-pack] tray coords: input=({ix:.1},{iy:.1}) status=({sx:.1},{sy:.1}) clock=({cx:.1},{cy:.1})");
+
+        press(&mut faces, shell_face::SHELL, &bar, "US", MouseButton::Left);
+        assert_eq!(faces.drain_commands(shell_face::SHELL), ["tray_input_cycle"]);
+
+        press(&mut faces, shell_face::SHELL, &bar, "Wi-Fi · 50%", MouseButton::Left);
+        assert_eq!(faces.drain_commands(shell_face::SHELL), ["tray_toggle"]);
+
+        press(&mut faces, shell_face::SHELL, &bar, "12:08", MouseButton::Left);
+        assert_eq!(faces.drain_commands(shell_face::SHELL), ["tray_clock_toggle"]);
+    }
+
+    #[test]
     fn switcher_highlight_tracks_pick_click_and_escape() {
         let mut faces = desktop_faces();
         let initial = project_switcher(&mut faces, ShellEvent::RebuildMru);

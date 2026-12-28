@@ -451,6 +451,9 @@ impl DesktopHostState {
             || self.ws.chrome_open
             || conn_notes_visible(self)
             || conn_dashboard_visible(self)
+            || self.tray.panel_open
+            || self.tray.clock_popover_open
+            || self.tray.lockscreen.locked
     }
 
     pub(super) fn reconcile_focus(&mut self) {
@@ -458,6 +461,8 @@ impl DesktopHostState {
         if next == self.ws.owner {
             return;
         }
+        // PLAN-122 (AC-02): Focus change cancels active IME composition cleanly.
+        self.tray.ime.on_focus_change(next);
         self.cancel_capture();
         self.ws.cancel_composition();
         self.ws.cancel_key_owners();
@@ -859,6 +864,9 @@ impl DesktopHostState {
             }
         } else if conn_notes_visible(self) {
             self.close_notes_panel("dismiss");
+            return;
+        } else if self.tray.panel_open || self.tray.clock_popover_open {
+            self.close_tray_panels("dismiss");
             return;
         } else if conn_dashboard_visible(self) {
             self.set_dashboard_visible(false);

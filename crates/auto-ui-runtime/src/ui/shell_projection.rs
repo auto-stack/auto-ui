@@ -150,6 +150,12 @@ pub struct ShellProjection {
     pub dashboard_visible: bool,
     /// free | grid | master-stack。
     pub layout: String,
+    /// PLAN-122 (UX-06): live system tray & input-source projections.
+    pub tray_input_label: String,
+    pub tray_status_summary: String,
+    pub tray_privacy_active: bool,
+    pub tray_open: bool,
+    pub tray_has_battery: bool,
     /// 指纹（协议 v1 §2.3 段式）——门控判定留在宿主 apply 侧。
     pub fp: String,
 }
@@ -534,6 +540,11 @@ pub mod wire {
             put_bool(out, self.dashboard_visible);
             put_string(out, &self.layout);
             put_string(out, &self.fp);
+            put_string(out, &self.tray_input_label);
+            put_string(out, &self.tray_status_summary);
+            put_bool(out, self.tray_privacy_active);
+            put_bool(out, self.tray_open);
+            put_bool(out, self.tray_has_battery);
         }
 
         pub fn wire_decode(r: &mut Reader<'_>) -> CResult<Self> {
@@ -566,6 +577,23 @@ pub mod wire {
             let dashboard_visible = r.bool()?;
             let layout = r.string()?;
             let fp = r.string()?;
+            let (
+                tray_input_label,
+                tray_status_summary,
+                tray_privacy_active,
+                tray_open,
+                tray_has_battery,
+            ) = if r.remaining() > 0 {
+                (
+                    r.string()?,
+                    r.string()?,
+                    r.bool()?,
+                    r.bool()?,
+                    r.bool()?,
+                )
+            } else {
+                Default::default()
+            };
             Ok(Self {
                 wins,
                 workspaces,
@@ -583,6 +611,11 @@ pub mod wire {
                 showdesk,
                 dashboard_visible,
                 layout,
+                tray_input_label,
+                tray_status_summary,
+                tray_privacy_active,
+                tray_open,
+                tray_has_battery,
                 fp,
             })
         }
@@ -1060,6 +1093,20 @@ impl ShellProjection {
                 s(if self.dashboard_visible { "1" } else { "" }),
             ),
             ShellWrite::Scalar("__wm_layout", s(self.layout.clone())),
+            ShellWrite::Scalar("__wm_tray_input", s(self.tray_input_label.clone())),
+            ShellWrite::Scalar("__wm_tray_status", s(self.tray_status_summary.clone())),
+            ShellWrite::Scalar(
+                "__wm_tray_privacy",
+                s(if self.tray_privacy_active { "1" } else { "" }),
+            ),
+            ShellWrite::Scalar(
+                "__wm_tray_open",
+                s(if self.tray_open { "1" } else { "" }),
+            ),
+            ShellWrite::Scalar(
+                "__wm_tray_battery",
+                s(if self.tray_has_battery { "1" } else { "" }),
+            ),
             ShellWrite::Scalar("__wm_fp", s(self.fp.clone())),
         ]
     }
@@ -1549,6 +1596,11 @@ mod tests {
                 "__wm_showdesk",
                 "__wm_dashboard",
                 "__wm_layout",
+                "__wm_tray_input",
+                "__wm_tray_status",
+                "__wm_tray_privacy",
+                "__wm_tray_open",
+                "__wm_tray_battery",
                 "__wm_fp",
             ]
         );
@@ -1695,6 +1747,13 @@ mod tests {
                 "note_msgs",
                 "note_ats",
                 "note_apps",
+                "note_act1_ids",
+                "note_act1_labels",
+                "note_act2_ids",
+                "note_act2_labels",
+                "note_selected_id",
+                "note_focused_action",
+                "__panel_notice",
                 "__wm_notes",
                 "__wm_notes_unread"
             ],
@@ -1858,6 +1917,7 @@ mod tests {
             dashboard_visible: false,
             layout: "master-stack".into(),
             fp: "3:1,|grid\t3|".into(),
+            ..Default::default()
         };
         let mut buf = Vec::new();
         proj.wire_encode(&mut buf);
