@@ -217,6 +217,12 @@ impl AudioEngine {
         Ok(())
     }
 
+    /// Transfer decoded samples without re-reading files or moving device handles.
+    /// The previous bank on this mixer is replaced. Active voices are unaffected.
+    pub fn take_sound_bank_from(&mut self, other: &mut Self) {
+        self.sounds = std::mem::take(&mut other.sounds);
+    }
+
     pub fn has_sound(&self, key: &str) -> bool {
         self.sounds.contains_key(key)
     }

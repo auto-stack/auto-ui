@@ -4,6 +4,16 @@ use super::*;
 use agp::renderer::sprite::SpriteStore;
 
 impl Window2dSession {
+    pub(super) fn new_tile_renderer(&self, gpu: &GpuDevice, format: wgpu::TextureFormat) -> Result<TileMapV2Renderer, String> {
+        let mut r = TileMapV2Renderer::new(gpu, format, DEFAULT_TILEMAP_V2_CAPACITY)?;
+        if self.ui_tree.as_ref().is_some_and(|t| t.skin.is_some()) {
+            r.register_atlas_image(gpu, "__ui_solid", &ImageData {
+                width: 4, height: 4, rgba: vec![255;64], source_sha256: sha256_hex(&[255;64]),
+            })?;
+        }
+        Ok(r)
+    }
+
     pub fn render_to_view(
         &mut self,
         gpu: &GpuDevice,
@@ -35,12 +45,7 @@ impl Window2dSession {
         };
 
         let mut renderer = self.renderer.take().map(Ok).unwrap_or_else(|| {
-            let mut r = TileMapV2Renderer::new(gpu, format, DEFAULT_TILEMAP_V2_CAPACITY)?;
-            if self.ui_tree.as_ref().is_some_and(|t| t.skin.is_some()) {
-                r.register_atlas_image(gpu, "__ui_solid", &ImageData {
-                    width: 4, height: 4, rgba: vec![255;64], source_sha256: sha256_hex(&[255;64]),
-                })?;
-            }
+            let mut r = self.new_tile_renderer(gpu, format)?;
             for (atlas_id, img) in &self.atlas_images {
                 r.register_atlas_image(gpu, atlas_id, img)?;
             }

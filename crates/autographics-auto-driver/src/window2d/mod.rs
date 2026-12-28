@@ -111,6 +111,9 @@ mod shadows;
 pub use environment::*;
 pub use shadows::*;
 mod render;
+mod prepare;
+pub use prepare::PreparedWindow2d;
+use prepare::LoadingSource;
 mod schema;
 mod fixed;
 mod world_display;
@@ -544,6 +547,11 @@ impl Window2dSession {
     }
 
     pub fn load_from_source(source: Box<dyn AssetSource>) -> Result<Self, String> {
+        Self::prepare(LoadingSource::new(source, None))?.finish()
+    }
+
+    fn prepare(mut source: LoadingSource<'_>) -> Result<PreparedWindow2d, String> {
+        source.check()?;
         let root_buf = source
             .root_path()
             .unwrap_or_else(|| Path::new("."))
@@ -553,14 +561,17 @@ impl Window2dSession {
             .read_bytes("project.json")
             .map_err(|e| format!("game2d.project: {e}"))?;
         let doc: Game2dProjectDoc =
-            serde_json::from_slice(&bytes).map_err(|e| format!("game2d.project: {e}"))?;
+            serde_json::from_slice(&bytes)
+                .map_err(|e| source.context("project.json", format!("game2d.project: {e}")))?;
         if doc.schema != GAME2D_SCHEMA && doc.schema != GAME2D_V2_SCHEMA {
             return Err(format!(
                 "game2d.schema: expected {GAME2D_SCHEMA} or {GAME2D_V2_SCHEMA}, got {}",
                 doc.schema
             ));
         }
-        let fixed = fixed::FixedSimulation::load(source.as_ref(), &doc, &bytes)?;
+        let fixed = fixed::FixedSimulation::load(&source, &doc, &bytes)?;
+        source.advance()?;
+        source.start("map", 1)?;
         let current_map = doc.initial_map.clone().unwrap_or_else(|| "main".to_string());
         let initial_zone_doc = doc.zones.get(&current_map).cloned();
         let default_environment = doc.environment.unwrap_or_else(|| {
@@ -576,12 +587,15 @@ impl Window2dSession {
             return Err(format!("game2d.path: unsafe tilemap path {:?}", initial_map_rel));
         }
 
-        let map = TileMapV2::load_from_source(source.as_ref(), &initial_map_rel)?;
+        let map = TileMapV2::load_from_source(&source, &initial_map_rel)
+            .map_err(|e| source.context(&initial_map_rel, e))?;
         let baked_physics_polys = map.bake_physics_polygons();
         let baked_nav_polys = map.bake_nav_polygons();
         let baked_occluder_polys = map.bake_occluder_polygons();
         let scene_tile_instances = map.collect_scene_instances();
+        source.advance()?;
 
+        source.start("atlases", map.tileset().atlases().len() + doc.extra_atlases.len())?;
         let mut atlas_images: BTreeMap<String, ImageData> = BTreeMap::new();
         for atlas in map.tileset().atlases() {
             let raw = source
@@ -593,8 +607,9 @@ impl Window2dSession {
                     return Err(format!("game2d.atlas sha256 mismatch for {}", atlas.id));
                 }
             }
-            let img = decode_png_bytes(&raw, &sha)?;
+            let img = decode_png_bytes(&raw, &sha).map_err(|e| source.context(&atlas.path, e))?;
             atlas_images.insert(atlas.id.clone(), img);
+            source.advance()?;
         }
         for (atlas_id, rel_path) in &doc.extra_atlases {
             if !is_safe_relative(rel_path) {
@@ -605,10 +620,12 @@ impl Window2dSession {
                     .read_bytes(rel_path)
                     .map_err(|e| format!("game2d.extra_atlas {rel_path}: {e}"))?;
                 let sha = sha256_hex(&raw);
-                let img = decode_png_bytes(&raw, &sha)?;
+                let img = decode_png_bytes(&raw, &sha).map_err(|e| source.context(rel_path, e))?;
                 atlas_images.insert(atlas_id.clone(), img);
             }
+            source.advance()?;
         }
+        source.start("zones", doc.zones.len() + 1)?;
         let mut zone_maps: BTreeMap<String, TileMapV2> = BTreeMap::new();
         let mut zone_props: BTreeMap<String, Vec<PropDoc>> = BTreeMap::new();
         for (z_id, z_doc) in &doc.zones {
@@ -616,20 +633,23 @@ impl Window2dSession {
                 return Err(format!("game2d.zone `{z_id}`: unsafe tilemap {:?}", z_doc.tilemap));
             }
             if z_id != &current_map {
-                let z_map = TileMapV2::load_from_source(source.as_ref(), &z_doc.tilemap)?;
+                let z_map = TileMapV2::load_from_source(&source, &z_doc.tilemap)
+                    .map_err(|e| source.context(&z_doc.tilemap, e))?;
                 for atlas in z_map.tileset().atlases() {
                     if !atlas_images.contains_key(&atlas.id) {
                         let raw = source
                             .read_bytes(&atlas.path)
                             .map_err(|e| format!("game2d.zone `{z_id}` atlas {}: {e}", atlas.path))?;
                         let sha = sha256_hex(&raw);
-                        let img = decode_png_bytes(&raw, &sha)?;
+                        let img = decode_png_bytes(&raw, &sha)
+                            .map_err(|e| source.context(&atlas.path, e))?;
                         atlas_images.insert(atlas.id.clone(), img);
                     }
                 }
                 zone_maps.insert(z_id.clone(), z_map);
                 zone_props.insert(z_id.clone(), z_doc.props.clone());
             }
+            source.advance()?;
         }
         let active_props = if doc.props.is_empty() {
             initial_zone_doc
@@ -860,6 +880,7 @@ impl Window2dSession {
             let grid = AStarGrid2d::from_tilemap_v2(&map, grid_min, grid_max, false);
             nav_grids.insert(current_map.clone(), grid);
             for (z_id, z_map) in &zone_maps {
+                source.check()?;
                 let ([zmin_x, zmin_y], [zmax_x, zmax_y]) = find_occupied_bounds(z_map);
                 let zgrid = AStarGrid2d::from_tilemap_v2(
                     z_map,
@@ -891,7 +912,8 @@ impl Window2dSession {
                 return Err(format!("game2d.path: unsafe scene2d path {scene_rel:?}"));
             }
             let scene_bytes = source.read_bytes(scene_rel)?;
-            let scene_doc = SceneDoc2D::from_json_bytes(&scene_bytes)?;
+            let scene_doc = SceneDoc2D::from_json_bytes(&scene_bytes)
+                .map_err(|e| source.context(scene_rel, e))?;
             let scene_parent = Path::new(scene_rel)
                 .parent()
                 .and_then(|p| p.to_str())
@@ -908,12 +930,13 @@ impl Window2dSession {
                         format!("{scene_parent}/{prefab_rel}")
                     };
                     let pb = source.read_bytes(&joined)?;
-                    Prefab2D::from_json_bytes(&pb)
+                    Prefab2D::from_json_bytes(&pb).map_err(|e| source.context(&joined, e))
                 },
                 &mut signal_bus,
             )?;
         }
         for (idx, (sc_path, sc_pos)) in scene_tile_instances.iter().enumerate() {
+            source.check()?;
             if let Ok(pb) = source.read_bytes(sc_path) {
                 if let Ok(pf) = Prefab2D::from_json_bytes(&pb) {
                     let _ = scene_tree.instantiate_prefab(
@@ -944,11 +967,12 @@ impl Window2dSession {
                 return Err(format!("game2d.path: unsafe input_map path {im_rel:?}"));
             }
             let im_bytes = source.read_bytes(im_rel)?;
-            InputMapDoc::from_json_bytes(&im_bytes)?
+            InputMapDoc::from_json_bytes(&im_bytes).map_err(|e| source.context(im_rel, e))?
         } else {
             InputMapDoc::default_rpg_and_platform()
         };
         let input_state = InputState2D::new(input_map_doc);
+        source.check()?;
         let hot_watcher = if doc.hot_reload && source.root_path().is_some() {
             Some(HotReloadWatcher::with_project_root(project_dir))
         } else {
@@ -978,6 +1002,7 @@ impl Window2dSession {
         let mut audio_engine = AudioEngine::new_mock(44100);
         let mut sounds_loaded = 0usize;
         for (skey, srel) in &doc.sound_assets {
+            source.check()?;
             if is_safe_relative(srel) {
                 if let Ok(raw) = source.read_bytes(srel) {
                     if audio_engine.load_bytes(skey, raw).is_ok() {
@@ -1166,7 +1191,7 @@ impl Window2dSession {
             .collect();
         let auto_script = match &doc.auto_scripts {
             _ if fixed.is_some() => None,
-            Some(cfg) => Some(AutoScript2dHost::compile_from_source(source.as_ref(), cfg)?),
+            Some(cfg) => Some(AutoScript2dHost::compile_from_source(&source, cfg)?),
             None => None,
         };
         let mut script_state = doc
@@ -1195,7 +1220,8 @@ impl Window2dSession {
         let default_water_regions = postfx_cfg.water_regions.clone();
         postfx_cfg.water_regions =
             Self::resolve_zone_water_regions(&doc.zones, &current_map, &default_water_regions);
-        let mut session = Self {
+        source.advance()?;
+        let session = Self {
             root: project_dir.to_path_buf(),
             title: doc.title,
             map,
@@ -1413,7 +1439,7 @@ impl Window2dSession {
             skinned_pipeline: None,
             skinned_meshes_drawn: 0,
             visible_notifiers_on_screen: 0,
-            asset_source: source,
+            asset_source: source.inner,
             baked_physics_polys,
             baked_nav_polys,
             baked_occluder_polys,
@@ -1591,6 +1617,10 @@ impl Window2dSession {
             script3_state: Script3RuntimeState::default(),
             script3_calls_executed: 0,
         };
+        Ok(PreparedWindow2d::new(session))
+    }
+
+    fn activate(mut session: Self) -> Result<Self, String> {
         session.sync_inventory_slots();
         if let Some(host) = &session.auto_script {
             if host.has_entry("on_ready") {
@@ -2971,6 +3001,17 @@ impl Window2dSession {
                 }
             }
         }
+        self.start_hardware_audio(engine);
+    }
+
+    /// Activate the worker's decoded sounds only after the first frame has been presented.
+    pub fn enable_prepared_audio(&mut self) {
+        let mut engine = AudioEngine::new_default();
+        engine.take_sound_bank_from(&mut self.audio_engine);
+        self.start_hardware_audio(engine);
+    }
+
+    fn start_hardware_audio(&mut self, mut engine: AudioEngine) {
         let weights = self.audio_engine.layered_bgm.weights();
         for (k, w) in weights {
             let snd = self

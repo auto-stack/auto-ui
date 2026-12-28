@@ -258,6 +258,19 @@ impl WindowTarget {
         gpu: &GpuDevice,
         encode: impl FnOnce(&wgpu::TextureView),
     ) -> Result<RenderOutcome, RendererError> {
+        self.try_present_frame(gpu, |view| {
+            encode(view);
+            Ok(())
+        })
+    }
+
+    /// Drop the acquired surface texture on an encoding error. Only a fully
+    /// encoded frame is presented and counted. Surface failures propagate too.
+    pub fn try_present_frame<E: From<RendererError>>(
+        &mut self,
+        gpu: &GpuDevice,
+        encode: impl FnOnce(&wgpu::TextureView) -> Result<(), E>,
+    ) -> Result<RenderOutcome, E> {
         if self.minimized || self.config.width == 0 || self.config.height == 0 {
             return Ok(RenderOutcome::SuspendedZeroSize);
         }
@@ -273,12 +286,12 @@ impl WindowTarget {
             Err(wgpu::SurfaceError::Timeout) => {
                 return Ok(RenderOutcome::SuspendedZeroSize);
             }
-            Err(e) => return Err(RendererError::SurfaceLost(format!("{e:?}"))),
+            Err(e) => return Err(RendererError::SurfaceLost(format!("{e:?}")).into()),
         };
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        encode(&view);
+        encode(&view)?;
         frame.present();
         self.presented_frames += 1;
         Ok(RenderOutcome::Presented)
