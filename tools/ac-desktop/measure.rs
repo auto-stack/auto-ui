@@ -11,7 +11,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
     let arg = std::env::args().nth(1).unwrap();
     let n: usize = std::env::args().nth(2).unwrap().parse()?;
+    // A fixed preview may be cached across identical events. Alternate both
+    // input and expected output to force dependency invalidation on each pass.
+    let mut flip = false;
     let (expr, expected) = match arg.as_str() {
+        "subtract-vary" | "decimal-vary" | "sqrt-vary" => ("", ""),
         "subtract" => ("2-3", "= -1"),
         "decimal" => ("0.1+0.2", "= 0.3"),
         "sqrt" => ("sqrt(81)", "= 9"),
@@ -44,6 +48,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(black_box(app.display.as_str()), expected);
         }
         _ => {
+            flip = !flip;
+            let (expr, expected) = match (arg.as_str(), flip) {
+                ("subtract-vary", true) => ("2-3", "= -1"),
+                ("subtract-vary", false) => ("4-2", "= 2"),
+                ("decimal-vary", true) => ("0.1+0.2", "= 0.3"),
+                ("decimal-vary", false) => ("0.2+0.3", "= 0.5"),
+                ("sqrt-vary", true) => ("sqrt(81)", "= 9"),
+                ("sqrt-vary", false) => ("sqrt(64)", "= 8"),
+                _ => (expr, expected),
+            };
             assert!(app.dispatch_named("PasteChanged", Some(black_box(expr))));
             app.on(AppMsg::PasteApply);
             assert_eq!(black_box(app.preview_raw()), expected);
