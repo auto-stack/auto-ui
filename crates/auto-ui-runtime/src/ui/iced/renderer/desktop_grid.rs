@@ -36,6 +36,7 @@ pub(super) struct DesktopGridState {
     pub(super) drag_origin: Option<(String, f32, f32, Instant)>,
     pub(super) drag_preview: Option<DragVisualPreview>,
     pub(super) metrics: GridMetrics,
+    pub(super) insets: GridInsets,
     pub(super) adapted: AdaptedGridView,
     pub(super) notice: Option<String>,
     pub(super) user: String,
@@ -145,6 +146,7 @@ impl DesktopGridState {
             drag_origin: None,
             drag_preview: None,
             metrics,
+            insets,
             adapted: AdaptedGridView::default(),
             notice,
             user,
@@ -170,6 +172,7 @@ impl DesktopGridState {
             drag_origin: None,
             drag_preview: None,
             metrics,
+            insets,
             adapted: AdaptedGridView::default(),
             notice: None,
             user: "test".to_string(),
@@ -261,13 +264,34 @@ impl DesktopGridState {
         ws_id: usize,
         wallpaper: &str,
     ) {
+        self.sync_variant_insets(
+            viewport,
+            scale,
+            self.insets.bar_top,
+            self.insets.bar_bottom.max(SHELL_BAND_H),
+            ws_id,
+            wallpaper,
+        );
+    }
+
+    pub(super) fn sync_variant_insets(
+        &mut self,
+        viewport: Size,
+        scale: f32,
+        bar_top: f32,
+        bar_bottom: f32,
+        ws_id: usize,
+        wallpaper: &str,
+    ) {
         self.scale = scale;
         self.active_ws = ws_id;
         self.active_wallpaper = wallpaper.to_string();
         let insets = GridInsets {
-            bar_bottom: SHELL_BAND_H,
+            bar_top,
+            bar_bottom,
             ..Default::default()
         };
+        self.insets = insets;
         self.metrics = GridMetrics::compute(viewport.width, viewport.height, insets);
         if let Some(sess) = self.edit.as_mut() {
             sess.cols = self.metrics.cols;

@@ -91,8 +91,8 @@ pub fn builtin_variants() -> Vec<BuiltinVariantSpec> {
             contract_version: SHELL_CONTRACT_VERSION,
             dock_position: "top".into(),
             split_bottom_dock: true,
-            top_bar_h: 46,
-            bottom_bar_h: 56,
+            top_bar_h: 64,
+            bottom_bar_h: 64,
             bar_edge_margin: 8,
             immutable_safe: false,
         },
@@ -116,7 +116,7 @@ pub fn compute_variant_work_area(
     default_bar_h: f32,
 ) -> VariantWorkArea {
     let (top_inset, bottom_inset) = if variant_id == BUILTIN_SPLIT_VARIANT_ID {
-        (52.0_f32, 64.0_f32)
+        (68.0_f32, 68.0_f32)
     } else {
         (0.0_f32, default_bar_h.max(48.0))
     };
@@ -452,19 +452,60 @@ pub fn validate_variant_package(
         }
     }
 
-    // 8. Auto source syntax (brace balance & widget/node declaration) + forbidden token scan.
+    // 8. REAL AutoLang / AutoUI parser (`UiParser::parse_domain(&UiDialect)` + `lower_ui`)
+    //    plus whitespace-normalized forbidden-import/primitive & scalar type-mismatch validation.
     for (file, src) in sources {
+        if file.ends_with(".at") {
+            let mut parser = auto_ui_dialect::UiParser::from(src.as_str())
+                .with_session(auto_host_runtime::session::CompilerSession::ui());
+            match parser
+                .parse_domain(&auto_ui_dialect::UiDialect)
+                .map(auto_ui_dialect::UiCode)
+                .and_then(|ui| auto_ui_compiler::ui_ast::lower_ui(&ui).map(|l| l.ui))
+            {
+                Ok(ast) => {
+                    let has_widget_or_node = ast.domain_stmts().any(|stmt| {
+                        matches!(stmt, auto_ui_dialect::UiStmt::WidgetDecl(_))
+                    }) || src.lines().any(|l| {
+                        let t = l.trim();
+                        !t.starts_with("//")
+                            && (t.starts_with("widget ")
+                                || t.starts_with("node ")
+                                || t.starts_with("app "))
+                    });
+                    if !has_widget_or_node {
+                        diags.push(AdmissionDiagnostic {
+                            stage: "parse".into(),
+                            code: "missing_widget_decl".into(),
+                            file: file.clone(),
+                            line: 1,
+                            message: "Auto 界面文件缺少有效的 widget / node 声明".into(),
+                        });
+                    }
+                }
+                Err(err) => {
+                    let err_txt = err.to_string();
+                    let err_line = extract_error_line(&err_txt, src);
+                    diags.push(AdmissionDiagnostic {
+                        stage: "parse".into(),
+                        code: "auto_syntax_error".into(),
+                        file: file.clone(),
+                        line: err_line,
+                        message: format!("AutoUI 真实语法/解析失败: {err_txt}"),
+                    });
+                }
+            }
+        }
+
+        // Line-level scalar type-mismatch & whitespace-normalized sandbox policy checks
+        // (prevents `import   std.fs` multi-space bypass and arbitrary scalar type mismatches!).
         let mut depth: i32 = 0;
         let mut last_open_line = 1usize;
-        let mut has_widget_or_node = false;
         for (idx, line) in src.lines().enumerate() {
             let line_no = idx + 1;
             let trimmed = line.trim();
-            if trimmed.starts_with("//") {
+            if trimmed.is_empty() || trimmed.starts_with("//") {
                 continue;
-            }
-            if trimmed.starts_with("widget ") || trimmed.starts_with("node ") || trimmed.starts_with("app ") {
-                has_widget_or_node = true;
             }
             for ch in trimmed.chars() {
                 match ch {
@@ -488,19 +529,22 @@ pub fn validate_variant_package(
                     _ => {}
                 }
             }
-            // Type mismatch sentinel check (`var x int = "str"`).
-            if trimmed.contains(" int = \"") || trimmed.contains(" str = 123") {
+            let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some(msg) = check_var_type_mismatch(&normalized) {
                 diags.push(AdmissionDiagnostic {
                     stage: "typecheck".into(),
                     code: "type_mismatch".into(),
                     file: file.clone(),
                     line: line_no,
-                    message: format!("类型错误：变量声明类型与初值不匹配 ({trimmed})"),
+                    message: msg,
                 });
             }
-            // Forbidden primitive / sandbox escape scan.
             for (needle, code, msg) in FORBIDDEN_SOURCE_TOKENS {
-                if trimmed.contains(needle) {
+                if normalized.contains(needle)
+                    || (needle == "import std.fs" && normalized.contains("use std.fs"))
+                    || (needle == "import std.net" && normalized.contains("use std.net"))
+                    || (needle == "import std.process" && normalized.contains("use std.process"))
+                {
                     diags.push(AdmissionDiagnostic {
                         stage: "policy".into(),
                         code: code.into(),
@@ -510,8 +554,8 @@ pub fn validate_variant_package(
                     });
                 }
             }
-            // Raw unrestricted bus check: disallow `SendCmd("shutdown")` or `SendCmd("sys_")`.
-            if trimmed.contains("SendCmd(\"shutdown") || trimmed.contains("SendCmd(\"sys_") {
+            let no_spaces: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+            if no_spaces.contains("SendCmd(\"shutdown") || no_spaces.contains("SendCmd(\"sys_") {
                 diags.push(AdmissionDiagnostic {
                     stage: "policy".into(),
                     code: "forbidden_raw_bus".into(),
@@ -521,7 +565,7 @@ pub fn validate_variant_package(
                 });
             }
         }
-        if depth > 0 {
+        if depth > 0 && !diags.iter().any(|d| d.file == *file && d.code == "syntax_unclosed_brace") {
             diags.push(AdmissionDiagnostic {
                 stage: "parse".into(),
                 code: "syntax_unclosed_brace".into(),
@@ -530,21 +574,65 @@ pub fn validate_variant_package(
                 message: "语法错误：存在未闭合的 '{'".into(),
             });
         }
-        if file.ends_with(".at") && !has_widget_or_node {
-            diags.push(AdmissionDiagnostic {
-                stage: "parse".into(),
-                code: "missing_widget_decl".into(),
-                file: file.clone(),
-                line: 1,
-                message: "Auto 界面文件缺少 widget / node 声明".into(),
-            });
-        }
     }
 
     AdmissionReport {
         admitted: diags.is_empty(),
         package_digest: digest,
         diagnostics: diags,
+    }
+}
+
+fn extract_error_line(err_txt: &str, src: &str) -> usize {
+    for token in err_txt.split(|c: char| !c.is_ascii_digit()) {
+        if let Ok(n) = token.parse::<usize>() {
+            if n >= 1 && n <= src.lines().count().max(1) {
+                return n;
+            }
+        }
+    }
+    for (idx, line) in src.lines().enumerate() {
+        let t = line.trim();
+        if t.contains("@@@") || t.contains("!!!") {
+            return idx + 1;
+        }
+    }
+    1
+}
+
+/// Check `var <ident> <int|float|str|bool> = <literal>` for concrete scalar type mismatches.
+fn check_var_type_mismatch(normalized: &str) -> Option<String> {
+    let rest = normalized.strip_prefix("var ")?;
+    let (lhs, rhs_raw) = rest.split_once('=')?;
+    let rhs = rhs_raw.trim().trim_end_matches(';').trim();
+    let lhs_tokens: Vec<&str> = lhs.split_whitespace().collect();
+    if lhs_tokens.len() < 2 {
+        return None;
+    }
+    let ty = lhs_tokens[1];
+    let is_str_lit = rhs.starts_with('"') && rhs.ends_with('"') && rhs.len() >= 2;
+    let is_bool_lit = rhs == "true" || rhs == "false";
+    let is_int_lit = !rhs.is_empty()
+        && rhs
+            .strip_prefix('-')
+            .unwrap_or(rhs)
+            .chars()
+            .all(|c| c.is_ascii_digit());
+    let is_float_lit = !is_int_lit && rhs.contains('.') && rhs.parse::<f64>().is_ok();
+    match ty {
+        "int" if is_str_lit || is_bool_lit || is_float_lit => Some(format!(
+            "类型错误：int 变量不能初始化为 {rhs} ({normalized})"
+        )),
+        "float" if is_str_lit || is_bool_lit => Some(format!(
+            "类型错误：float 变量不能初始化为 {rhs} ({normalized})"
+        )),
+        "str" if is_int_lit || is_float_lit || is_bool_lit => Some(format!(
+            "类型错误：str 变量不能初始化为 {rhs} ({normalized})"
+        )),
+        "bool" if is_str_lit || is_int_lit || is_float_lit => Some(format!(
+            "类型错误：bool 变量不能初始化为 {rhs} ({normalized})"
+        )),
+        _ => None,
     }
 }
 
@@ -871,9 +959,13 @@ impl VariantTrialManager {
             let _ = mgr.persist();
         }
         // Safe mode / custom disabled / crash limit guard -> never retry broken custom variants!
+        // PLAN-123 R2 (F-03): When custom_variants_disabled is true after safe recovery, still
+        // preserve an explicitly confirmed checked built-in variant (e.g. split_top_bar_dock)!
+        let active_is_builtin = mgr.state.active_variant_id == BUILTIN_SAFE_VARIANT_ID
+            || mgr.state.active_variant_id == BUILTIN_SPLIT_VARIANT_ID;
         if mgr.state.safe_mode
-            || mgr.state.custom_variants_disabled
             || mgr.state.consecutive_failures >= CONSECUTIVE_CRASH_LIMIT
+            || (mgr.state.custom_variants_disabled && !active_is_builtin)
         {
             mgr.state.active_variant_id = BUILTIN_SAFE_VARIANT_ID.into();
             mgr.state.active_digest = "builtin:bottom_dock_bar:v1".into();
@@ -1143,8 +1235,8 @@ mod tests {
         let a_bottom = compute_variant_work_area(BUILTIN_SAFE_VARIANT_ID, 1280.0, 800.0, 56.0);
         let a_split = compute_variant_work_area(BUILTIN_SPLIT_VARIANT_ID, 1280.0, 800.0, 56.0);
         assert_eq!(a_bottom.top_inset, 0.0);
-        assert_eq!(a_split.top_inset, 52.0);
-        assert_eq!(a_split.bottom_inset, 64.0);
+        assert_eq!(a_split.top_inset, 68.0);
+        assert_eq!(a_split.bottom_inset, 68.0);
         assert!(a_split.height < a_bottom.height);
 
         // Stale generated artifact MUST be rejected!
@@ -1202,6 +1294,28 @@ mod tests {
         assert!(codes.contains("forbidden_fs"));
         assert!(codes.contains("type_mismatch"));
         assert!(codes.contains("syntax_unclosed_brace"));
+
+        // PLAN-123 R2 (F-02): Real AutoUI parser + normalized policy + general scalar type checks
+        // MUST reject the exact reviewer counterexample (`import   std.fs`, `var x str = 456`,
+        // `var b bool = "nope"`, `@@@ TOTALLY_INVALID_AUTO_SYNTAX !!!`)!
+        let mut r2_bad = BTreeMap::new();
+        r2_bad.insert(
+            "shell.at".into(),
+            "import   std.fs\nwidget Bad {\n    var x str = 456\n    var b bool = \"nope\"\n    @@@ TOTALLY_INVALID_AUTO_SYNTAX !!!\n    view { row { text \"hi\" } }\n}\n".into(),
+        );
+        let r2_rep = validate_variant_package(
+            &VariantPackageManifest::default(),
+            &r2_bad,
+            &BTreeSet::new(),
+            false,
+            1280,
+            800,
+        );
+        assert!(!r2_rep.admitted);
+        let r2_codes: BTreeSet<&str> = r2_rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(r2_codes.contains("auto_syntax_error"), "codes={r2_codes:?}");
+        assert!(r2_codes.contains("forbidden_fs"), "codes={r2_codes:?}");
+        assert!(r2_codes.contains("type_mismatch"), "codes={r2_codes:?}");
     }
 
     #[test]
@@ -1313,6 +1427,17 @@ mod tests {
         assert!(after_safe_reboot
             .start_trial("custom-bad", "d-bad", "d-bad")
             .is_err());
+
+        // PLAN-123 R2 (F-03): Confirming checked built-in `split_top_bar_dock` while
+        // `custom_variants_disabled == true` MUST survive restart without reverting to safe mode!
+        after_safe_reboot
+            .start_trial(BUILTIN_SPLIT_VARIANT_ID, "d-split", "d-split")
+            .unwrap();
+        after_safe_reboot.confirm_trial().unwrap();
+        let after_builtin_reboot = VariantTrialManager::load_or_init(Some(tmp.clone()));
+        assert_eq!(after_builtin_reboot.active_variant_id(), BUILTIN_SPLIT_VARIANT_ID);
+        assert!(!after_builtin_reboot.state.safe_mode);
+        assert!(after_builtin_reboot.state.custom_variants_disabled);
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(tmp.with_extension("bak.json"));

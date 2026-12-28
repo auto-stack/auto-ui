@@ -113,6 +113,11 @@ pub(super) enum DesktopHostMsg {
     VariantRevert,
     VariantSafeMode,
     VariantReenableCustom,
+    VariantStudioToggle,
+    VariantStudioCopyBuiltin,
+    VariantStudioValidate,
+    VariantStudioPreview,
+    VariantStudioTrialCopy,
     Focus(bool),
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     KeysReleasedAway(u64, BTreeSet<u64>),
@@ -707,6 +712,10 @@ pub(crate) struct DesktopHostState {
     tray: crate::ui::desktop_tray::DesktopTrayHost,
     pre_tray_focus: Option<u64>,
     pub(super) variants: crate::ui::desktop_variants::VariantTrialManager,
+    variant_studio_open: bool,
+    variant_studio_status: String,
+    variant_studio_dir: Option<PathBuf>,
+    variant_studio_preview_digest: Option<String>,
     last_retention_check_s: u64,
     pending_cancel_confirm: Option<(u64, String)>,
     launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine,
@@ -782,7 +791,7 @@ impl DesktopHostState {
         if let Some(path) = wallpaper.as_deref() {
             eprintln!("[session] wallpaper: {path}");
         }
-        let grid = DesktopGridState::boot(viewport, 1.0, &config, &registry, &widgets);
+        let mut grid = DesktopGridState::boot(viewport, 1.0, &config, &registry, &widgets);
         let ws = Workspaces::default();
         let widgets_host =
             DesktopWidgetsHost::boot(&registry, config.dark_theme, ws.current, opts.fullscreen);
@@ -792,6 +801,20 @@ impl DesktopHostState {
         let tray = crate::ui::desktop_tray::DesktopTrayHost::boot(viewport.width);
         let variants = crate::ui::desktop_variants::VariantTrialManager::load_or_init(
             crate::ui::desktop_variants::default_variant_state_path(),
+        );
+        let boot_wa = crate::ui::desktop_variants::compute_variant_work_area(
+            variants.active_variant_id(),
+            viewport.width,
+            viewport.height,
+            SHELL_BAND_H,
+        );
+        grid.sync_variant_insets(
+            viewport,
+            1.0,
+            boot_wa.top_inset,
+            boot_wa.bottom_inset,
+            ws.current,
+            &config.wallpaper_path,
         );
         for w in &ws.ux04_workspaces.doc.workspaces {
             notifications.set_workspace_dnd(
@@ -890,6 +913,10 @@ impl DesktopHostState {
             tray,
             pre_tray_focus: None,
             variants,
+            variant_studio_open: false,
+            variant_studio_status: String::new(),
+            variant_studio_dir: None,
+            variant_studio_preview_digest: None,
             last_retention_check_s: 0,
             pending_cancel_confirm: None,
             launcher_search,
@@ -1366,7 +1393,7 @@ impl DesktopHostState {
             }
             DesktopHostMsg::VariantConfirm => {
                 if self.variants.confirm_trial().is_ok() {
-                    self.fit_windows();
+                    self.sync_variant_layout();
                     if let Some(conn) = self.shell.as_mut() {
                         conn.last_proj_fp = None;
                     }
@@ -1377,7 +1404,7 @@ impl DesktopHostState {
             }
             DesktopHostMsg::VariantRevert => {
                 self.variants.revert_trial("user_revert");
-                self.fit_windows();
+                self.sync_variant_layout();
                 if let Some(conn) = self.shell.as_mut() {
                     conn.last_proj_fp = None;
                 }
@@ -1396,6 +1423,37 @@ impl DesktopHostState {
                 }
                 self.sync_shell_projection(false);
                 self.emit_variant_trace("safe_mode_cleared", None);
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantStudioToggle => {
+                self.variant_studio_open = !self.variant_studio_open;
+                if self.variant_studio_open {
+                    self.close_tray_panels("variant_studio");
+                }
+                self.emit_variant_trace(
+                    if self.variant_studio_open {
+                        "studio_open"
+                    } else {
+                        "studio_close"
+                    },
+                    None,
+                );
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantStudioCopyBuiltin => {
+                self.variant_studio_copy_builtin();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantStudioValidate => {
+                self.variant_studio_validate();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantStudioPreview => {
+                self.variant_studio_preview_isolated();
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantStudioTrialCopy => {
+                self.variant_studio_start_trial();
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::Live(input) => {
@@ -1438,6 +1496,15 @@ impl DesktopHostState {
                     .widgets_host
                     .island_contains(self.cursor.0, self.cursor.1, self.viewport.width)
                 {
+                    return self.sync_focused_ime();
+                }
+                // PLAN-123 R2 (F-01): Clicks inside the trusted Variant Trial/Safe Banner or
+                // Variant Studio sheet belong strictly to Iced overlay controls and MUST NEVER
+                // fall through to underlying desktop widgets (e.g. 013-todo) or BG_WID!
+                if self.variant_banner_contains(self.cursor.0, self.cursor.1)
+                    || self.variant_studio_contains(self.cursor.0, self.cursor.1)
+                {
+                    self.ws.consume_release(button);
                     return self.sync_focused_ime();
                 }
                 if self.widgets_host.hub.island.expanded {
@@ -1748,7 +1815,7 @@ impl DesktopHostState {
                     anim_redraw = true;
                 }
                 if self.variants.tick(dt_ms.round() as u64) {
-                    self.fit_windows();
+                    self.sync_variant_layout();
                     if let Some(conn) = self.shell.as_mut() {
                         conn.last_proj_fp = None;
                     }
@@ -2449,9 +2516,219 @@ impl DesktopHostState {
         };
         let left = (vw - card_w - 12.0).max(8.0);
         let right = left + card_w;
-        let bottom = (vh - 80.0).max(60.0);
-        let top = (bottom - card_h).max(8.0);
-        x >= left && x <= right && y >= top && y <= bottom
+        if self.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        {
+            let top = 72.0_f32;
+            let bottom = (top + card_h).min(vh - 72.0);
+            x >= left && x <= right && y >= top && y <= bottom
+        } else {
+            let bottom = (vh - 80.0).max(60.0);
+            let top = (bottom - card_h).max(8.0);
+            x >= left && x <= right && y >= top && y <= bottom
+        }
+    }
+
+    fn variant_banner_contains(&self, x: f32, y: f32) -> bool {
+        if self.variants.state.pending_trial.is_none() && !self.variants.state.safe_mode {
+            return false;
+        }
+        let is_split = self.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID;
+        let top = if is_split { 72.0_f32 } else { 14.0_f32 };
+        let cx = self.viewport.width * 0.5;
+        x >= (cx - 340.0).max(0.0)
+            && x <= (cx + 340.0).min(self.viewport.width)
+            && y >= (top - 4.0).max(0.0)
+            && y <= top + 52.0
+    }
+
+    fn variant_studio_contains(&self, x: f32, y: f32) -> bool {
+        if !self.variant_studio_open {
+            return false;
+        }
+        let w = 480.0_f32.min((self.viewport.width - 32.0).max(320.0));
+        let h = 340.0_f32;
+        let left = ((self.viewport.width - w) * 0.5).max(8.0);
+        let top = ((self.viewport.height - h) * 0.5).max(76.0);
+        x >= left && x <= left + w && y >= top && y <= top + h
+    }
+
+    fn sync_variant_layout(&mut self) {
+        let wa = crate::ui::desktop_variants::compute_variant_work_area(
+            self.variants.active_variant_id(),
+            self.viewport.width,
+            self.viewport.height,
+            SHELL_BAND_H,
+        );
+        self.grid.sync_variant_insets(
+            self.viewport,
+            self.scale,
+            wa.top_inset,
+            wa.bottom_inset,
+            self.ws.current,
+            &self.config.wallpaper_path,
+        );
+        self.push_desktop_surface();
+        self.fit_windows();
+    }
+
+    fn variant_studio_target_dir(&self) -> PathBuf {
+        if let Some(ref p) = self.variant_studio_dir {
+            return p.clone();
+        }
+        let base = crate::ui::desktop_variants::default_variant_state_path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| std::env::temp_dir().join("autoos_variants"));
+        base.join("variants").join("user-copy")
+    }
+
+    fn variant_studio_copy_builtin(&mut self) {
+        let dir = self.variant_studio_target_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.variant_studio_status = format!("创建用户变体目录失败: {e}");
+            return;
+        }
+        let manifest = crate::ui::desktop_variants::VariantPackageManifest {
+            id: "user-copy".into(),
+            name: "用户自定义变体副本".into(),
+            dock_position: "top".into(),
+            ..Default::default()
+        };
+        let sample_at = "widget Desktop {\n    state {\n        var __wm_variant_id str = \"split_top_bar_dock\"\n    }\n    view {\n        col {\n            text \"User Auto Variant\"\n        }\n    }\n}\n";
+        let _ = std::fs::write(
+            dir.join("variant.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
+        );
+        let _ = std::fs::write(dir.join("shell.at"), sample_at);
+        self.variant_studio_dir = Some(dir.clone());
+        self.variant_studio_preview_digest = None;
+        self.variant_studio_status = format!("已复制内置模板至 {}", dir.display());
+        self.emit_variant_trace("studio_copy", Some(&dir.to_string_lossy()));
+    }
+
+    fn variant_studio_validate(&mut self) {
+        let dir = self.variant_studio_target_dir();
+        let Ok(manifest_raw) = std::fs::read_to_string(dir.join("variant.json")) else {
+            self.variant_studio_status = "请先点击「复制内置源码」生成用户变体包".into();
+            return;
+        };
+        let Ok(manifest) = serde_json::from_str::<
+            crate::ui::desktop_variants::VariantPackageManifest,
+        >(&manifest_raw) else {
+            self.variant_studio_status = "variant.json 解析失败".into();
+            return;
+        };
+        let Ok(sources) = crate::ui::desktop_variants::load_package_sources(&dir) else {
+            self.variant_studio_status = "读取 .at 源码失败".into();
+            return;
+        };
+        let mut assets = BTreeSet::new();
+        for a in &manifest.assets {
+            if dir.join(a).is_file() {
+                assets.insert(a.clone());
+            }
+        }
+        let rep = crate::ui::desktop_variants::validate_variant_package(
+            &manifest,
+            &sources,
+            &assets,
+            std::env::var_os("AUTO_SHELL_PACK").is_some(),
+            self.viewport.width.round() as i32,
+            self.viewport.height.round() as i32,
+        );
+        if rep.admitted {
+            self.variant_studio_status = format!(
+                "真实 AutoUI 解析与准入通过 · digest={}..",
+                &rep.package_digest[..12.min(rep.package_digest.len())]
+            );
+            self.emit_variant_trace("studio_validate_ok", Some(&rep.package_digest));
+        } else {
+            let first = rep
+                .diagnostics
+                .first()
+                .map(|d| format!("{}:{} [{}] {}", d.file, d.line, d.code, d.message))
+                .unwrap_or_else(|| "准入失败".into());
+            self.variant_studio_status = format!("准入拒绝 ({} 项): {first}", rep.diagnostics.len());
+            self.emit_variant_trace("studio_validate_err", Some(&first));
+        }
+    }
+
+    fn variant_studio_preview_isolated(&mut self) {
+        let dir = self.variant_studio_target_dir();
+        if !dir.join("variant.json").is_file() {
+            self.variant_studio_status = "请先点击「复制内置源码」".into();
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.variant_studio_status = "无法定位宿主可执行文件".into();
+            return;
+        };
+        let out = std::process::Command::new(exe)
+            .env_clear()
+            .args(["--internal-variant-preview", &dir.to_string_lossy()])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                let txt = String::from_utf8_lossy(&o.stdout);
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.trim()) {
+                    if v["admitted"].as_bool() == Some(true) {
+                        let dig = v["package_digest"].as_str().unwrap_or("").to_string();
+                        self.variant_studio_preview_digest = Some(dig.clone());
+                        self.variant_studio_status = format!(
+                            "隔离预览子进程通过 (pid={}, real_calls=0, digest={}..)",
+                            v["pid"],
+                            &dig[..12.min(dig.len())]
+                        );
+                        self.emit_variant_trace("studio_preview_ok", Some(&dig));
+                    } else {
+                        self.variant_studio_preview_digest = None;
+                        self.variant_studio_status = "隔离预览拒绝：存在未修复诊断".into();
+                        self.emit_variant_trace("studio_preview_err", None);
+                    }
+                } else {
+                    self.variant_studio_status = "隔离预览输出解析失败".into();
+                }
+            }
+            _ => {
+                self.variant_studio_status = "隔离预览子进程执行失败".into();
+            }
+        }
+    }
+
+    fn variant_studio_start_trial(&mut self) {
+        let Some(ref preview_dig) = self.variant_studio_preview_digest.clone() else {
+            self.variant_studio_status = "须先通过「隔离预览」才可试用".into();
+            return;
+        };
+        let dir = self.variant_studio_target_dir();
+        let Ok(manifest_raw) = std::fs::read_to_string(dir.join("variant.json")) else {
+            return;
+        };
+        let Ok(manifest) = serde_json::from_str::<
+            crate::ui::desktop_variants::VariantPackageManifest,
+        >(&manifest_raw) else {
+            return;
+        };
+        let Ok(sources) = crate::ui::desktop_variants::load_package_sources(&dir) else {
+            return;
+        };
+        let cur_dig = crate::ui::desktop_variants::compute_package_digest(&manifest, &sources);
+        match self.variants.start_trial(&manifest.id, &cur_dig, preview_dig) {
+            Ok(()) => {
+                self.variant_studio_open = false;
+                self.sync_variant_layout();
+                if let Some(conn) = self.shell.as_mut() {
+                    conn.last_proj_fp = None;
+                }
+                self.sync_shell_projection(false);
+                self.emit_variant_trace("studio_trial_start", Some(&manifest.id));
+            }
+            Err(e) => {
+                self.variant_studio_status = format!("拒绝试用 ({e})：请重新检查并预览");
+                self.emit_variant_trace("studio_trial_err", Some(&e));
+            }
+        }
     }
 
     fn handle_tray_input_cycle(&mut self) {
@@ -2565,7 +2842,7 @@ impl DesktopHostState {
         let digest = format!("builtin:{id}:v1");
         if self.variants.start_trial(id, &digest, &digest).is_ok() {
             self.close_tray_panels("variant_trial");
-            self.fit_windows();
+            self.sync_variant_layout();
             if let Some(conn) = self.shell.as_mut() {
                 conn.last_proj_fp = None;
             }
@@ -2576,8 +2853,9 @@ impl DesktopHostState {
 
     fn enter_variant_safe_mode(&mut self, reason: &str) {
         self.close_tray_panels("safe_mode");
+        self.variant_studio_open = false;
         self.variants.enter_safe_mode(reason, true);
-        self.fit_windows();
+        self.sync_variant_layout();
         if let Some(conn) = self.shell.as_mut() {
             conn.last_proj_fp = None;
         }
@@ -3354,7 +3632,7 @@ impl DesktopHostState {
                 }
                 DesktopBusCmd::VariantConfirm => {
                     if self.variants.confirm_trial().is_ok() {
-                        self.fit_windows();
+                        self.sync_variant_layout();
                         if let Some(conn) = self.shell.as_mut() {
                             conn.last_proj_fp = None;
                         }
@@ -3366,7 +3644,7 @@ impl DesktopHostState {
                 }
                 DesktopBusCmd::VariantRevert => {
                     self.variants.revert_trial("bus_revert");
-                    self.fit_windows();
+                    self.sync_variant_layout();
                     if let Some(conn) = self.shell.as_mut() {
                         conn.last_proj_fp = None;
                     }
@@ -4715,6 +4993,8 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                     .on_press(DesktopHostMsg::VariantStartTrial(
                         crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID.into(),
                     )),
+                    iced::widget::button(iced::widget::text("变体工坊").size(11))
+                        .on_press(DesktopHostMsg::VariantStudioToggle),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -4785,16 +5065,22 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 },
                 ..Default::default()
             });
+        let split_top_anchor = state.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID;
         layers.push(
             container(tray_card)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(iced::alignment::Horizontal::Right)
-                .align_y(iced::alignment::Vertical::Bottom)
+                .align_y(if split_top_anchor {
+                    iced::alignment::Vertical::Top
+                } else {
+                    iced::alignment::Vertical::Bottom
+                })
                 .padding(iced::Padding {
-                    top: 8.0,
+                    top: if split_top_anchor { 72.0 } else { 8.0 },
                     right: 12.0,
-                    bottom: 80.0,
+                    bottom: if split_top_anchor { 72.0 } else { 80.0 },
                     left: 8.0,
                 })
                 .into(),
@@ -4802,6 +5088,13 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
     }
     // PLAN-123 (UX-07): Trusted top-center Variant Trial Countdown / Safe Desktop Banner.
     // Rendered above user shell layers so user variants NEVER occlude confirm/revert/recovery!
+    let banner_top_pad = if state.variants.active_variant_id()
+        == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+    {
+        72.0
+    } else {
+        14.0
+    };
     if let Some(ref trial) = state.variants.state.pending_trial {
         let secs = state.variants.trial_remaining_secs();
         let banner = container(
@@ -4839,7 +5132,7 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 .align_x(iced::alignment::Horizontal::Center)
                 .align_y(iced::alignment::Vertical::Top)
                 .padding(iced::Padding {
-                    top: 54.0,
+                    top: banner_top_pad,
                     right: 12.0,
                     bottom: 0.0,
                     left: 12.0,
@@ -4879,11 +5172,101 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 .align_x(iced::alignment::Horizontal::Center)
                 .align_y(iced::alignment::Vertical::Top)
                 .padding(iced::Padding {
-                    top: 54.0,
+                    top: banner_top_pad,
                     right: 12.0,
                     bottom: 0.0,
                     left: 12.0,
                 })
+                .into(),
+        );
+    }
+    if state.variant_studio_open {
+        let dark = state.config.dark_theme;
+        let bg = if dark {
+            iced::Color::from_rgba(0.10, 0.13, 0.21, 0.97)
+        } else {
+            iced::Color::from_rgba(0.98, 0.99, 1.0, 0.98)
+        };
+        let fg = if dark {
+            iced::Color::from_rgb8(241, 245, 249)
+        } else {
+            iced::Color::from_rgb8(15, 23, 42)
+        };
+        let sub = if dark {
+            iced::Color::from_rgb8(148, 163, 184)
+        } else {
+            iced::Color::from_rgb8(71, 85, 105)
+        };
+        let studio = container(
+            iced::widget::column![
+                iced::widget::row![
+                    iced::widget::text("Auto 桌面变体工坊 · 复制 / 检查 / 隔离预览 / 15s 试用")
+                        .size(14)
+                        .color(fg),
+                    iced::widget::Space::new().width(Length::Fill),
+                    iced::widget::button(iced::widget::text("关闭").size(12))
+                        .on_press(DesktopHostMsg::VariantStudioToggle),
+                ]
+                .align_y(iced::Alignment::Center),
+                iced::widget::text(format!(
+                    "当前激活: {} · 上次可用: {} · 安全模式: {}",
+                    state.variants.active_variant_id(),
+                    state.variants.state.last_good_variant_id,
+                    if state.variants.state.safe_mode { "开启" } else { "关闭" }
+                ))
+                .size(12)
+                .color(sub),
+                iced::widget::row![
+                    iced::widget::button(iced::widget::text("1. 复制内置源码").size(12))
+                        .on_press(DesktopHostMsg::VariantStudioCopyBuiltin),
+                    iced::widget::button(iced::widget::text("2. 检查源码").size(12))
+                        .on_press(DesktopHostMsg::VariantStudioValidate),
+                    iced::widget::button(iced::widget::text("3. 隔离预览").size(12))
+                        .on_press(DesktopHostMsg::VariantStudioPreview),
+                    iced::widget::button(iced::widget::text("4. 试用 15s").size(12))
+                        .on_press(DesktopHostMsg::VariantStudioTrialCopy),
+                ]
+                .spacing(6),
+                iced::widget::row![
+                    iced::widget::button(iced::widget::text("切默认底栏").size(11))
+                        .on_press(DesktopHostMsg::VariantStartTrial(
+                            crate::ui::desktop_variants::BUILTIN_SAFE_VARIANT_ID.into(),
+                        )),
+                    iced::widget::button(iced::widget::text("切顶栏+底坞").size(11))
+                        .on_press(DesktopHostMsg::VariantStartTrial(
+                            crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID.into(),
+                        )),
+                    iced::widget::button(iced::widget::text("进入安全桌面").size(11))
+                        .on_press(DesktopHostMsg::VariantSafeMode),
+                ]
+                .spacing(6),
+                iced::widget::text(if state.variant_studio_status.is_empty() {
+                    "提示：先复制内置模板，经真实 AutoUI 解析检查与隔离预览子进程校验后，再执行 15s 试用。".to_string()
+                } else {
+                    state.variant_studio_status.clone()
+                })
+                .size(12)
+                .color(iced::Color::from_rgb8(96, 165, 250)),
+            ]
+            .spacing(10),
+        )
+        .width(Length::Fixed(480.0))
+        .padding(14)
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(bg)),
+            border: iced::Border {
+                color: iced::Color::from_rgb8(59, 130, 246),
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        });
+        layers.push(
+            container(studio)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center)
                 .into(),
         );
     }
@@ -4983,6 +5366,10 @@ impl DesktopHostState {
             tray: crate::ui::desktop_tray::DesktopTrayHost::default(),
             pre_tray_focus: None,
             variants: crate::ui::desktop_variants::VariantTrialManager::new_in_memory(),
+            variant_studio_open: false,
+            variant_studio_status: String::new(),
+            variant_studio_dir: None,
+            variant_studio_preview_digest: None,
             last_retention_check_s: 0,
             pending_cancel_confirm: None,
             launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine::with_defaults(),
@@ -6213,9 +6600,17 @@ mod tests {
             crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
         );
         assert!(h.variants.state.pending_trial.is_some());
-        assert_eq!(h.window_area().y, 52.0);
-        assert!(h.spawned[0].window.as_ref().unwrap().rect.y >= 52.0);
+        assert_eq!(h.window_area().y, 68.0);
+        assert_eq!(h.grid.insets.bar_top, 68.0);
+        assert!(h.spawned[0].window.as_ref().unwrap().rect.y >= 68.0);
         assert!(h.spawned[0].window.as_ref().unwrap().rect.height >= 400.0);
+        // F-01: Top-center trial banner hit guard prevents click-through to underlying desktop widgets!
+        assert!(h.variant_banner_contains(640.0, 90.0));
+        // F-01: In split_top_bar_dock, tray control center anchors at TOP-RIGHT (y ~ 120), not bottom!
+        h.tray.panel_open = true;
+        assert!(h.tray_card_contains(1100.0, 140.0));
+        assert!(!h.tray_card_contains(1100.0, 680.0));
+        h.tray.panel_open = false;
         assert!(h.config.dark_theme);
         assert_eq!(h.spawned.len(), 1);
         assert_eq!(h.focus_slot(), Some(1));

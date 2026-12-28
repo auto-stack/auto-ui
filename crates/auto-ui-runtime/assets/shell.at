@@ -784,6 +784,7 @@ widget Desktop {
             if pos == "top" {
                 .__dock_position = "top"
                 .__dock_border = "border-b"
+                .__wm_variant_id = "split_top_bar_dock"
             }
             var en str = storage.get("shell.dock.enabled")
             if en == "false" {

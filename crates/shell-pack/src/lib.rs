@@ -371,7 +371,7 @@ impl Component for Desktop {
             }
             DesktopMsg::Init => {
                 let mut pos = auto_host_runtime::host_runtime::storage::shim_storage_get(("shell.dock.position".to_string()).to_string());
-                if pos == ("top".to_string().as_str()) { self.__dock_position = "top".to_string(); self.__dock_border = "border-b".to_string(); };
+                if pos == ("top".to_string().as_str()) { self.__dock_position = "top".to_string(); self.__dock_border = "border-b".to_string(); self.__wm_variant_id = "split_top_bar_dock".to_string(); };
                 let mut en = auto_host_runtime::host_runtime::storage::shim_storage_get(("shell.dock.enabled".to_string()).to_string());
                 if en == ("false".to_string().as_str()) { self.__dock_enabled = "0".to_string(); };
             }
