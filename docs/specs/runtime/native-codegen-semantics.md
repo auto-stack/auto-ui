@@ -158,3 +158,30 @@ character-offset compatibility adapter is retired with the updated SDK.
 - **隔离暂存、全轴执行许可与原子发布**：候选代码只在独立临时目录生成（纯生成阶段 `verifications_executed = 0`），计算逐文件 SHA-256 清单与 `candidate_artifact_digest`（BLAKE3）。运行无头验证前核 PLAN-1478 `PermitOperation::ComponentVerifyProduct` 的全部十轴目标（`validate_target_against_manifest` 核 `operation`/`holder`/`impl_choice`/`connection_gen`/`session_id`/`open_gen`/`instance_id`/`source_snapshot_hash`/`published_result_gen`/`candidate_artifact_digest`）与完整 `manifest` 一致性；只读 `ResultHold`、`ComponentExecute`、外源会话或换入不同候选摘要均在执行前拒绝（0 运行、0 发布）。验证完成后经 `verify_for_publish` 与关闭会话检查（`closed_sessions` + `is_closed()/is_desynced()`）再原子替换发布目录，并在发布态更新后释放旧持有。
 - **故障保旧与重开复跑**：检查失败、生成/编译/运行失败、执行前或中途中止关会话、撤权、断线或取消后迟到均保留上一版已发布清单与逐文件 SHA-256 逐字节不变并清理全部暂存目录（`active_staging_dirs = 0`）；`PublishedArtifact::reopen` 在原许可有效且磁盘产物未被新代取代时可独立复跑旧良品。
 - **Spark Linux ARM64 实测证据与诚实边界**：依托 `auto-lang@692c796e74`，真实双协议 `widget Calendar`（`M5PS/1` `rules-age-component-v1` + `M4CE/1` + `RustGenerator` + 无头 `libauto_ui_runtime.rlib`）完成 `m6_aace_component_session` **8/8 PASS**（全单测 `<= 8.68s`），同步保活 UI-291 原 7 发送 `Calendar`（`m4_aace_component_event_arguments` 10/10）与 `auto-ui-compiler --lib`（1231/1231）。未验范围：真实窗口/Iced 渲染、视图层 `for` 循环变量（`M4CE/1` `bind.unresolved`）、非输入闭包槽 `$event`（`m4.event/unrepresentable`）与 Windows/Aunix（归 M8.5）。
+
+## Windows x64 AC desktop pilot
+
+The opt-in [AutoCalc desktop driver](../../../tools/ac-desktop/README.md)
+takes the original project as a read-only input. The existing native emitter
+supplies the statically compiled view, keyboard and named message routes,
+theme and control types. Discard emitted Rust event implementations,
+calculation helpers and computed getters before compiling this host.
+AC compiles those operations ahead of time from the original modules and a
+generated projection overlay. Each input message reads its text from the Iced
+input slot. Cache computed results only until the next event.
+
+Pin the matching ac.mod/1 receipt and optimized native image into the Windows
+executable. Check source identity during assembly and check the image, ABI,
+state size, field widths and handler signatures before dispatch. A mismatch
+must fail explicitly. No application source, VM execution, compiler, sibling
+DLL or fallback calculations are required at runtime. Use an independent
+module image per live application root. Release its state before unloading
+the image and removing its temporary directory.
+
+Restore literal storage keys before the first Init and merge changed values
+into the existing local JSON object after a successful event. Preserve
+unrelated host keys. The current contract is limited to the single-root Calc
+pilot, its supported scalar fields, literal storage keys, one-line computed
+expressions and the tested emitter format. It does not change other backends
+or select a desktop default. See `test_bindings.py`, `guest_tests.rs` and the
+real-component self-check in `tools/ac-desktop`.
