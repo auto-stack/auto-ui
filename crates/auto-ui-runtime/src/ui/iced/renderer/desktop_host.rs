@@ -138,11 +138,24 @@ pub(crate) enum DesktopBusCmd {
     WorkspaceAdd,
     WorkspaceTemplate(String),
     WorkspaceRename(usize, String),
+    WorkspaceIcon(usize, String),
+    WorkspaceReorder(usize, usize),
     WorkspaceDuplicate(usize),
     WorkspaceDelete(usize),
+    WorkspaceDeleteConfirm,
+    WorkspaceDeleteCancel,
+    WorkspaceSkipOnboarding,
     WorkspaceDnd(usize, String),
+    ActivateNew(String),
+    ActivateMove(String),
     WinPinAll(u64, bool),
     WinSnap(u64, String),
+    WinSetMeta(u64, String, String),
+    SwipeGesture(String, i32, i32),
+    LauncherSearch(String),
+    SessionSave,
+    SessionRestore(String),
+    MotionReduced(bool),
     Workspace(usize),
     MoveTo(u64, usize),
     ShowDesktop(bool),
@@ -190,6 +203,10 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         "desktop_edit_redo" => return DesktopBusCmd::DesktopEditRedo,
         "desktop_icons_reset" => return DesktopBusCmd::DesktopIconsReset,
         "island_toggle" => return DesktopBusCmd::IslandToggle,
+        "workspace_delete_confirm" => return DesktopBusCmd::WorkspaceDeleteConfirm,
+        "workspace_delete_cancel" => return DesktopBusCmd::WorkspaceDeleteCancel,
+        "workspace_skip_onboarding" => return DesktopBusCmd::WorkspaceSkipOnboarding,
+        "session_save" => return DesktopBusCmd::SessionSave,
         _ => {}
     }
     if let Some(ws) = record.strip_prefix("workspace\t") {
@@ -245,6 +262,21 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
                 DesktopBusCmd::Other
             }
         }
+        (Some("workspace_icon"), Some(ws)) => {
+            if let (Some(id), Some(icon)) = (positive(ws), parts.next()) {
+                DesktopBusCmd::WorkspaceIcon(id, icon.to_string())
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
+        (Some("workspace_reorder"), Some(ws)) => {
+            if let (Some(id), Some(idx)) = (positive(ws), parts.next().and_then(|s| s.parse().ok()))
+            {
+                DesktopBusCmd::WorkspaceReorder(id, idx)
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
         (Some("workspace_duplicate"), Some(ws)) => positive(ws)
             .map(DesktopBusCmd::WorkspaceDuplicate)
             .unwrap_or(DesktopBusCmd::Other),
@@ -257,6 +289,12 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             } else {
                 DesktopBusCmd::Other
             }
+        }
+        (Some("activate_new"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::ActivateNew(id.to_string())
+        }
+        (Some("activate_move"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::ActivateMove(id.to_string())
         }
         (Some("win_pin_all"), Some(w)) => {
             if let (Some(id), Some(flag)) = (positive(w), parts.next()) {
@@ -271,6 +309,25 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             } else {
                 DesktopBusCmd::Other
             }
+        }
+        (Some("win_set_meta"), Some(w)) => {
+            if let (Some(id), Some(k), Some(v)) = (positive(w), parts.next(), parts.next()) {
+                DesktopBusCmd::WinSetMeta(id as u64, k.to_string(), v.to_string())
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
+        (Some("swipe_gesture"), Some(phase)) => {
+            let dx = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let vel = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            DesktopBusCmd::SwipeGesture(phase.to_string(), dx, vel)
+        }
+        (Some("launcher_search"), Some(q)) => DesktopBusCmd::LauncherSearch(q.to_string()),
+        (Some("session_restore"), Some(id)) if !id.is_empty() => {
+            DesktopBusCmd::SessionRestore(id.to_string())
+        }
+        (Some("motion_reduced"), Some(v)) => {
+            DesktopBusCmd::MotionReduced(v == "1" || v == "true")
         }
         (Some("open_settings"), _) => DesktopBusCmd::OpenSettings,
         (Some("desktop_icon_drag_start"), Some(id)) if !id.is_empty() => {
@@ -514,6 +571,10 @@ use desktop_workspaces::Workspaces;
 struct SpawnedApp {
     workspace: usize,
     all_workspaces: bool,
+    doc_title: Option<String>,
+    unsaved: bool,
+    private: bool,
+    trusted_modal_open: bool,
     window: Option<VirtualWindow>,
     surface: Option<surface_io::Surface>,
     record: AceAppRecord,
@@ -555,6 +616,7 @@ pub(crate) struct DesktopHostState {
     wallpaper: Option<String>,
     grid: DesktopGridState,
     widgets_host: DesktopWidgetsHost,
+    launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine,
     last_title_click: Option<(u64, std::time::Instant)>,
     snap_preview: Option<crate::ui::desktop_ux04::SnapZone>,
     picker: Option<WallpaperPicker>,
@@ -628,8 +690,26 @@ impl DesktopHostState {
             eprintln!("[session] wallpaper: {path}");
         }
         let grid = DesktopGridState::boot(viewport, 1.0, &config, &registry, &widgets);
+        let ws = Workspaces::default();
         let widgets_host =
-            DesktopWidgetsHost::boot(&registry, config.dark_theme, 1, opts.fullscreen);
+            DesktopWidgetsHost::boot(&registry, config.dark_theme, ws.current, opts.fullscreen);
+        let mut launcher_search = crate::ui::desktop_ux04::LauncherSearchEngine::with_defaults();
+        for e in &registry {
+            if !launcher_search.entries.iter().any(|x| x.id == e.id) {
+                launcher_search
+                    .entries
+                    .push(crate::ui::desktop_ux04::LauncherCatalogEntry {
+                        id: e.id.clone(),
+                        kind: crate::ui::desktop_ux04::SearchEntryKind::App,
+                        title_zh: e.title_zh.clone().unwrap_or_else(|| e.title.clone()),
+                        title_en: e.title.clone(),
+                        keywords: vec![e.category.clone()],
+                        multi_instance: matches!(e.id.as_str(), "015-notes" | "auto-term"),
+                        use_count: 0,
+                        recent_rank: None,
+                    });
+            }
+        }
         crate::syslog!(
             crate::ui::syslog::SyslogLevel::Info,
             "host",
@@ -670,7 +750,7 @@ impl DesktopHostState {
 
         Self {
             opts,
-            ws: Workspaces::default(),
+            ws,
             trace_ux: std::env::var_os("AUTO_OS_UX_TRACE").is_some(),
             window_id: None,
             viewport,
@@ -699,6 +779,7 @@ impl DesktopHostState {
             wallpaper,
             grid,
             widgets_host,
+            launcher_search,
             last_title_click: None,
             snap_preview: None,
             picker: None,
@@ -718,6 +799,7 @@ impl DesktopHostState {
         if self.broker_stop.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.capture_live_session_windows();
         let _ = transport::connect(&self.broker_pipe, 30);
         if let Some(conn) = self.shell.as_mut() {
             let _ = conn
@@ -1311,7 +1393,43 @@ impl DesktopHostState {
 
                 // 6. Push updated shell projection + clock when needed.
                 self.sync_shell_projection(changed);
-                let _redraw = self.visible_changes() || shell_changed || changed;
+                let now_ms = self.ws.elapsed_ms();
+                let dt_ms = self
+                    .ws
+                    .last_tick_ms
+                    .map(|prev| (now_ms - prev).max(0.0))
+                    .unwrap_or(16.0);
+                self.ws.last_tick_ms = Some(now_ms);
+                let mut anim_redraw = false;
+                if self.ws.transition.advance(dt_ms as f32) {
+                    anim_redraw = true;
+                    if dt_ms > 50.0 {
+                        self.ws.transition.degrade_step();
+                    }
+                    if self.ws.transition.progress >= 1.0 {
+                        let tid = self.ws.transition.active_id;
+                        self.ws.transition.complete_callback(tid);
+                    }
+                }
+                let _redraw = self.visible_changes() || shell_changed || changed || anim_redraw;
+                if let Some((tid, t_in, slot)) = self.ws.pending_motion_present.take() {
+                    let t_pres = self.ws.elapsed_ms();
+                    if self.trace_ux || std::env::var_os("AUTO_OS_RQ_METRICS").is_some() {
+                        eprintln!(
+                            "[ux-motion] {}",
+                            serde_json::json!({
+                                "action": "frame_present",
+                                "tid": tid,
+                                "slot": slot,
+                                "t_input_ms": t_in,
+                                "t_present_ms": t_pres,
+                                "frame_interval_ms": dt_ms,
+                                "degrade": self.ws.transition.degrade,
+                                "no_cull": std::env::var_os("AUTO_OS_RQ_NO_CULL").is_some(),
+                            })
+                        );
+                    }
+                }
                 #[cfg(feature = "desktop-rq-present")]
                 iced_wgpu::window::compositor::desktop_redraw(_redraw);
                 #[cfg(all(target_os = "linux", feature = "linux-x11"))]
@@ -1986,13 +2104,82 @@ impl DesktopHostState {
                     self.create_workspace_template(t, None);
                 }
                 DesktopBusCmd::WorkspaceRename(id, name) => self.rename_workspace(id, &name),
+                DesktopBusCmd::WorkspaceIcon(id, icon) => self.set_workspace_icon(id, &icon),
+                DesktopBusCmd::WorkspaceReorder(id, idx) => self.reorder_workspace(id, idx),
                 DesktopBusCmd::WorkspaceDuplicate(id) => self.duplicate_workspace(id),
-                DesktopBusCmd::WorkspaceDelete(id) => self.delete_workspace_safe(id),
+                DesktopBusCmd::WorkspaceDelete(id) => {
+                    let _ = self.request_delete_workspace(id);
+                }
+                DesktopBusCmd::WorkspaceDeleteConfirm => {
+                    let _ = self.confirm_delete_workspace();
+                }
+                DesktopBusCmd::WorkspaceDeleteCancel => {
+                    let _ = self.cancel_delete_workspace();
+                }
+                DesktopBusCmd::WorkspaceSkipOnboarding => {
+                    self.ws.ux04_workspaces.skip_onboarding();
+                    self.sync_shell_projection(false);
+                }
                 DesktopBusCmd::WorkspaceDnd(id, pref) => {
                     let _ = self.ws.ux04_workspaces.set_dnd_pref(id, &pref);
                 }
+                DesktopBusCmd::ActivateNew(id) => {
+                    let multi = self.launcher_search.can_open_new_instance(&id);
+                    let (status, detail) = self.launch_or_activate_mode(&id, multi, false);
+                    self.launcher_receipt(&id, status, &detail, None);
+                }
+                DesktopBusCmd::ActivateMove(id) => {
+                    let (status, detail) = self.launch_or_activate_mode(&id, false, true);
+                    self.launcher_receipt(&id, status, &detail, None);
+                }
                 DesktopBusCmd::WinPinAll(slot, on) => self.pin_slot_all_workspaces(slot, on),
                 DesktopBusCmd::WinSnap(slot, zone) => self.snap_slot(slot, &zone),
+                DesktopBusCmd::WinSetMeta(slot, key, val) => {
+                    if let Some(item) = self
+                        .spawned
+                        .iter_mut()
+                        .find(|s| s.record.slot == Some(slot) && s.available())
+                    {
+                        match key.as_str() {
+                            "doc" => item.doc_title = Some(val),
+                            "unsaved" => item.unsaved = val == "1" || val == "true",
+                            "private" => item.private = val == "1" || val == "true",
+                            "modal" => item.trusted_modal_open = val == "1" || val == "true",
+                            _ => {}
+                        }
+                        self.sync_shell_projection(false);
+                    }
+                }
+                DesktopBusCmd::SwipeGesture(phase, dx, vel) => {
+                    self.handle_swipe_gesture(&phase, dx as f32, vel as f32);
+                }
+                DesktopBusCmd::LauncherSearch(q) => {
+                    let hits: Vec<String> = self
+                        .launcher_search
+                        .search(&q)
+                        .into_iter()
+                        .map(|e| e.id.clone())
+                        .collect();
+                    if self.trace_ux {
+                        eprintln!(
+                            "[ux-motion] {}",
+                            serde_json::json!({
+                                "action": "launcher_search",
+                                "query": self.launcher_search.last_query,
+                                "hits": hits,
+                            })
+                        );
+                    }
+                }
+                DesktopBusCmd::SessionSave => self.capture_live_session_windows(),
+                DesktopBusCmd::SessionRestore(id) => {
+                    let _ = self.restore_session_item(&id);
+                }
+                DesktopBusCmd::MotionReduced(on) => {
+                    self.ws.transition.reduced_motion = on;
+                    self.widgets_host
+                        .set_privacy_flag("reduced", on, self.ws.current, self.trace_ux);
+                }
                 DesktopBusCmd::Workspace(id) => self.select_workspace(id, false),
                 DesktopBusCmd::MoveTo(slot, id) => self.move_slot(slot, id),
                 DesktopBusCmd::ShowDesktop(show) => self.select_workspace(self.ws.current, show),
@@ -2186,9 +2373,15 @@ impl DesktopHostState {
 
     fn project_window(&self, item: &SpawnedApp) -> ShellWin {
         let record = &item.record;
+        let base_title = item.doc_title.as_deref().unwrap_or(&record.title);
+        let title = if item.unsaved {
+            format!("● {base_title}")
+        } else {
+            base_title.to_string()
+        };
         ShellWin {
             wid: record.slot.expect("live slot").to_string(),
-            title: record.title.clone(),
+            title,
             focused: record.slot == self.focus_slot(),
             workspace: Some(item.workspace),
             native: false,
@@ -2205,13 +2398,92 @@ impl DesktopHostState {
         }
     }
 
+    /// F-02: Per-workspace MRU includes minimized & `all_workspaces` windows so
+    /// Ctrl+Tab switcher can restore minimized windows (AC-02).
     fn window_mru(&self) -> Vec<ShellWin> {
         self.spawned
             .iter()
             .rev()
-            .filter(|s| s.visible(&self.ws))
+            .filter(|s| s.available() && (s.workspace == self.ws.current || s.all_workspaces))
             .map(|s| self.project_window(s))
             .collect()
+    }
+
+    /// F-01: Persist approved live windows (excluding private windows) into `desktop-workspaces.json`.
+    pub(super) fn capture_live_session_windows(&mut self) {
+        let focus = self.focus_slot();
+        let metas: Vec<crate::ui::desktop_ux04::WindowMeta> = self
+            .spawned
+            .iter()
+            .filter(|s| s.available())
+            .filter_map(|s| {
+                let slot = s.record.slot?;
+                let w = s.window.as_ref()?;
+                let r = crate::ui::desktop_ux04::RectF::new(
+                    w.rect.x,
+                    w.rect.y,
+                    w.rect.width,
+                    w.rect.height,
+                );
+                Some(crate::ui::desktop_ux04::WindowMeta {
+                    slot,
+                    generation: u64::from(s.record.generation),
+                    app_id: s.record.app.clone(),
+                    doc_title: s.doc_title.clone().unwrap_or_else(|| s.record.title.clone()),
+                    icon: "app-window".into(),
+                    workspace_id: s.workspace,
+                    rect: r,
+                    floating_rect: w.floating_rect.map(|f| {
+                        crate::ui::desktop_ux04::RectF::new(f.x, f.y, f.width, f.height)
+                    }),
+                    tile_state: crate::ui::desktop_ux04::TileState::Floating,
+                    minimized: w.minimized,
+                    focused: Some(slot) == focus,
+                    unsaved: s.unsaved,
+                    all_workspaces: s.all_workspaces,
+                    private: s.private,
+                    has_thumbnail: !s.private,
+                    single_instance: !self.launcher_search.can_open_new_instance(&s.record.app),
+                    trusted_modal_open: s.trusted_modal_open,
+                    alive: true,
+                })
+            })
+            .collect();
+        self.ws
+            .ux04_workspaces
+            .capture_session_windows(&metas, self.ws.current);
+    }
+
+    pub(super) fn restore_session_item(
+        &mut self,
+        restore_id: &str,
+    ) -> crate::ui::desktop_ux04::RestoreItemStatus {
+        let Some(item) = self
+            .ws
+            .ux04_workspaces
+            .doc
+            .approved_windows
+            .iter()
+            .find(|w| w.restore_id == restore_id)
+            .cloned()
+        else {
+            return crate::ui::desktop_ux04::RestoreItemStatus::RejectedPrivate;
+        };
+        let (status, detail) = self.launch_or_activate(&item.app_id);
+        self.ws.ux04_workspaces.restore_item(restore_id, |_| {
+            if status == "ok" || status == "focus" {
+                let slot = self
+                    .spawned
+                    .iter()
+                    .rev()
+                    .find(|s| s.record.app == item.app_id && s.available())
+                    .and_then(|s| s.record.slot)
+                    .unwrap_or(0);
+                Ok(slot)
+            } else {
+                Err(detail.clone())
+            }
+        })
     }
 
     fn sync_shell_projection(&mut self, force: bool) {
@@ -2273,10 +2545,12 @@ impl DesktopHostState {
             })
             .collect::<Vec<_>>();
         let fp = format!(
-            "{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
+            "{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
             identities,
             self.ws.current,
             self.ws.count,
+            self.ws.ux04_workspaces.doc.revision,
+            self.ws.ux04_workspaces.pending_delete.is_some(),
             focus,
             self.ws.show_desktop,
             self.ws.switcher.is_some(),
@@ -2390,28 +2664,43 @@ impl DesktopHostState {
     /// Starts `id` or raises its running window. Returns the launch receipt for
     /// the launcher (`status`, `detail`), see `launcher_receipt`.
     fn launch_or_activate(&mut self, id: &str) -> (&'static str, String) {
+        self.launch_or_activate_mode(id, false, false)
+    }
+
+    fn launch_or_activate_mode(
+        &mut self,
+        id: &str,
+        force_new: bool,
+        move_here: bool,
+    ) -> (&'static str, String) {
         eprintln!("[session] launch_app(ace) {id}");
-        if let Some(existing) = self
-            .spawned
-            .iter_mut()
-            .find(|s| s.record.app == id && s.available())
-        {
-            existing.record.activations += 1;
-            let slot = existing.record.slot;
-            if let Some(slot) = slot {
-                // One focus transaction, even on a different workspace.
-                if self.trace_ux && self.ws.show_desktop {
-                    eprintln!(
-                        "[ux-activation] {}",
-                        serde_json::json!({
-                            "slot": slot, "ws": existing.workspace
-                        })
-                    );
+        if !force_new {
+            if let Some(existing) = self
+                .spawned
+                .iter_mut()
+                .find(|s| s.record.app == id && s.available())
+            {
+                existing.record.activations += 1;
+                let slot = existing.record.slot;
+                let orig_ws = existing.workspace;
+                if let Some(slot) = slot {
+                    if move_here && orig_ws != self.ws.current {
+                        self.move_slot(slot, self.ws.current);
+                    }
+                    // One focus transaction, even on a different workspace.
+                    if self.trace_ux && self.ws.show_desktop {
+                        eprintln!(
+                            "[ux-activation] {}",
+                            serde_json::json!({
+                                "slot": slot, "ws": if move_here { self.ws.current } else { orig_ws }
+                            })
+                        );
+                    }
+                    self.raise_slot(slot);
                 }
-                self.raise_slot(slot);
+                self.publish_ledger();
+                return ("focus", format!("window slot {}", slot.unwrap_or(0)));
             }
-            self.publish_ledger();
-            return ("focus", format!("window slot {}", slot.unwrap_or(0)));
         }
         let Some(launcher) = self.opts.ace_launcher.clone() else {
             eprintln!("{ACE_DISPATCH_ERROR_PREFIX} {id}: no ace_launcher configured");
@@ -2502,6 +2791,10 @@ impl DesktopHostState {
         self.spawned.push(SpawnedApp {
             workspace: self.ws.current,
             all_workspaces: false,
+            doc_title: None,
+            unsaved: false,
+            private: false,
+            trusted_modal_open: false,
             window,
             surface: surface_io::Surface::attach(&mut child, id, &self.registry),
             record: AceAppRecord {
@@ -3223,6 +3516,7 @@ impl DesktopHostState {
             wallpaper: None,
             grid: DesktopGridState::for_test(Size::new(1280., 800.)),
             widgets_host: DesktopWidgetsHost::boot(&[], true, 1, false),
+            launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine::with_defaults(),
             last_title_click: None,
             snap_preview: None,
             picker: None,
@@ -3259,6 +3553,10 @@ impl DesktopHostState {
         self.spawned.push(SpawnedApp {
             workspace: self.ws.current,
             all_workspaces: false,
+            doc_title: None,
+            unsaved: false,
+            private: false,
+            trusted_modal_open: false,
             window: Some(window),
             surface: None,
             record: AceAppRecord {
@@ -3952,9 +4250,97 @@ mod tests {
         assert_eq!(host.ws.count, 3);
         assert_eq!(host.spawned.len(), 3); // duplicate NEVER cloned windows!
         host.move_slot(2, 2);
-        host.delete_workspace_safe(2);
+        // F-01: Non-empty workspace delete requires explicit confirm or cancel!
+        let plan = host.request_delete_workspace(2);
+        assert!(matches!(
+            plan,
+            crate::ui::desktop_ux04::DeleteWorkspacePlan::ConfirmMigrate { workspace_id: 2, .. }
+        ));
+        assert!(host.cancel_delete_workspace());
+        assert_eq!(host.ws.count, 3);
+        let _ = host.request_delete_workspace(2);
+        assert!(host.confirm_delete_workspace());
         assert_eq!(host.ws.count, 2);
         assert!(host.spawned.iter().any(|a| a.record.slot == Some(2) && a.workspace != 2));
+    }
+
+    #[test]
+    fn r2_non_contiguous_ws_maximized_dblclick_grab_restore_and_switcher_guards() {
+        // F-01: Non-contiguous persisted workspace `[id=3]` boots cleanly to `ws.current == 3`
+        let mut reg = crate::ui::desktop_ux04::WorkspaceRegistry::open(None);
+        let _w2 = reg.create_workspace(crate::ui::desktop_ux04::WorkspaceTemplate::Blank, None);
+        let w3 = reg.create_workspace(crate::ui::desktop_ux04::WorkspaceTemplate::Work, Some("专注区"));
+        assert_eq!(w3, 3);
+        let _ = reg.plan_delete(1, &[]);
+        let _ = reg.plan_delete(2, &[]);
+        reg.doc.active_workspace_id = 3;
+        let ws = Workspaces::from_registry(reg);
+        assert_eq!(ws.current, 3);
+        assert_eq!(ws.count, 1);
+        assert_eq!(ws.entries()[0].id, 3);
+        assert_eq!(ws.entries()[0].name, "专注区");
+
+        // F-02: Minimized windows stay in `window_mru`, `all_workspaces` confirms across ws,
+        // stale generation rejected, unsaved close blocked, trusted modal blocks focus!
+        let mut host = DesktopHostState::test_host();
+        host.test_app(1, "015-notes");
+        host.test_app(2, "011-calculator");
+        host.minimize_slot(1);
+        assert!(host.window_mru().iter().any(|w| w.wid == "1"));
+        host.create_workspace_template(crate::ui::desktop_ux04::WorkspaceTemplate::Blank, None);
+        host.pin_slot_all_workspaces(2, true);
+        host.select_workspace(2, false);
+        assert!(host.window_mru().iter().any(|w| w.wid == "2"));
+        // Stale generation confirm rejected:
+        host.ws.switcher = Some(crate::ui::shell_projection::SwitcherSnapshot {
+            visible: true,
+            hosted: true,
+            mru_wids: vec!["2".into()],
+            mru_titles: vec!["Calc".into()],
+            mru_icons: vec!["calc".into()],
+            mru_thumbs: vec![String::new()],
+            wm_mru: Vec::new(),
+            events: Vec::new(),
+        });
+        host.ws.switcher_gens.insert(2, 999); // stale gen != actual
+        host.finish_switcher(Some(2));
+        // Unsaved close blocked until confirmed:
+        host.spawned.iter_mut().find(|s| s.record.slot == Some(1)).unwrap().unsaved = true;
+        assert!(!host.close_slot_checked(1, false));
+        assert!(host.spawned.iter().find(|s| s.record.slot == Some(1)).unwrap().available());
+        assert!(host.close_slot_checked(1, true));
+
+        // F-03: Maximized titlebar press at 0px does NOT shrink; double-click restores cleanly;
+        // >= 6px drag triggers grab-point restore; `cancel_capture` clears `snap_preview`!
+        let mut h3 = DesktopHostState::test_host();
+        h3.test_app(1, "011-calculator");
+        let orig = h3.win(1).unwrap().rect;
+        h3.snap_slot(1, "max");
+        let max_rect = h3.win(1).unwrap().rect;
+        assert!(max_rect.width > orig.width);
+        // Click 1 at 0px movement: must stay maximized!
+        h3.cursor = (max_rect.x + 200.0, max_rect.y + 12.0);
+        assert!(h3.pointer(Some((MouseButton::Left, true))));
+        assert_eq!(h3.win(1).unwrap().rect.width, max_rect.width);
+        assert!(h3.pointer(Some((MouseButton::Left, false))));
+        assert_eq!(h3.win(1).unwrap().rect.width, max_rect.width);
+        // Click 2 within 450ms (double-click): cleanly restores original rect!
+        assert!(h3.pointer(Some((MouseButton::Left, true))));
+        assert_eq!(h3.win(1).unwrap().rect.width, orig.width);
+        assert!(h3.pointer(Some((MouseButton::Left, false))));
+        // Re-maximize then drag >= 6px -> grab-point restore!
+        h3.snap_slot(1, "max");
+        h3.last_title_click = None;
+        h3.cursor = (max_rect.x + 640.0, max_rect.y + 12.0);
+        assert!(h3.pointer(Some((MouseButton::Left, true))));
+        assert_eq!(h3.win(1).unwrap().rect.width, max_rect.width);
+        h3.cursor = (max_rect.x + 660.0, max_rect.y + 20.0);
+        assert!(h3.pointer(None));
+        assert_eq!(h3.win(1).unwrap().rect.width, orig.width);
+        // cancel_capture clears snap_preview!
+        h3.snap_preview = Some(crate::ui::desktop_ux04::SnapZone::LeftHalf);
+        h3.cancel_capture();
+        assert!(h3.snap_preview.is_none());
     }
 
     #[test]

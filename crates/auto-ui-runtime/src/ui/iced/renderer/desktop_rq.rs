@@ -389,6 +389,10 @@ impl SpawnedApp {
 #[derive(Clone, Copy)]
 pub(super) enum Capture {
     Drag(u64, f32, f32),
+    /// F-03: Titlebar press on a maximized/snapped window waits for >= 6px
+    /// pointer movement before restoring, so single click stays maximized and
+    /// double-click cleanly toggles maximize/restore.
+    PendingGrabRestore(u64, f32, f32),
     Resize(u64, f32, f32),
     Content(u64, MouseButton),
     Chrome,
@@ -443,7 +447,18 @@ impl DesktopHostState {
             .window
             .as_mut()
     }
+    pub(super) fn has_trusted_modal(&self) -> bool {
+        self.spawned.iter().any(|s| {
+            s.trusted_modal_open
+                && s.available()
+                && s.visible(&self.ws)
+        })
+    }
+
     pub(super) fn raise_slot(&mut self, slot: u64) {
+        if self.has_trusted_modal() && self.focus_slot() != Some(slot) {
+            return;
+        }
         let Some(i) = self
             .spawned
             .iter()
@@ -473,6 +488,8 @@ impl DesktopHostState {
                 crate::ui::desktop_ux04::TransitionKind::WindowSwitch
             };
             let tid = self.ws.transition.start(kind, old_ws, self.ws.current, Some(slot));
+            self.ws.pending_motion_present = Some((tid, t0, Some(slot)));
+            self.ws.pending_key_ready = Some((tid, t0, Some(slot)));
             let t1 = self.ws.elapsed_ms();
             if metrics() || self.trace_ux {
                 eprintln!(
@@ -620,12 +637,29 @@ impl DesktopHostState {
         self.sync_shell_projection(false);
     }
     pub(super) fn close_slot(&mut self, slot: u64) {
+        self.close_slot_checked(slot, false);
+    }
+
+    pub(super) fn close_slot_checked(&mut self, slot: u64, confirmed_unsaved: bool) -> bool {
         let mut closed_app = None;
         if let Some(item) = self
             .spawned
             .iter_mut()
             .find(|s| s.record.slot == Some(slot))
         {
+            if item.unsaved && !confirmed_unsaved {
+                if self.trace_ux {
+                    eprintln!(
+                        "[ux-motion] {}",
+                        serde_json::json!({
+                            "action": "close_blocked_unsaved",
+                            "slot": slot,
+                            "app": item.record.app,
+                        })
+                    );
+                }
+                return false;
+            }
             closed_app = Some(item.record.app.clone());
             if let Some(w) = &mut item.window {
                 w.close();
@@ -637,6 +671,7 @@ impl DesktopHostState {
             self.widgets_host.hub.on_window_closed(&app);
         }
         self.sync_shell_projection(false);
+        true
     }
     pub(super) fn window_area(&self) -> Rectangle {
         workspace(self.viewport, self.taskbar())
@@ -731,6 +766,51 @@ impl DesktopHostState {
             self.capture = None;
         }
         let slot = match capture {
+            Some(Capture::PendingGrabRestore(slot, sx, sy)) => {
+                if matches!(event, Some((_, false))) {
+                    // Released without crossing >= 6px threshold: keep maximized/snapped!
+                    return true;
+                }
+                let dist = ((px - sx).powi(2) + (py - sy).powi(2)).sqrt();
+                if dist >= 6.0 {
+                    let area_f = crate::ui::desktop_ux04::RectF::new(
+                        area.x,
+                        area.y,
+                        area.width,
+                        area.height,
+                    );
+                    let next_cap = if let Some(w) = self.win(slot) {
+                        let r = w.rect;
+                        if let Some(saved) = w.restore.take().or_else(|| w.floating_rect.take()) {
+                            let cur_f =
+                                crate::ui::desktop_ux04::RectF::new(r.x, r.y, r.width, r.height);
+                            let saved_f = crate::ui::desktop_ux04::RectF::new(
+                                saved.x,
+                                saved.y,
+                                saved.width,
+                                saved.height,
+                            );
+                            let (restored, ndx, ndy) = crate::ui::desktop_ux04::grab_restore_rect(
+                                cur_f, saved_f, px, py, area_f,
+                            );
+                            w.rect = Rectangle {
+                                x: restored.x,
+                                y: restored.y,
+                                width: restored.width,
+                                height: restored.height,
+                            };
+                            w.fit(area);
+                            Capture::Drag(slot, ndx, ndy)
+                        } else {
+                            Capture::Drag(slot, px - r.x, py - r.y)
+                        }
+                    } else {
+                        Capture::Chrome
+                    };
+                    self.capture = Some(next_cap);
+                }
+                return true;
+            }
             Some(Capture::Drag(slot, dx, dy)) => {
                 let area_f = crate::ui::desktop_ux04::RectF::new(
                     area.x,
@@ -815,42 +895,15 @@ impl DesktopHostState {
                         self.last_title_click = None;
                         self.capture = Some(Capture::Chrome);
                     } else {
-                        let drag_cap = if let Some(w) = self.win(slot) {
-                            if let Some(saved) = w.restore.take().or_else(|| w.floating_rect.take()) {
-                                let cur_f = crate::ui::desktop_ux04::RectF::new(
-                                    r.x, r.y, r.width, r.height,
-                                );
-                                let saved_f = crate::ui::desktop_ux04::RectF::new(
-                                    saved.x,
-                                    saved.y,
-                                    saved.width,
-                                    saved.height,
-                                );
-                                let area_f = crate::ui::desktop_ux04::RectF::new(
-                                    area.x,
-                                    area.y,
-                                    area.width,
-                                    area.height,
-                                );
-                                let (restored, ndx, ndy) = crate::ui::desktop_ux04::grab_restore_rect(
-                                    cur_f, saved_f, px, py, area_f,
-                                );
-                                w.rect = Rectangle {
-                                    x: restored.x,
-                                    y: restored.y,
-                                    width: restored.width,
-                                    height: restored.height,
-                                };
-                                w.fit(area);
-                                Capture::Drag(slot, ndx, ndy)
-                            } else {
-                                Capture::Drag(slot, x, py - r.y)
-                            }
+                        let is_max_or_snapped = self
+                            .win(slot)
+                            .is_some_and(|w| w.restore.is_some() || w.floating_rect.is_some());
+                        self.last_title_click = Some((slot, now));
+                        self.capture = Some(if is_max_or_snapped {
+                            Capture::PendingGrabRestore(slot, px, py)
                         } else {
                             Capture::Drag(slot, x, py - r.y)
-                        };
-                        self.last_title_click = Some((slot, now));
-                        self.capture = Some(drag_cap);
+                        });
                         return true;
                     }
                 }

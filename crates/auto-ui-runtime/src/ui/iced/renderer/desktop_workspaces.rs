@@ -68,6 +68,10 @@ pub(super) struct Workspaces {
     pub(super) transition: crate::ui::desktop_ux04::TransitionState,
     pub(super) swipe: crate::ui::desktop_ux04::SwipeGestureState,
     pub(super) boot_instant: std::time::Instant,
+    pub(super) switcher_gens: BTreeMap<u64, u32>,
+    pub(super) pending_motion_present: Option<(u64, f64, Option<u64>)>,
+    pub(super) pending_key_ready: Option<(u64, f64, Option<u64>)>,
+    pub(super) last_tick_ms: Option<f64>,
 }
 
 fn resolve_workspaces_store_path() -> Option<PathBuf> {
@@ -100,8 +104,27 @@ impl Default for Workspaces {
                 resolve_workspaces_store_path()
             },
         );
+        Self::from_registry(ux04_workspaces)
+    }
+}
+
+impl Workspaces {
+    /// F-01: Preserve exact persisted non-contiguous workspace IDs (e.g. `[id=3]`
+    /// after deleting workspace 1) instead of clamping to `1..=count`.
+    pub(super) fn from_registry(
+        ux04_workspaces: crate::ui::desktop_ux04::WorkspaceRegistry,
+    ) -> Self {
         let count = ux04_workspaces.doc.workspaces.len().max(1);
-        let current = ux04_workspaces.doc.active_workspace_id.clamp(1, count);
+        let active = ux04_workspaces.doc.active_workspace_id;
+        let current = if ux04_workspaces.meta(active).is_some() {
+            active
+        } else {
+            ux04_workspaces
+                .doc
+                .workspaces
+                .first()
+                .map_or(1, |w| w.id)
+        };
         Self {
             current,
             count,
@@ -123,11 +146,13 @@ impl Default for Workspaces {
             transition: crate::ui::desktop_ux04::TransitionState::default(),
             swipe: crate::ui::desktop_ux04::SwipeGestureState::default(),
             boot_instant: std::time::Instant::now(),
+            switcher_gens: BTreeMap::new(),
+            pending_motion_present: None,
+            pending_key_ready: None,
+            last_tick_ms: None,
         }
     }
-}
 
-impl Workspaces {
     pub(super) fn elapsed_ms(&self) -> f64 {
         self.boot_instant.elapsed().as_secs_f64() * 1000.0
     }
@@ -456,6 +481,7 @@ impl DesktopHostState {
     }
 
     pub(super) fn cancel_capture(&mut self) {
+        self.snap_preview = None;
         if let Some(capture) = self.capture.take() {
             let button = match capture {
                 Capture::Content(_, button) => button,
@@ -501,6 +527,18 @@ impl DesktopHostState {
         }
     }
 
+    pub(super) fn set_workspace_icon(&mut self, id: usize, icon: &str) {
+        if self.ws.ux04_workspaces.set_icon(id, icon) {
+            self.sync_shell_projection(false);
+        }
+    }
+
+    pub(super) fn reorder_workspace(&mut self, id: usize, new_index: usize) {
+        if self.ws.ux04_workspaces.reorder(id, new_index) {
+            self.sync_shell_projection(false);
+        }
+    }
+
     pub(super) fn duplicate_workspace(&mut self, source_id: usize) {
         if self.opts.native_windows {
             return;
@@ -516,9 +554,32 @@ impl DesktopHostState {
         }
     }
 
-    pub(super) fn delete_workspace_safe(&mut self, id: usize) {
+    fn sync_active_workspace_context(&mut self) {
+        self.grid
+            .sync_context(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
+        let occ = self.occluding_window_rects();
+        self.widgets_host.sync_context(
+            self.ws.current,
+            self.config.dark_theme,
+            &occ,
+            &self.grid.metrics,
+            self.scale,
+            &self.grid,
+            self.trace_ux,
+        );
+        self.push_desktop_surface();
+        self.sync_shell_projection(false);
+    }
+
+    /// F-01: Safe two-step workspace deletion. Empty workspaces delete immediately;
+    /// non-empty workspaces populate `pending_delete` listing target & all windows
+    /// until `confirm_delete_workspace()` or `cancel_delete_workspace()`.
+    pub(super) fn request_delete_workspace(
+        &mut self,
+        id: usize,
+    ) -> crate::ui::desktop_ux04::DeleteWorkspacePlan {
         if self.opts.native_windows {
-            return;
+            return crate::ui::desktop_ux04::DeleteWorkspacePlan::LastWorkspaceBlocked;
         }
         let slots: Vec<u64> = self
             .spawned
@@ -526,25 +587,78 @@ impl DesktopHostState {
             .filter(|a| a.workspace == id && a.available())
             .filter_map(|a| a.record.slot)
             .collect();
-        match self.ws.ux04_workspaces.plan_delete(id, &slots) {
-            crate::ui::desktop_ux04::DeleteWorkspacePlan::LastWorkspaceBlocked => return,
+        let plan = self.ws.ux04_workspaces.plan_delete(id, &slots);
+        match &plan {
             crate::ui::desktop_ux04::DeleteWorkspacePlan::EmptyImmediate { .. } => {
                 self.ws.count = self.ws.ux04_workspaces.doc.workspaces.len();
                 self.ws.current = self.ws.ux04_workspaces.doc.active_workspace_id;
+                self.sync_active_workspace_context();
             }
-            crate::ui::desktop_ux04::DeleteWorkspacePlan::ConfirmMigrate { .. } => {
-                if let Some((_del, target_ws, move_slots)) =
-                    self.ws.ux04_workspaces.confirm_delete()
-                {
-                    for s in move_slots {
-                        self.move_slot(s, target_ws);
+            crate::ui::desktop_ux04::DeleteWorkspacePlan::ConfirmMigrate {
+                workspace_id,
+                target_workspace_id,
+                window_slots,
+            } => {
+                if self.trace_ux {
+                    eprintln!(
+                        "[ux-motion] {}",
+                        serde_json::json!({
+                            "action": "workspace_delete_confirm_needed",
+                            "ws": workspace_id,
+                            "target_ws": target_workspace_id,
+                            "window_slots": window_slots,
+                        })
+                    );
+                }
+                self.sync_shell_projection(false);
+            }
+            crate::ui::desktop_ux04::DeleteWorkspacePlan::LastWorkspaceBlocked => {}
+        }
+        plan
+    }
+
+    pub(super) fn cancel_delete_workspace(&mut self) -> bool {
+        if self.ws.ux04_workspaces.cancel_delete() {
+            self.sync_shell_projection(false);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn confirm_delete_workspace(&mut self) -> bool {
+        let Some((_del, target_ws, move_slots)) = self.ws.ux04_workspaces.confirm_delete() else {
+            return false;
+        };
+        for s in move_slots {
+            self.move_slot(s, target_ws);
+        }
+        self.ws.count = self.ws.ux04_workspaces.doc.workspaces.len();
+        self.ws.current = self.ws.ux04_workspaces.doc.active_workspace_id;
+        self.sync_active_workspace_context();
+        true
+    }
+
+    /// F-03: Live 3-finger swipe gesture handler driving `SwipeGestureState`.
+    pub(super) fn handle_swipe_gesture(&mut self, phase: &str, dx: f32, velocity: f32) {
+        let left_ws = self.ws.neighbor(false);
+        let right_ws = self.ws.neighbor(true);
+        match phase {
+            "begin" => self.ws.swipe.begin(self.ws.current),
+            "update" => self
+                .ws
+                .swipe
+                .update(dx, velocity, left_ws.is_some(), right_ws.is_some()),
+            "end" => {
+                match self.ws.swipe.end(self.viewport.width, left_ws, right_ws) {
+                    crate::ui::desktop_ux04::SwipeEndOutcome::Committed { target_ws, .. } => {
+                        self.select_workspace(target_ws, false);
                     }
-                    self.ws.count = self.ws.ux04_workspaces.doc.workspaces.len();
-                    self.ws.current = self.ws.ux04_workspaces.doc.active_workspace_id;
+                    crate::ui::desktop_ux04::SwipeEndOutcome::Cancelled { .. } => {}
                 }
             }
+            _ => {}
         }
-        self.sync_shell_projection(false);
     }
 
     pub(super) fn pin_slot_all_workspaces(&mut self, slot: u64, on: bool) {
@@ -583,20 +697,9 @@ impl DesktopHostState {
             id,
             None,
         );
-        self.grid
-            .sync_context(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
-        let occ = self.occluding_window_rects();
-        self.widgets_host.sync_context(
-            self.ws.current,
-            self.config.dark_theme,
-            &occ,
-            &self.grid.metrics,
-            self.scale,
-            &self.grid,
-            self.trace_ux,
-        );
-        self.push_desktop_surface();
-        self.sync_shell_projection(false);
+        self.ws.pending_motion_present = Some((tid, t0, None));
+        self.ws.pending_key_ready = Some((tid, t0, None));
+        self.sync_active_workspace_context();
         let t1 = self.ws.elapsed_ms();
         if self.trace_ux || std::env::var_os("AUTO_OS_RQ_METRICS").is_some() {
             eprintln!(
@@ -676,13 +779,35 @@ impl DesktopHostState {
         if mru.is_empty() {
             return;
         }
+        // F-02: Snapshot exact `(slot -> generation)` at summon time so
+        // stale-generation confirm injections are strictly rejected.
+        self.ws.switcher_gens.clear();
+        for s in &self.spawned {
+            if let Some(slot) = s.record.slot {
+                if s.available() && (s.workspace == self.ws.current || s.all_workspaces) {
+                    self.ws.switcher_gens.insert(slot, s.record.generation);
+                }
+            }
+        }
         self.ws.switcher = Some(SwitcherSnapshot {
             visible: true,
             hosted: true,
             mru_wids: mru.iter().map(|w| w.wid.clone()).collect(),
             mru_titles: mru.iter().map(|w| w.title.clone()).collect(),
             mru_icons: mru.iter().map(|w| w.icon.clone()).collect(),
-            mru_thumbs: vec![String::new(); mru.len()],
+            // Private windows never expose thumbnails (AC-02).
+            mru_thumbs: mru
+                .iter()
+                .map(|w| {
+                    let is_priv = w
+                        .wid
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|slot| self.spawned.iter().find(|s| s.record.slot == Some(slot)))
+                        .is_some_and(|s| s.private);
+                    if is_priv { String::new() } else { String::new() }
+                })
+                .collect(),
             wm_mru: mru,
             events: Vec::new(),
         });
@@ -694,10 +819,19 @@ impl DesktopHostState {
         let Some(snapshot) = self.ws.switcher.take() else {
             return;
         };
+        let gens = std::mem::take(&mut self.ws.switcher_gens);
+        if self.has_trusted_modal() {
+            self.sync_shell_projection(false);
+            return;
+        }
         if let Some(slot) = target.filter(|id| {
+            let expected_gen = gens.get(id).copied();
             snapshot.mru_wids.contains(&id.to_string())
                 && self.spawned.iter().any(|a| {
-                    a.record.slot == Some(*id) && a.workspace == self.ws.current && a.available()
+                    a.record.slot == Some(*id)
+                        && expected_gen == Some(a.record.generation)
+                        && (a.workspace == self.ws.current || a.all_workspaces)
+                        && a.available()
                 })
         }) {
             self.raise_slot(slot);
@@ -764,7 +898,24 @@ impl DesktopHostState {
             );
         }
         match route.target {
-            KeyTarget::App(slot, input) => self.forward_live(Some(slot), &input),
+            KeyTarget::App(slot, input) => {
+                if let Some((tid, t_in, _)) = self.ws.pending_key_ready.take() {
+                    let t_ready = self.ws.elapsed_ms();
+                    if self.trace_ux || std::env::var_os("AUTO_OS_RQ_METRICS").is_some() {
+                        eprintln!(
+                            "[ux-motion] {}",
+                            serde_json::json!({
+                                "action": "target_key_ready",
+                                "tid": tid,
+                                "slot": slot,
+                                "t_input_ms": t_in,
+                                "t_target_key_ready_ms": t_ready,
+                            })
+                        );
+                    }
+                }
+                self.forward_live(Some(slot), &input);
+            }
             KeyTarget::Drop | KeyTarget::Shell(ShellKey::Consume) => {}
             KeyTarget::Shell(ShellKey::Dismiss) => self.dismiss_panel(),
             KeyTarget::Shell(ShellKey::Switcher(event)) => self.switcher_event(event),
