@@ -16,7 +16,12 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+#[path = "age_2d_boot/mod.rs"]
+mod startup;
+
 struct CliArgs {
+    staged: bool,
+    loading_report: Option<PathBuf>,
     project: Option<PathBuf>,
     pck: Option<PathBuf>,
     script: Option<PathBuf>,
@@ -29,6 +34,8 @@ struct CliArgs {
 
 fn parse_args() -> Result<CliArgs, String> {
     let mut args = env::args().skip(1);
+    let mut staged = false;
+    let mut loading_report = None;
     let mut project = None;
     let mut pck = None;
     let mut script = None;
@@ -46,6 +53,10 @@ fn parse_args() -> Result<CliArgs, String> {
             "--out-dir" => out_dir = Some(PathBuf::from(args.next().ok_or("missing --out-dir")?)),
             "--report" => report = Some(PathBuf::from(args.next().ok_or("missing --report")?)),
             "--window" => window = true,
+            "--staged-loading" => staged = true,
+            "--loading-report" => {
+                loading_report = Some(PathBuf::from(args.next().ok_or("missing --loading-report")?));
+            }
             "--record" => record = Some(PathBuf::from(args.next().ok_or("missing --record")?)),
             "--replay" => replay = Some(PathBuf::from(args.next().ok_or("missing --replay")?)),
             other => return Err(format!("unknown flag: {other}")),
@@ -59,7 +70,30 @@ fn parse_args() -> Result<CliArgs, String> {
     if replay.is_some() && (window || script.is_some()) {
         return Err("--replay cannot be combined with --window or --script".into());
     }
+    if staged && (!window || (project.is_none() && pck.is_none()) || script.is_some()) {
+        return Err("--staged-loading requires --window with --project or --pck and no --script".into());
+    }
+    if let Some(path) = &loading_report {
+        // Path normalization must not open a project or archive before first present.
+        let normalize = |p: &PathBuf| -> Result<PathBuf, String> {
+            let mut full = std::path::absolute(p).map_err(|e| e.to_string())?;
+            if cfg!(windows) {
+                full.as_mut_os_string().make_ascii_lowercase();
+            }
+            Ok(full)
+        };
+        let trace = normalize(path)?;
+        let mut collision = false;
+        for other in [&report, &record, &pck, &project].into_iter().flatten() {
+            collision |= trace == normalize(other)?;
+        }
+        if !staged || collision {
+            return Err("--loading-report requires --staged-loading and a separate output file".into());
+        }
+    }
     Ok(CliArgs {
+        staged,
+        loading_report,
         record,
         replay,
         project,
@@ -513,6 +547,20 @@ fn resolve_session_and_mode(args: &CliArgs) -> Result<(Window2dSession, bool), S
     Err("missing --project <dir> or --pck <file.pck> (and no embedded AGEEXE01 payload found)".into())
 }
 
+fn window_app(session: Window2dSession) -> Window2dApp {
+    Window2dApp {
+        session,
+        gpu: None,
+        window: None,
+        target: None,
+        gamepad: default_gamepad_backend(),
+        last_tick: std::time::Instant::now(),
+        cursor_pos: [0.0, 0.0],
+        focused: true,
+        fault_shown: false,
+    }
+}
+
 fn main() {
     let args = match parse_args() {
         Ok(a) => a,
@@ -521,6 +569,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if args.staged {
+        if let Err(e) = startup::run(&args) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let (mut session, open_window) = match resolve_session_and_mode(&args) {
         Ok(res) => res,
         Err(e) => {
@@ -536,17 +591,7 @@ fn main() {
         session.set_fixed_diagnostics(args.record.is_some(), args.report.is_some());
         session.enable_hardware_audio();
         let event_loop = EventLoop::new().expect("EventLoop");
-        let mut app = Window2dApp {
-            session,
-            gpu: None,
-            window: None,
-            target: None,
-            gamepad: default_gamepad_backend(),
-            last_tick: std::time::Instant::now(),
-            cursor_pos: [0.0, 0.0],
-            focused: true,
-            fault_shown: false,
-        };
+        let mut app = window_app(session);
         event_loop.run_app(&mut app).expect("run_app");
         if let Err(e) = finish_fixed(&mut app.session, &args) {
             eprintln!("error: {e}");
