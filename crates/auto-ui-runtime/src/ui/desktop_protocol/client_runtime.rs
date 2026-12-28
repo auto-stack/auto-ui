@@ -149,6 +149,7 @@ pub(crate) struct NodeStyle {
     pub(crate) center_children: bool,
     /// `flex-col-reverse`：主块自底向上（render_frame 根臂贴底消费）。
     pub(crate) col_reverse: bool,
+    pub(crate) justify_between: bool,
     /// 文本水平居中（text-center）。
     pub(crate) text_center: bool,
     /// PLAN-032 T-02（D3）：hidden（display:none）——native 投影器布局

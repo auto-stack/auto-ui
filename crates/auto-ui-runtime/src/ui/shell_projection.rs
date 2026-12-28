@@ -156,6 +156,10 @@ pub struct ShellProjection {
     pub tray_privacy_active: bool,
     pub tray_open: bool,
     pub tray_has_battery: bool,
+    /// PLAN-123 (UX-07): live desktop variant & trial/safe-mode projections.
+    pub variant_id: String,
+    pub variant_trial_secs: u16,
+    pub variant_safe_mode: bool,
     /// 指纹（协议 v1 §2.3 段式）——门控判定留在宿主 apply 侧。
     pub fp: String,
 }
@@ -545,6 +549,9 @@ pub mod wire {
             put_bool(out, self.tray_privacy_active);
             put_bool(out, self.tray_open);
             put_bool(out, self.tray_has_battery);
+            put_string(out, &self.variant_id);
+            put_u32(out, self.variant_trial_secs as u32);
+            put_bool(out, self.variant_safe_mode);
         }
 
         pub fn wire_decode(r: &mut Reader<'_>) -> CResult<Self> {
@@ -594,6 +601,11 @@ pub mod wire {
             } else {
                 Default::default()
             };
+            let (variant_id, variant_trial_secs, variant_safe_mode) = if r.remaining() > 0 {
+                (r.string()?, r.u32()? as u16, r.bool()?)
+            } else {
+                Default::default()
+            };
             Ok(Self {
                 wins,
                 workspaces,
@@ -616,6 +628,9 @@ pub mod wire {
                 tray_privacy_active,
                 tray_open,
                 tray_has_battery,
+                variant_id,
+                variant_trial_secs,
+                variant_safe_mode,
                 fp,
             })
         }
@@ -1106,6 +1121,26 @@ impl ShellProjection {
             ShellWrite::Scalar(
                 "__wm_tray_battery",
                 s(if self.tray_has_battery { "1" } else { "" }),
+            ),
+            ShellWrite::Scalar(
+                "__wm_variant_id",
+                s(if self.variant_id.is_empty() {
+                    "bottom_dock_bar".to_string()
+                } else {
+                    self.variant_id.clone()
+                }),
+            ),
+            ShellWrite::Scalar(
+                "__wm_variant_trial_secs",
+                s(if self.variant_trial_secs > 0 {
+                    self.variant_trial_secs.to_string()
+                } else {
+                    String::new()
+                }),
+            ),
+            ShellWrite::Scalar(
+                "__wm_variant_safe_mode",
+                s(if self.variant_safe_mode { "1" } else { "" }),
             ),
             ShellWrite::Scalar("__wm_fp", s(self.fp.clone())),
         ]
@@ -1601,6 +1636,9 @@ mod tests {
                 "__wm_tray_privacy",
                 "__wm_tray_open",
                 "__wm_tray_battery",
+                "__wm_variant_id",
+                "__wm_variant_trial_secs",
+                "__wm_variant_safe_mode",
                 "__wm_fp",
             ]
         );

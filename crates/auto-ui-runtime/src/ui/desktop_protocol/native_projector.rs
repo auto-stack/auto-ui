@@ -645,6 +645,57 @@ impl<C: Component> FrameSource for RqProjector<C> {
                     &root_style,
                 );
             }
+        } else if root_node.justify_between && fills_h {
+            if let View::Column { children, .. } = &view {
+                if children.len() >= 2 {
+                    let avail_h = (self.height - MARGIN * 2.0).max(0.0);
+                    ctx.ops.clear();
+                    ctx.hits.clear();
+                    ctx.right_hits.clear();
+                    ctx.overlays.clear();
+                    ctx.popover_overlays.clear();
+                    ctx.pending_bitmaps.clear();
+                    ctx.input_slots = 0;
+                    ctx.select_slots = 0;
+                    ctx.canvas_slots = 0;
+                    let first = layout_view_block(
+                        &mut ctx,
+                        &children[..children.len() - 1],
+                        MARGIN,
+                        MARGIN,
+                        avail_w,
+                        Dir::Vertical,
+                        &root_style,
+                    );
+                    let tail_start_ops = ctx.ops.len();
+                    let tail_start_hits = ctx.hits.len();
+                    let tail_start_rhits = ctx.right_hits.len();
+                    let last = layout_view_block(
+                        &mut ctx,
+                        &children[children.len() - 1..],
+                        MARGIN,
+                        MARGIN + first.size.1,
+                        avail_w,
+                        Dir::Vertical,
+                        &root_style,
+                    );
+                    let dy = (avail_h - first.size.1 - last.size.1).max(0.0);
+                    if dy > 0.0 {
+                        ctx.ops.truncate(tail_start_ops);
+                        ctx.hits.truncate(tail_start_hits);
+                        ctx.right_hits.truncate(tail_start_rhits);
+                        layout_view_block(
+                            &mut ctx,
+                            &children[children.len() - 1..],
+                            MARGIN,
+                            MARGIN + first.size.1 + dy,
+                            avail_w,
+                            Dir::Vertical,
+                            &root_style,
+                        );
+                    }
+                }
+            }
         }
         // PLAN-678 T-02：根缺省居中（放置平移——布局期测量零改动）。delta
         // 按**主块 ops 实测包围盒**对中（非 Laid.size：items-center 等内
@@ -3530,6 +3581,9 @@ fn apply_style_class(class: &StyleClass, s: &mut NodeStyle) {
         StyleClass::FlexColReverse => {
             s.hidden = false;
             s.col_reverse = true;
+        }
+        StyleClass::JustifyBetween => {
+            s.justify_between = true;
         }
         // PLAN-032 T-02（D5）：self-center = 交叉轴自对齐——块流单列 =
         // 父宽居中（layout_view_block 子级 center_children 通道既有，

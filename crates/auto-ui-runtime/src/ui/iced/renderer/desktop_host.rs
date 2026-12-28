@@ -108,6 +108,11 @@ pub(super) enum DesktopHostMsg {
     TrayToggleMute,
     TrayConfirmDisplay,
     TrayRevertDisplay,
+    VariantStartTrial(String),
+    VariantConfirm,
+    VariantRevert,
+    VariantSafeMode,
+    VariantReenableCustom,
     Focus(bool),
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     KeysReleasedAway(u64, BTreeSet<u64>),
@@ -200,6 +205,10 @@ pub(crate) enum DesktopBusCmd {
     TrayInputCycle,
     TrayClockToggle,
     TrayClose,
+    VariantTrial(String),
+    VariantConfirm,
+    VariantRevert,
+    VariantSafeMode,
     Other,
 }
 
@@ -238,12 +247,20 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         "tray_input_cycle" => return DesktopBusCmd::TrayInputCycle,
         "tray_clock_toggle" => return DesktopBusCmd::TrayClockToggle,
         "tray_close" => return DesktopBusCmd::TrayClose,
+        "variant_confirm" => return DesktopBusCmd::VariantConfirm,
+        "variant_revert" => return DesktopBusCmd::VariantRevert,
+        "variant_safe_mode" => return DesktopBusCmd::VariantSafeMode,
         _ => {}
     }
     if let Some(ws) = record.strip_prefix("workspace\t") {
         return positive(ws)
             .map(DesktopBusCmd::Workspace)
             .unwrap_or(DesktopBusCmd::Other);
+    }
+    if let Some(vid) = record.strip_prefix("variant_trial\t") {
+        if !vid.trim().is_empty() {
+            return DesktopBusCmd::VariantTrial(vid.trim().to_string());
+        }
     }
     if let Some((slot, ws)) = record
         .strip_prefix("send_to\t")
@@ -689,6 +706,7 @@ pub(crate) struct DesktopHostState {
     pre_notes_focus: Option<u64>,
     tray: crate::ui::desktop_tray::DesktopTrayHost,
     pre_tray_focus: Option<u64>,
+    pub(super) variants: crate::ui::desktop_variants::VariantTrialManager,
     last_retention_check_s: u64,
     pending_cancel_confirm: Option<(u64, String)>,
     launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine,
@@ -772,6 +790,9 @@ impl DesktopHostState {
             crate::ui::desktop_notifications::default_notifications_path(),
         );
         let tray = crate::ui::desktop_tray::DesktopTrayHost::boot(viewport.width);
+        let variants = crate::ui::desktop_variants::VariantTrialManager::load_or_init(
+            crate::ui::desktop_variants::default_variant_state_path(),
+        );
         for w in &ws.ux04_workspaces.doc.workspaces {
             notifications.set_workspace_dnd(
                 w.id,
@@ -868,6 +889,7 @@ impl DesktopHostState {
             pre_notes_focus: None,
             tray,
             pre_tray_focus: None,
+            variants,
             last_retention_check_s: 0,
             pending_cancel_confirm: None,
             launcher_search,
@@ -1008,6 +1030,19 @@ impl DesktopHostState {
                     return self.sync_focused_ime();
                 }
                 if let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = &kb {
+                    // PLAN-123 (AC-05): Unbindable safe-desktop recovery shortcut (Ctrl+Alt+Shift+R).
+                    // ALWAYS reachable regardless of active variant, popovers, or keybind conflicts!
+                    if modifiers.control()
+                        && modifiers.alt()
+                        && modifiers.shift()
+                        && matches!(
+                            key,
+                            iced::keyboard::Key::Character(c) if c.as_str().eq_ignore_ascii_case("r")
+                        )
+                    {
+                        self.enter_variant_safe_mode("recovery_hotkey");
+                        return self.sync_focused_ime();
+                    }
                     if self.tray.panel_open {
                         let cap_count = self.tray.capabilities.len().max(1);
                         match key {
@@ -1323,6 +1358,44 @@ impl DesktopHostState {
             DesktopHostMsg::TrayRevertDisplay => {
                 self.tray.revert_display_change();
                 self.emit_tray_trace("display_revert", None);
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantStartTrial(id) => {
+                self.start_builtin_variant_trial(&id);
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantConfirm => {
+                if self.variants.confirm_trial().is_ok() {
+                    self.fit_windows();
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                    self.sync_shell_projection(false);
+                    self.emit_variant_trace("trial_confirm", Some(self.variants.active_variant_id()));
+                }
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantRevert => {
+                self.variants.revert_trial("user_revert");
+                self.fit_windows();
+                if let Some(conn) = self.shell.as_mut() {
+                    conn.last_proj_fp = None;
+                }
+                self.sync_shell_projection(false);
+                self.emit_variant_trace("trial_revert", Some(self.variants.active_variant_id()));
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantSafeMode => {
+                self.enter_variant_safe_mode("user_action");
+                return self.sync_focused_ime();
+            }
+            DesktopHostMsg::VariantReenableCustom => {
+                self.variants.reenable_custom_variants();
+                if let Some(conn) = self.shell.as_mut() {
+                    conn.last_proj_fp = None;
+                }
+                self.sync_shell_projection(false);
+                self.emit_variant_trace("safe_mode_cleared", None);
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::Live(input) => {
@@ -1674,6 +1747,17 @@ impl DesktopHostState {
                     }
                     anim_redraw = true;
                 }
+                if self.variants.tick(dt_ms.round() as u64) {
+                    self.fit_windows();
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                    self.emit_variant_trace(
+                        "trial_auto_revert",
+                        Some(self.variants.active_variant_id()),
+                    );
+                    anim_redraw = true;
+                }
                 let now_epoch_s = chrono::Utc::now().timestamp().max(0) as u64;
                 if now_epoch_s >= self.last_retention_check_s.saturating_add(5) {
                     self.last_retention_check_s = now_epoch_s;
@@ -1895,6 +1979,12 @@ impl DesktopHostState {
     }
 
     fn on_taskbar(&self, x: f32, y: f32) -> bool {
+        if self.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+            && y >= self.viewport.height - 64.0
+        {
+            return true;
+        }
         self.taskbar()
             .is_some_and(|r| r.contains(iced::Point::new(x, y)))
     }
@@ -2347,7 +2437,7 @@ impl DesktopHostState {
         let card_h = if self.tray.clock_popover_open {
             116.0
         } else {
-            let mut h = 296.0_f32;
+            let mut h = 328.0_f32;
             h += (self.tray.privacy_consumers.len() as f32) * 28.0;
             if self.tray.pending_display_revert.is_some() {
                 h += 32.0;
@@ -2450,6 +2540,49 @@ impl DesktopHostState {
         }
         self.sync_shell_projection(false);
         self.emit_tray_trace("close", Some(reason));
+    }
+
+    fn emit_variant_trace(&self, action: &str, detail: Option<&str>) {
+        if self.trace_ux {
+            eprintln!(
+                "[ux-variant] {}",
+                serde_json::json!({
+                    "action": action,
+                    "detail": detail,
+                    "variant_id": self.variants.active_variant_id(),
+                    "trial_secs": self.variants.trial_remaining_secs(),
+                    "safe_mode": self.variants.state.safe_mode,
+                    "custom_disabled": self.variants.state.custom_variants_disabled,
+                    "windows_count": self.spawned.iter().filter(|s| s.available()).count(),
+                    "focus": self.focus_slot(),
+                    "dark_theme": self.config.dark_theme,
+                })
+            );
+        }
+    }
+
+    fn start_builtin_variant_trial(&mut self, id: &str) {
+        let digest = format!("builtin:{id}:v1");
+        if self.variants.start_trial(id, &digest, &digest).is_ok() {
+            self.close_tray_panels("variant_trial");
+            self.fit_windows();
+            if let Some(conn) = self.shell.as_mut() {
+                conn.last_proj_fp = None;
+            }
+            self.sync_shell_projection(false);
+            self.emit_variant_trace("trial_start", Some(id));
+        }
+    }
+
+    fn enter_variant_safe_mode(&mut self, reason: &str) {
+        self.close_tray_panels("safe_mode");
+        self.variants.enter_safe_mode(reason, true);
+        self.fit_windows();
+        if let Some(conn) = self.shell.as_mut() {
+            conn.last_proj_fp = None;
+        }
+        self.sync_shell_projection(false);
+        self.emit_variant_trace("safe_mode", Some(reason));
     }
 
     fn open_notification_item(&mut self, id: u64) {
@@ -3216,6 +3349,35 @@ impl DesktopHostState {
                 DesktopBusCmd::TrayClose => {
                     self.close_tray_panels("tray_close");
                 }
+                DesktopBusCmd::VariantTrial(id) => {
+                    self.start_builtin_variant_trial(&id);
+                }
+                DesktopBusCmd::VariantConfirm => {
+                    if self.variants.confirm_trial().is_ok() {
+                        self.fit_windows();
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                        self.emit_variant_trace(
+                            "trial_confirm",
+                            Some(self.variants.active_variant_id()),
+                        );
+                    }
+                }
+                DesktopBusCmd::VariantRevert => {
+                    self.variants.revert_trial("bus_revert");
+                    self.fit_windows();
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                    self.emit_variant_trace(
+                        "trial_revert",
+                        Some(self.variants.active_variant_id()),
+                    );
+                }
+                DesktopBusCmd::VariantSafeMode => {
+                    self.enter_variant_safe_mode("bus_safe_mode");
+                }
                 DesktopBusCmd::WallpaperPick
                 | DesktopBusCmd::DesktopIconDragStart(_)
                 | DesktopBusCmd::DesktopIconDropAt(_)
@@ -3417,7 +3579,7 @@ impl DesktopHostState {
             })
             .collect::<Vec<_>>();
         let fp = format!(
-            "{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
+            "{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
             identities,
             self.ws.current,
             self.ws.count,
@@ -3438,7 +3600,9 @@ impl DesktopHostState {
             self.picker.is_some(),
             self.ws.active,
             self.tray.revision,
-            self.tray.panel_open || self.tray.clock_popover_open
+            self.tray.panel_open || self.tray.clock_popover_open,
+            self.variants.revision,
+            self.variants.trial_remaining_secs()
         );
         let workspaces = self.ws.entries();
         if self.trace_ux
@@ -3521,6 +3685,9 @@ impl DesktopHostState {
                 tray_privacy_active: !self.tray.privacy_consumers.is_empty(),
                 tray_open: self.tray.panel_open,
                 tray_has_battery: self.tray.has_battery,
+                variant_id: self.variants.active_variant_id().to_string(),
+                variant_trial_secs: self.variants.trial_remaining_secs(),
+                variant_safe_mode: self.variants.state.safe_mode,
                 fp,
             };
             let mut buf = Vec::new();
@@ -4520,6 +4687,38 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 ]
                 .spacing(6),
             );
+            // PLAN-123 (UX-07): Checked built-in Auto desktop layout variant switcher inside Control Center.
+            let is_split = state.variants.active_variant_id()
+                == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID;
+            body = body.push(
+                iced::widget::row![
+                    iced::widget::text("桌面变体:").size(11).color(sub),
+                    iced::widget::button(
+                        iced::widget::text(if !is_split {
+                            "● 默认底栏"
+                        } else {
+                            "默认底栏"
+                        })
+                        .size(11),
+                    )
+                    .on_press(DesktopHostMsg::VariantStartTrial(
+                        crate::ui::desktop_variants::BUILTIN_SAFE_VARIANT_ID.into(),
+                    )),
+                    iced::widget::button(
+                        iced::widget::text(if is_split {
+                            "● 顶栏+底坞"
+                        } else {
+                            "顶栏+底坞"
+                        })
+                        .size(11),
+                    )
+                    .on_press(DesktopHostMsg::VariantStartTrial(
+                        crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID.into(),
+                    )),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            );
             if !state.tray.privacy_consumers.is_empty() {
                 for consumer in &state.tray.privacy_consumers {
                     body = body.push(
@@ -4597,6 +4796,93 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                     right: 12.0,
                     bottom: 80.0,
                     left: 8.0,
+                })
+                .into(),
+        );
+    }
+    // PLAN-123 (UX-07): Trusted top-center Variant Trial Countdown / Safe Desktop Banner.
+    // Rendered above user shell layers so user variants NEVER occlude confirm/revert/recovery!
+    if let Some(ref trial) = state.variants.state.pending_trial {
+        let secs = state.variants.trial_remaining_secs();
+        let banner = container(
+            iced::widget::row![
+                iced::widget::text(format!(
+                    "正在试用桌面变体 {} · {}s 后自动回退（保留全部窗口与主题）",
+                    trial.candidate_id, secs
+                ))
+                .size(12)
+                .color(iced::Color::from_rgb8(241, 245, 249)),
+                iced::widget::button(iced::widget::text("保留").size(11))
+                    .on_press(DesktopHostMsg::VariantConfirm),
+                iced::widget::button(iced::widget::text("回退").size(11))
+                    .on_press(DesktopHostMsg::VariantRevert),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(10)
+        .style(|_| container::Style {
+            background: Some(iced::Background::Color(iced::Color::from_rgba(
+                0.08, 0.14, 0.28, 0.96,
+            ))),
+            border: iced::Border {
+                color: iced::Color::from_rgb8(59, 130, 246),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        });
+        layers.push(
+            container(banner)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Top)
+                .padding(iced::Padding {
+                    top: 54.0,
+                    right: 12.0,
+                    bottom: 0.0,
+                    left: 12.0,
+                })
+                .into(),
+        );
+    } else if state.variants.state.safe_mode {
+        let banner = container(
+            iced::widget::row![
+                iced::widget::text(
+                    "内置安全桌面模式（bottom_dock_bar · Ctrl+Alt+Shift+R 恢复，自定义变体已停用）",
+                )
+                .size(12)
+                .color(iced::Color::from_rgb8(254, 242, 242)),
+                iced::widget::button(iced::widget::text("重新启用").size(11))
+                    .on_press(DesktopHostMsg::VariantReenableCustom),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(10)
+        .style(|_| container::Style {
+            background: Some(iced::Background::Color(iced::Color::from_rgba(
+                0.35, 0.08, 0.10, 0.95,
+            ))),
+            border: iced::Border {
+                color: iced::Color::from_rgb8(239, 68, 68),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        });
+        layers.push(
+            container(banner)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Top)
+                .padding(iced::Padding {
+                    top: 54.0,
+                    right: 12.0,
+                    bottom: 0.0,
+                    left: 12.0,
                 })
                 .into(),
         );
@@ -4696,6 +4982,7 @@ impl DesktopHostState {
             pre_notes_focus: None,
             tray: crate::ui::desktop_tray::DesktopTrayHost::default(),
             pre_tray_focus: None,
+            variants: crate::ui::desktop_variants::VariantTrialManager::new_in_memory(),
             last_retention_check_s: 0,
             pending_cancel_confirm: None,
             launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine::with_defaults(),
@@ -5903,5 +6190,63 @@ mod tests {
         assert!(h.tray.ime.preedit.is_empty());
         assert!(h.notifications.privacy.locked);
         assert!(h.widgets_host.hub.island.flags.locked);
+    }
+
+    #[test]
+    fn ux07_variant_trial_confirm_timeout_safe_hotkey_preserves_windows_and_theme() {
+        let mut h = DesktopHostState::test_host();
+        h.config.dark_theme = true;
+        h.test_app(1, "011-calculator");
+        h.raise_slot(1);
+        assert_eq!(
+            h.variants.active_variant_id(),
+            crate::ui::desktop_variants::BUILTIN_SAFE_VARIANT_ID
+        );
+
+        // Start trial of split_top_bar_dock: work area reserves top bar (46px) & bottom dock (60px),
+        // while existing 011-calculator window and dark theme stay intact!
+        let _ = h.update(DesktopHostMsg::VariantStartTrial(
+            crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID.into(),
+        ));
+        assert_eq!(
+            h.variants.active_variant_id(),
+            crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        );
+        assert!(h.variants.state.pending_trial.is_some());
+        assert_eq!(h.window_area().y, 52.0);
+        assert!(h.spawned[0].window.as_ref().unwrap().rect.y >= 52.0);
+        assert!(h.spawned[0].window.as_ref().unwrap().rect.height >= 400.0);
+        assert!(h.config.dark_theme);
+        assert_eq!(h.spawned.len(), 1);
+        assert_eq!(h.focus_slot(), Some(1));
+
+        // Confirm locks in split_top_bar_dock as active & last_good!
+        let _ = h.update(DesktopHostMsg::VariantConfirm);
+        assert!(h.variants.state.pending_trial.is_none());
+        assert_eq!(
+            h.variants.state.last_good_variant_id,
+            crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        );
+
+        // Unbindable recovery shortcut (Ctrl+Alt+Shift+R) enters safe mode immediately
+        // without killing 011-calculator or clearing focus!
+        let _ = h.update(DesktopHostMsg::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Character("r".into()),
+            modified_key: iced::keyboard::Key::Character("R".into()),
+            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyR),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::CTRL
+                | iced::keyboard::Modifiers::ALT
+                | iced::keyboard::Modifiers::SHIFT,
+            text: None,
+            repeat: false,
+        }));
+        assert!(h.variants.state.safe_mode);
+        assert_eq!(
+            h.variants.active_variant_id(),
+            crate::ui::desktop_variants::BUILTIN_SAFE_VARIANT_ID
+        );
+        assert_eq!(h.spawned.len(), 1);
+        assert_eq!(h.focus_slot(), Some(1));
     }
 }

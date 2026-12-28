@@ -882,6 +882,68 @@ mod desktop_interactions {
     }
 
     #[test]
+    fn shell_variant_split_top_bar_dock_moves_bar_to_top_and_renders_bottom_dock() {
+        let mut faces = desktop_faces();
+        let proj_bottom = ShellProjection {
+            tray_input_label: "US".into(),
+            tray_status_summary: "VPN · 100%".into(),
+            variant_id: "bottom_dock_bar".into(),
+            wins: vec![ShellWin {
+                wid: "1".into(),
+                title: "Calc".into(),
+                focused: true,
+                workspace: Some(1),
+                native: false,
+                app: "011-calculator".into(),
+                icon: "lucide:calculator".into(),
+                pager: true,
+                dup_app: false,
+                pinned: false,
+            }],
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        proj_bottom.wire_encode(&mut buf);
+        assert!(faces.apply_projection(shell_face::SHELL, &buf));
+        let list_bottom = faces.render(shell_face::SHELL).unwrap();
+        let (_, y_bottom) = point(&list_bottom, "US").expect("US on bottom bar");
+        assert!(
+            y_bottom > 700.0,
+            "bottom_dock_bar should place bar at bottom: y={y_bottom}"
+        );
+
+        let proj_split = ShellProjection {
+            variant_id: "split_top_bar_dock".into(),
+            ..proj_bottom
+        };
+        let mut buf2 = Vec::new();
+        proj_split.wire_encode(&mut buf2);
+        assert!(faces.apply_projection(shell_face::SHELL, &buf2));
+        let list_split = faces.render(shell_face::SHELL).unwrap();
+        let (_, y_top) = point(&list_split, "US").expect("US on top bar");
+        assert!(
+            y_top < 60.0,
+            "split_top_bar_dock should move status bar to top: y={y_top}"
+        );
+        let calc_ys: Vec<f32> = list_split
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Text { text, y, .. } | DrawOp::TextStyled { text, y, .. }
+                    if text == "Calc" =>
+                {
+                    Some(*y)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            calc_ys.iter().any(|&y| y > 700.0),
+            "split_top_bar_dock should render independent bottom dock chip: ys={calc_ys:?}"
+        );
+    }
+
+    #[test]
     fn switcher_highlight_tracks_pick_click_and_escape() {
         let mut faces = desktop_faces();
         let initial = project_switcher(&mut faces, ShellEvent::RebuildMru);

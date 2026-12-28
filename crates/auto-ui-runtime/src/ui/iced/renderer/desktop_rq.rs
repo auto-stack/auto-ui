@@ -136,8 +136,12 @@ impl VirtualWindow {
         }
         r.width = r.width.round().max(280.).min(area.width);
         r.height = r.height.round().max(BAR + 200.).min(area.height);
-        r.x = r.x.round().clamp(0., area.width - r.width);
-        r.y = r.y.round().clamp(0., area.height - r.height);
+        let min_x = area.x;
+        let max_x = (area.x + area.width - r.width).max(min_x);
+        let min_y = area.y;
+        let max_y = (area.y + area.height - r.height).max(min_y);
+        r.x = r.x.round().clamp(min_x, max_x);
+        r.y = r.y.round().clamp(min_y, max_y);
         let (width, height) = (r.width, r.height - BAR);
         if self.client.is_some() {
             self.sync_bm_shm_for_size(width, height, scale);
@@ -677,7 +681,20 @@ impl DesktopHostState {
         true
     }
     pub(super) fn window_area(&self) -> Rectangle {
-        workspace(self.viewport, self.taskbar())
+        let tb = self.taskbar();
+        if self.variants.active_variant_id() == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        {
+            let a = crate::ui::desktop_variants::compute_variant_work_area(
+                self.variants.active_variant_id(),
+                self.viewport.width,
+                self.viewport.height,
+                56.0,
+            );
+            return Rectangle::new(Point::new(a.x, a.y), Size::new(a.width, a.height));
+        }
+        // Guard against transitional split-variant top-bar frames (r.y < vh/2) or oversized frames.
+        let safe_tb = tb.filter(|r| r.y > self.viewport.height * 0.5 && r.height <= 96.0);
+        workspace(self.viewport, safe_tb)
     }
 
     pub(super) fn hit_window(&self) -> Option<u64> {

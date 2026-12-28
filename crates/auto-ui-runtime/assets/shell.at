@@ -118,6 +118,11 @@ widget Desktop {
         var __wm_tray_privacy str = ""
         var __wm_tray_open str = ""
         var __wm_tray_battery str = ""
+        // PLAN-123 (UX-07)：受检桌面变体投影（"bottom_dock_bar" | "split_top_bar_dock"）
+        // 及宿主试用倒计时 / 安全桌面标识。
+        var __wm_variant_id str = "bottom_dock_bar"
+        var __wm_variant_trial_secs str = ""
+        var __wm_variant_safe_mode str = ""
         // PLAN-024 v1.8：dashboard 面板可见性投影（"1"/""——dock Dashboard 钮
         // 打开态高亮判据；__wm_notes_visible 同型）。
         var __wm_dashboard str = ""
@@ -185,8 +190,8 @@ widget Desktop {
             // 数据级翻转承载（子序 [taskbar, spacer] 反转即 [spacer,
             // taskbar]——iced 臂 col_reverse 412 已有；Vue 轨同 class 原生），
             // 任务栏边线随位置 border-b/border-t。
-            style: if .__dock_position == "top" {
-                "w-full h-full"
+            style: if .__wm_variant_id == "split_top_bar_dock" {
+                "w-full h-full justify-between"
             } else {
                 "w-full h-full flex-col-reverse"
             }
@@ -197,7 +202,11 @@ widget Desktop {
                     // PLAN-035 T-16：px-2 → pl-2——右 padding 把 sliver 顶离
                     // 窗口右缘（高亮右侧残留奶白条）；细条贴缘后高亮即占满
                     // 分隔线右侧（SD-05 布局合同补充）。
-                    style: "h-14 w-full flex items-center gap-2 pl-2 bg-card/95 " + .__dock_border
+                    style: if .__wm_variant_id == "split_top_bar_dock" {
+                        "h-12 w-full flex items-center gap-2 pl-2 bg-card/95 border-b"
+                    } else {
+                        "h-14 w-full flex items-center gap-2 pl-2 bg-card/95 " + .__dock_border
+                    }
 
                     // Plan 503：launcher 召唤钮。
                     // PLAN-526 T17：全任务栏 icon 统一 start 规格——容器
@@ -723,8 +732,39 @@ widget Desktop {
             }
             // 虚拟窗层让位（flex-1 在 iced 适配器只映射主轴（row=宽），
             // 纵向撑开须显式 h-full —— 463 T5 实测修正）。
-            spacer {
-                style: "w-full h-full"
+            if .__wm_variant_id != "split_top_bar_dock" {
+                spacer {
+                    style: "w-full h-full"
+                }
+            }
+            // PLAN-123 (UX-07) A · 独立底坞（split_top_bar_dock 变体下在视口底部呈现独立居中的底坞）。
+            if .__wm_variant_id == "split_top_bar_dock" {
+                row {
+                    style: "w-full h-14 flex items-center justify-center pb-2"
+                    row {
+                        style: "h-12 px-3 items-center gap-2 rounded-2xl bg-card/95 border"
+                        button (icon: "iconfile:launcher", variant: "ghost") {
+                            onclick: .SummonLauncher
+                            style: "h-10 w-10 px-0 text-3xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
+                        }
+                        button (icon: "iconfile:desktop-switch", variant: "ghost") {
+                            onclick: .SwitcherToggle
+                            style: "h-10 w-10 px-0 text-3xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
+                        }
+                        for p in .__dock_pinned {
+                            button (icon: p.icon, variant: "ghost") {
+                                onclick: .ActivateApp(p.id)
+                                style: "h-10 w-10 px-0 text-3xl rounded-xl bg-transparent text-foreground hover:bg-white/50"
+                            }
+                        }
+                        for w in .__wm_wins {
+                            button (text: w.title, variant: "ghost") {
+                                onclick: .WinFocus(w.wid)
+                                style: "h-9 px-2 text-xs rounded-lg bg-muted/60 text-foreground hover:bg-primary/20"
+                            }
+                        }
+                    }
+                }
             }
         }
     }
