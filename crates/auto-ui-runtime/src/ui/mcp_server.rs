@@ -3932,7 +3932,11 @@ fn tool_keyboard(shared_handle: &SharedStateHandle, args: serde_json::Value) -> 
         // 断链的 MCP 通道侧修复；.prevent 语义=声明优先于全局绑定）。
         let has_ctrl = _modifiers.iter().any(|m| m.eq_ignore_ascii_case("ctrl"));
         let has_alt = _modifiers.iter().any(|m| m.eq_ignore_ascii_case("alt"));
-        let key_str = if has_ctrl || has_alt {
+        let has_shift = _modifiers.iter().any(|m| m.eq_ignore_ascii_case("shift"));
+        // Match iced/renderer/subscriptions.rs. Named keys keep their full
+        // names. Shift on its own is already reflected in printable text.
+        let character = key.chars().count() == 1;
+        let key_str = if has_ctrl || has_alt || (has_shift && !character) {
             let mut prefix = String::new();
             if has_ctrl {
                 prefix.push_str("Ctrl+");
@@ -3940,9 +3944,15 @@ fn tool_keyboard(shared_handle: &SharedStateHandle, args: serde_json::Value) -> 
             if has_alt {
                 prefix.push_str("Alt+");
             }
-            // For ctrl+r, key is "r"; first char lowercased.
-            let c = key.chars().next().unwrap_or(' ').to_ascii_lowercase();
-            format!("{}{}", prefix, c)
+            if has_shift {
+                prefix.push_str("Shift+");
+            }
+            if character {
+                prefix.push_str(&key.to_lowercase());
+            } else {
+                prefix.push_str(key);
+            }
+            prefix
         } else {
             key.to_string()
         };
@@ -6156,6 +6166,33 @@ mod tests_314 {
     use super::*;
     use crate::ui::debug::{ComputedNode, InspectorCache, Rect};
     use crate::ui::vnode::{VNode, VNodeKind, VNodeProps};
+
+    #[test]
+    fn plan039_keyboard_distinguishes_shift_and_named_shortcuts() {
+        let mut state = SharedState::new("Editor".into());
+        let (tx, rx) = mpsc::channel();
+        state.action_tx = Some(tx);
+        let cases = [
+            ("p", vec!["Ctrl"], "Ctrl+p"),
+            ("P", vec!["shift", "CTRL"], "Ctrl+Shift+p"),
+            ("Tab", vec!["Ctrl"], "Ctrl+Tab"),
+            ("Tab", vec!["Ctrl", "Shift"], "Ctrl+Shift+Tab"),
+            ("F3", vec!["Shift"], "Shift+F3"),
+            ("ArrowLeft", vec!["Alt"], "Alt+ArrowLeft"),
+            ("A", vec!["Shift"], "A"),
+        ];
+        for (_, _, shortcut) in &cases {
+            state.key_bindings.insert(shortcut.to_string(), shortcut.to_string());
+        }
+        let shared = Arc::new(Mutex::new(state));
+        for (key, modifiers, shortcut) in cases {
+            let result = tool_keyboard(&shared, json!({"key":key, "modifiers":modifiers}));
+            assert_eq!(result["isError"], false, "{result}");
+            assert!(matches!(rx.try_recv().unwrap().target,
+                ActionTarget::Event { event, .. } if event == shortcut
+            ), "{shortcut}");
+        }
+    }
 
     fn build_sample_tree() -> (VTree, [VNodeId; 3]) {
         let mut tree = VTree::new();
