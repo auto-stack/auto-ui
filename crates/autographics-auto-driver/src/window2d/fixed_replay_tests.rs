@@ -552,6 +552,34 @@ fn fixed_labels_exclude_failed_batch_writes() {
     assert_eq!(s.expand_ui_template("[{fixed.q}]"), "[]");
 }
 
+fn compare_fixed_frame(steps: u64, expected_tick: u64, dropped: u64) {
+    let mut regular = probe();
+    let mut batched = probe();
+    for _ in 0..steps {
+        regular.feed_fixed(Duration::from_nanos(NS)).unwrap();
+    }
+    batched.feed_fixed(Duration::from_nanos(steps * NS)).unwrap();
+    let a = regular.fixed_report().unwrap();
+    let b = batched.fixed_report().unwrap();
+    assert_eq!((a.tick, a.dropped_ns, a.remainder_ns), (steps, 0, 0));
+    assert_eq!(
+        (b.tick, b.dropped_ns, b.remainder_ns),
+        (expected_tick, u128::from(dropped), 0)
+    );
+    assert_eq!(regular.expand_ui_template("{fixed.q}"), steps.to_string());
+    assert_eq!(batched.expand_ui_template("{fixed.q}"), expected_tick.to_string());
+}
+
+#[test]
+fn fixed_labels_at_the_frame_limit() {
+    compare_fixed_frame(4, 4, 0);
+}
+
+#[test]
+fn fixed_labels_past_the_frame_limit() {
+    compare_fixed_frame(5, 4, NS);
+}
+
 #[test]
 fn fixed_labels_capped_frame_matches_single_steps_without_trace() {
     let mut live = probe();
