@@ -466,11 +466,14 @@ impl LanguageServer for Backend {
         let content = params.text_document.text.clone();
         let version = params.text_document.version;
 
+        // A client may request symbols immediately after didOpen. Logging
+        // can suspend on the client channel, so make the document visible
+        // before the first outbound notification.
+        self.open_document(uri.clone(), content, version).await;
+
         self.client
             .log_message(MessageType::INFO, format!("Opened document: {}", uri))
             .await;
-
-        self.open_document(uri.clone(), content, version).await;
 
         // PLAN-971 T-08 default path publishes immediately; PLAN-289 explicit
         // M4 selection runs through the single-flight scheduler.
@@ -2318,4 +2321,45 @@ fn position_to_offset(content: &str, position: &Position) -> usize {
     }
 
     offset
+}
+
+#[cfg(test)]
+mod first_request_tests {
+    use super::*;
+    use tower_lsp_server::LspService;
+
+    #[tokio::test]
+    async fn plan039_symbols_visible_while_did_open_log_is_blocked() {
+        // Keep ClientSocket alive but don't drain it. Client notifications go
+        // through a bounded channel, so the second log is backpressured.
+        let (service, _socket) = LspService::new(Backend::new);
+        let backend = service.inner();
+        let initial = backend.client.log_message(MessageType::INFO, "initializing");
+        tokio::pin!(initial);
+        let _ = futures::poll!(&mut initial);
+        let uri: Uri = "file:///workspace%20A/example.at".parse().unwrap();
+        let opening = backend.did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "auto".into(),
+                version: 1,
+                text: "fn helper() int {\n    return 7\n}\n".into(),
+            },
+        });
+        tokio::pin!(opening);
+        assert!(futures::poll!(&mut opening).is_pending());
+        let symbols = backend
+            .document_symbol(DocumentSymbolParams {
+                text_document: TextDocumentIdentifier { uri },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .await
+            .unwrap();
+        let Some(DocumentSymbolResponse::Nested(items)) = symbols else {
+            panic!("first request could not see the opened document")
+        };
+        assert_eq!(items[0].name, "helper");
+        assert_eq!(items[0].selection_range.start, Position::new(0, 3));
+    }
 }
