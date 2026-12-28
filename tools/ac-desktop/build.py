@@ -25,10 +25,12 @@ def read(p):
     return p.read_text(encoding='utf-8-sig')
 
 
-def link(lib, native, ac, run, exe):
+def link(lib, native, ac, run, exe, extra=()):
     deps = ['auto_ui_runtime', 'auto_host_runtime', 'serde_json']
     if ac:
-        deps += ['libloading', 'sha2', 'tempfile']
+        deps.append('tempfile')
+        if not extra:
+            deps += ['libloading', 'sha2']
     args = ['rustc', '--edition=2021', '--crate-name', 'auto_calc', '-Awarnings',
             '-Copt-level=s', '-Cstrip=symbols', '-Ccodegen-units=16', '-Cembed-bitcode=no',
             f'-Ldependency={lib}/deps', '-Clink-arg=/STACK:67108864', f'-Clink-arg={native}/calc.res']
@@ -39,16 +41,16 @@ def link(lib, native, ac, run, exe):
     paths.update(d.parent for d in (Path.home()/'.cargo/registry/src').glob(
         '*/windows_x86_64_msvc-*/lib/windows.*.lib'))
     args.extend(f'-Lnative={d}' for d in sorted(paths))
-    run('link', args+[native/'src/main.rs', '-o', exe], native)
+    run('link', args+list(extra)+[native/'src/main.rs', '-o', exe], native)
 
 
-def ac_entry(project):
+def ac_entry(project, static=False):
     entry = read(project/'desktop/entry.rs')
     storage = entry[entry.index('fn native_storage('):entry.index('fn check_native(')]
     main = entry[entry.index('fn main('):]
     # Init of the real component syncs the AC setting directly.
     main = main.replace('    theme::set_dark_mode(App::new().dark_mode);\n', '')
-    return '\n'.join([read(HERE/'host.rs'), storage, read(HERE/'check.rs'), main])
+    return '\n'.join(['' if static else read(HERE/'host.rs'), storage, read(HERE/'check.rs'), main])
 
 
 def assemble(native, src, module, project, env):
@@ -74,11 +76,17 @@ def assemble(native, src, module, project, env):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for key in ('project', 'out', 'sdk', 'auto', 'ui-tool', 'root', 'rc'):
-        p.add_argument('--'+key, required=True, type=lambda v: Path(v).resolve(strict=False))
+        p.add_argument('--'+key, required=key in ('project', 'out', 'sdk', 'rc'), type=lambda v: Path(v).resolve(strict=False))
     p.add_argument('--ac', type=Path, help="ac-native.exe. Omit for A2R baseline")
     p.add_argument('--runtime', type=Path, help="directory containing AC release .lib files")
     p.add_argument('--benchmark', action='store_true', help='instrumented build, never for distribution')
+    p.add_argument('--dynamic', action='store_true', help='legacy loadable AC target for compatibility')
     a = p.parse_args()
+    if a.dynamic and not a.ac:
+        p.error('--dynamic requires --ac')
+    static = bool(a.ac) and not a.dynamic
+    if not static and not all((a.root, a.auto, a.ui_tool)):
+        p.error('A2R and the legacy dynamic mode require --root, --auto, --ui-tool')
     if a.ac and not a.runtime:
         p.error('--ac requires --runtime')
     project, out = a.project, a.out
@@ -89,7 +97,9 @@ def main():
     exe = out/'bin/auto-calc.exe'
     exe.parent.mkdir()
     env = dict(os.environ, CARGO_PKG_VERSION=version, RUST_MIN_STACK='33554432',
-               CARGO_NET_OFFLINE='true', AUTO_WEB_ROOT=str(a.root/'auto-web'), TEMP=str(out), TMP=str(out))
+               CARGO_NET_OFFLINE='true', TEMP=str(out), TMP=str(out))
+    if not static:
+        env['AUTO_WEB_ROOT'] = str(a.root/'auto-web')
     calls = {}
 
     def run(label, call, cwd):
@@ -103,31 +113,55 @@ def main():
         proc.check_returncode()
 
     start = time.perf_counter()
-    run('emit', ['node', project/'scripts/build-portable-inputs.mjs', '--autostack-root', a.root,
-                 '--build-root', out, '--emit-only', '--auto', a.auto, '--auto-ui-tool', a.ui_tool], out)
     native = out/'native'
     source = native/'src/main.rs'
-    run('icon', [a.rc, '/nologo', '/fo', 'calc.res', 'calculator.rc'], native)
-    ui_hash = sha(source)
     front = project/'src/front'
+    extra = []
+    if static:
+        from native_view import NativeWindow
+        import static_bindings
+        window = NativeWindow(project)
+        source.parent.mkdir(parents=True)
+        for file in ('calculator.rc', 'calculator.ico'):
+            shutil.copyfile(project/'desktop'/file, native/file)
+        write(out/'view.json', json.dumps(window.inventory, indent=2))
+    else:
+        run('emit', ['node', project/'scripts/build-portable-inputs.mjs', '--autostack-root', a.root,
+                     '--build-root', out, '--emit-only', '--auto', a.auto, '--auto-ui-tool', a.ui_tool], out)
+    run('icon', [a.rc, '/nologo', '/fo', 'calc.res', 'calculator.rc'], native)
     if a.ac:
         src = read(front/'app.at')
         module = out/'module'
         overlay_path = out/'computed.json'
-        write(overlay_path, json.dumps(overlay(projections(src, read(source))), ensure_ascii=False))
+        items = window.schema.getters if static else projections(src, read(source))
+        write(overlay_path, json.dumps(overlay(items), ensure_ascii=False))
         run('ac', [a.ac.resolve(), 'build-package', front, '--entry', 'app::app', '--version', version,
-                   '--release', '--output', module, '--support-lib', a.runtime.resolve()/'ac_text_runtime.lib',
+                   '--release', *(['--static'] if static else []), '--output', module,
+                   '--support-lib', a.runtime.resolve()/'ac_text_runtime.lib',
                    '--support-lib', a.runtime.resolve()/'ace_collections_runtime.lib',
                    '--theme', project/'vendor/themes/themes.at', '--overlay', overlay_path], out)
-        assemble(native, src, module, project, env)
+        if static:
+            data = json.loads(read(module/'app.acstatic.json'))
+            expected = {"app::"+f.stem: sha(f) for f in front.glob("*.at")}
+            if not expected or {m["key"]: m["source_sha256"] for m in data["modules"]} != expected:
+                raise ValueError("AC input source mismatch")
+            if (data["build"]["overlay_sha256"] != sha(overlay_path)
+                    or data["build"]["theme_sha256"] != sha(project/'vendor/themes/themes.at')):
+                raise ValueError("AC input binding or theme mismatch")
+            extra = static_bindings.link_args(data, module, native/'static.rsp')
+            write(source, window.assemble(data) + ac_entry(project, static=True))
+        else:
+            assemble(native, src, module, project, env)
+    ui_hash = sha(source)
     if a.benchmark:
         code = read(source)
         if code.count('fn main()') != 1:
             raise ValueError("can't instrument this entry")
         write(source, code.replace('fn main()', 'fn original_main()') + '\n' + read(HERE/'measure.rs'))
-    link(a.sdk, native, bool(a.ac), run, native/'auto-calc.exe')
+    link(a.sdk, native, bool(a.ac), run, native/'auto-calc.exe', extra)
     (native/'auto-calc.exe').rename(exe)
     summary = dict(compile_ms=(time.perf_counter()-start)*1000, exe_bytes=exe.stat().st_size,
+                   backend='ac-static' if static else ('ac-dynamic' if a.ac else 'a2r'),
                    exe_sha256=sha(exe), ui_sha256=ui_hash, instrumented=a.benchmark,
                    inputs={str(f): sha(f) for f in sorted(front.glob('*.at'))},
                    rustc=subprocess.check_output(['rustc','-V'], text=True).strip())
