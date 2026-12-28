@@ -129,6 +129,10 @@ thread_local! {
     static BUFFER_PARSERS: RefCell<HashMap<String, BufferParserState>> = RefCell::new(HashMap::new());
 }
 
+pub(super) fn forget_buffer_parser(key: &str) {
+    BUFFER_PARSERS.with(|map| { map.borrow_mut().remove(key); });
+}
+
 fn normalize_ws_key(root: &Path) -> String {
     root.canonicalize()
         .unwrap_or_else(|_| root.to_path_buf())
@@ -545,6 +549,21 @@ pub(crate) fn tier_a_navigate(
     Some((lsp_locs, hover))
 }
 
+/// Closing a tab or changing language/workspace invalidates the live overlay,
+/// even if the previous parser bundle has since been unloaded.
+pub(crate) fn forget_workspace_document(root: &Path, uri: &str) {
+    let root = normalize_ws_key(root);
+    let mut map = global_workspace_indexes().lock().unwrap();
+    map.retain(|key, ws| {
+        if key.workspace_root == root && ws.open_uris.remove(uri) {
+            ws.index.remove_file(uri);
+            ws.scanned_once = false;
+            return !ws.open_uris.is_empty();
+        }
+        true
+    });
+}
+
 /// Update `WorkspaceSymbolIndex` in response to document lifecycle events (`DidOpen`/`DidChange`/`DidSave`/`DidClose`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tier_a_on_doc_event(
@@ -594,14 +613,10 @@ pub(crate) fn tier_a_on_doc_event(
             let mut map = global_workspace_indexes().lock().unwrap();
             if let Some(ws) = map.get_mut(&ws_key) {
                 ws.open_uris.remove(uri);
-                // If closed virtual buffer has no backing file on disk, drop it from the index.
-                let backed_on_disk = uri
-                    .strip_prefix("file:///")
-                    .map(|p| Path::new(p).is_file())
-                    .unwrap_or(false);
-                if !backed_on_disk {
-                    ws.index.remove_file(uri);
-                }
+                // Never leave an unsaved in-memory declaration in the index.
+                // The next lookup re-reads its disk copy if there is one.
+                ws.index.remove_file(uri);
+                ws.scanned_once = false;
                 true
             } else {
                 false

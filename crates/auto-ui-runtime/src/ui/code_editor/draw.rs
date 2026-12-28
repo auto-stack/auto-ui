@@ -152,6 +152,8 @@ pub struct EditorDrawList {
     pub selection: Vec<(Rect, Rgba)>,
     /// Regex search match rectangles (one per match per affected run).
     pub search_matches: Vec<(Rect, Rgba)>,
+    /// Visible parser errors, projected after wrapping and folding.
+    pub syntax_errors: Vec<(Rect, Rgba)>,
     /// Body text pieces (Plan 428 P2: per visible run × syntax span).
     pub text_runs: Vec<TextRun>,
     /// Read-only editor decorations (`editor.decoration/v1`, PLAN-1295).

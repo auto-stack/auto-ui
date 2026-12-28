@@ -428,6 +428,7 @@ pub struct CodeEditorCore {
     /// raster caches on it.
     revision: AtomicU64,
     ape: Mutex<ape::EditorHighlight>,
+    ape_paint: Mutex<ape::PaintSlot>,
     ape_outline: Mutex<ape::EditorOutline>,
     ape_diagnostics: Mutex<ape::EditorDiagnostics>,
     ape_parser_meta: Mutex<Option<ape_parser::ParserMeta>>,
@@ -702,6 +703,7 @@ impl CodeEditorCore {
             range_highlight: Mutex::new(None),
             revision: AtomicU64::new(0),
             ape: Mutex::new(ape::EditorHighlight::default()),
+            ape_paint: Mutex::default(),
             ape_outline: Mutex::new(ape::EditorOutline::default()),
             ape_diagnostics: Mutex::new(ape::EditorDiagnostics::default()),
             ape_parser_meta: Mutex::new(None),
@@ -752,6 +754,11 @@ impl CodeEditorCore {
         {
             let mut current = self.config.lock().unwrap();
             let lang_changed = current.lang != new_config.lang;
+            // APE and plain text share the unstyled base editor. Rebuilding
+            // ViEditor for an overlay switch discards undo and selections.
+            let overlay_switch = lang_changed
+                && highlight::lang_to_extension(&current.lang).is_none()
+                && highlight::lang_to_extension(&new_config.lang).is_none();
             let wrap_changed = current.wrap != new_config.wrap;
             let vi_changed = current.vi != new_config.vi;
             let tab_changed = current.tab_width != new_config.tab_width;
@@ -761,6 +768,10 @@ impl CodeEditorCore {
             let mut editor = self.editor.lock().unwrap();
             if lang_changed {
                 *self.ape.lock().unwrap() = ape::EditorHighlight::default();
+                *self.ape_outline.lock().unwrap() = ape::EditorOutline::default();
+                self.reset_ape_paint();
+            }
+            if lang_changed && !overlay_switch {
                 // ViEditor does not expose a syntax setter — rebuild the
                 // editor around the same buffer (text/cursor preserved;
                 // undo history resets on language switch).
@@ -1379,6 +1390,8 @@ impl CodeEditorCore {
     /// PLAN-049: mark this core disposed and drop any pending reveal requests.
     pub fn mark_disposed(&self) {
         self.disposed.store(true, Ordering::Release);
+        self.reset_ape_paint();
+        ape::forget_lsp_document(self.key());
         *self.pending_reveal.lock().unwrap() = None;
         *self.caret_follow.lock().unwrap() = None;
     }
@@ -1881,6 +1894,11 @@ impl CodeEditorCore {
             if *cached_rev == rev {
                 return regions.clone();
             }
+        }
+        // Do not perform a second, whole-buffer brace scan while the parser
+        // is preparing its first fold map or serving a bounded projection.
+        if self.ape_paint.lock().unwrap().active() {
+            return Vec::new();
         }
         let mut cache = self.fold_regions_cache.lock().unwrap();
         if let Some((cached_rev, regions)) = cache.as_ref() {
@@ -3597,17 +3615,16 @@ impl CodeEditorCore {
     ) -> (u64, String, usize, usize, String) {
         let rev = self.revision.load(Ordering::Relaxed);
         let lang = self.config().lang;
-        let doc = self.doc.lock().unwrap();
-        let all_lines: Vec<String> = doc.lines().map(|l| l.into_owned()).collect();
-        let total = all_lines.len();
+        let doc = self.doc_snapshot();
+        let total = doc.line_count();
         let start = start_line.min(total);
-        let end = if end_line == 0 {
-            total
+        let end = if end_line == 0 { total } else { end_line.min(total).max(start) };
+        let text = if !self.is_paged() && doc.len_bytes() < 50 * 1024 * 1024 {
+            ape::viewport_text(&doc, start, end).map(|(_, s)| s).unwrap_or_default()
         } else {
-            end_line.min(total).max(start)
+            String::new()
         };
-        let slice = all_lines[start..end].join("\n");
-        (rev, lang, start, total, slice)
+        (rev, lang, start, total, text)
     }
 }
 

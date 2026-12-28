@@ -109,7 +109,7 @@ contexts:
 
 /// Map a DSL `lang` token to a syntect file extension.
 pub fn lang_to_extension(lang: &str) -> Option<&'static str> {
-    if super::ape::suffix(lang).is_some() {
+    if lang.starts_with("ape:") {
         return None;
     }
     let ext = match lang.to_ascii_lowercase().as_str() {

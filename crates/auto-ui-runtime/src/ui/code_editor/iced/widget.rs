@@ -515,7 +515,11 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
             if let Some(section) = &list.gutter {
                 // Plan 428: fold toggles change the gutter image without a
                 // text revision — mix the hidden count into the cache key.
-                let cache_key = list.revision ^ ((list.fold_hidden as u64) << 52);
+                // Parser folds may arrive asynchronously, without an edit.
+                let cache_key = section.folds.iter().fold(
+                    list.revision ^ ((list.fold_hidden as u64) << 52),
+                    |key, marker| key.rotate_left(7) ^ u64::from(marker.y.to_bits()) ^ ((marker.folded as u64) << 48),
+                );
                 let p731_gutter_t =
                     crate::ui::frame_bench::segments_gate().then(std::time::Instant::now);
                 let mut gutter = state.gutter.borrow_mut();
@@ -593,6 +597,9 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
             );
         }
 
+        for (rect, color) in &list.syntax_errors {
+            fill_quad(renderer, to_rect(bounds, *rect), to_color(*color));
+        }
         if let Some(caret) = &list.caret {
             fill_quad(renderer, to_rect(bounds, caret.rect), to_color(caret.color));
         }

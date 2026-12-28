@@ -42,6 +42,19 @@ pub fn render(
     viewport_h: f32,
     theme: Option<&CodeEditorTheme>,
 ) -> EditorDrawList {
+    render_using(core, font_system, viewport_w, viewport_h, theme, |lang, first, end| {
+        core.ape_frame(lang, first, end)
+    })
+}
+
+pub(super) fn render_using(
+    core: &CodeEditorCore,
+    font_system: &mut FontSystem,
+    viewport_w: f32,
+    viewport_h: f32,
+    theme: Option<&CodeEditorTheme>,
+    overlay_for: impl FnOnce(&str, usize, usize) -> Option<super::ape::Overlay>,
+) -> EditorDrawList {
     let owned_theme;
     let theme = match theme {
         Some(t) => t,
@@ -67,7 +80,6 @@ pub fn render(
         return list;
     }
 
-    let overlay = core.ape_frame(&config.lang);
     let range_highlight = core.range_highlight();
     let base_line = core.paged.lock().unwrap().as_ref().map_or(0, |window| window.base_line);
     let mut editor = core.editor_lock();
@@ -78,23 +90,8 @@ pub fn render(
     // fold-tool column sits between the numbers and the text area.
     // Plan 428 P1: the chevron set comes from real fold regions (brace
     // matching) instead of the Phase A per-line heuristic.
-    let (gutter_total, digits, regions) = if config.line_numbers {
-        // PLAN-731 T-01：fold 域发现退 revision 缓存——此前每帧全文档逐行
-        // 扫描（1MB 档 debug 6.3ms/帧 = 90% S5——T-00 勘定 #1 成本）；缓存
-        // 命中=小 Vec 克隆，未编辑帧零重扫。臂钻取保留在重扫闭包内（命中
-        // 帧为 0——命中谱即 T-05 对照面）。
-        let p731_fold_t = crate::ui::frame_bench::segments_gate().then(std::time::Instant::now);
-        let (line_count, regions) = editor.with_buffer(|b| {
-            let line_count = b.lines.len();
-            let regions = core.cached_fold_regions(|| {
-                let texts: Vec<&str> = b.lines.iter().map(|l| l.text()).collect();
-                fold::regions_from_texts(&texts)
-            });
-            (line_count, regions)
-        });
-        if let Some(t0) = p731_fold_t {
-            crate::ui::frame_segments::arm_acc("ce_fold_scan", t0.elapsed());
-        }
+    let (gutter_total, digits) = if config.line_numbers {
+        let line_count = editor.with_buffer(|b| b.lines.len());
         let digits = digits_of(line_count.max(1)).max(2);
         let mut width = 0.0f32;
         {
@@ -108,9 +105,9 @@ pub fn render(
         }
         // Plan 414 §6.3: no pad between the numbers zone and the fold
         // column — its own 6px inner padding IS the gap on both sides.
-        ((width + GUTTER_PAD + FOLD_GUTTER_W).ceil(), digits, regions)
+        ((width + GUTTER_PAD + FOLD_GUTTER_W).ceil(), digits)
     } else {
-        (0.0, 0, Vec::new())
+        (0.0, 0)
     };
 
     // ── size + shape ──────────────────────────────────────────────────────
@@ -133,10 +130,31 @@ pub fn render(
         }
     }
 
-    // ── fold map (Plan 428 P1/P2) ─────────────────────────────────────────
-    // Regions were discovered above (line texts, no shaping needed); the
-    // map merges folded bodies and owns all projection math. Stored on the
-    // core for hit testing; pruning drops openers invalidated by edits.
+    // Use shaped logical lines, not the previous scroll offset. Wrapped runs
+    // share a line and token offsets always refer to the whole logical line.
+    let (first, end) = editor.with_buffer(|b| {
+        let mut runs = b.layout_runs();
+        let first = runs.next().map_or(0, |r| r.line_i);
+        let last = runs.last().map_or(first, |r| r.line_i);
+        (first, last + 1)
+    });
+    let overlay = overlay_for(&config.lang, first, end);
+
+    // A new APG frame may also publish fold regions for this very revision.
+    let regions = if config.line_numbers {
+        let p731_fold_t = crate::ui::frame_bench::segments_gate().then(std::time::Instant::now);
+        let regions = core.cached_fold_regions(|| editor.with_buffer(|b| {
+            let texts: Vec<&str> = b.lines.iter().map(|l| l.text()).collect();
+            fold::regions_from_texts(&texts)
+        }));
+        if let Some(t0) = p731_fold_t {
+            crate::ui::frame_segments::arm_acc("ce_fold_scan", t0.elapsed());
+        }
+        regions
+    } else {
+        Vec::new()
+    };
+
     let fold_map = fold::FoldMap::build(regions, &core.folded_openers(), config.line_height());
     let fold_hidden = core.set_fold_map(fold_map.clone());
     list.fold_hidden = fold_hidden;
@@ -201,6 +219,30 @@ pub fn render(
                 }
             }
 
+            if let Some(frame) = &overlay {
+                for (lo, hi) in frame.diagnostic_spans(run.line_i, run.text.len()) {
+                    let xs = if lo == hi {
+                        // Missing syntax at EOF or on a blank line.
+                        let hit = match (run.glyphs.first(), run.glyphs.last()) {
+                            (Some(a), Some(b)) => a.start <= lo && lo <= b.end,
+                            _ => lo == 0,
+                        };
+                        hit.then(|| index_x(&run, lo)).flatten().map(|x| (x, x + 5.0))
+                    } else {
+                        run_highlight_x(&run, lo, hi)
+                    };
+                    if let Some((x0, x1)) = xs {
+                        let x = text_rect.x + x0.min(x1);
+                        let width = (x1 - x0).abs().max(3.0).min(viewport_w - x);
+                        if width > 0.0 {
+                            list.syntax_errors.push((
+                                Rect::new(x, proj_top + run.line_height - 2.0, width, 1.5),
+                                Rgba::rgb(0.91, 0.25, 0.24),
+                            ));
+                        }
+                    }
+                }
+            }
             let ape_attrs = overlay.as_ref().map(|overlay| {
                 overlay.attrs(run.line_i, run.text.len(), theme)
             });
@@ -511,6 +553,9 @@ pub fn render(
 
     // Plan 428 P2: body text travels as owned per-run pieces (extracted in
     // the visible-runs scan above); no weak buffer handoff anymore.
+    if let Some(frame) = &overlay {
+        core.note_ape_draw(frame, text_runs.len());
+    }
     list.text_runs = text_runs;
 
     list
