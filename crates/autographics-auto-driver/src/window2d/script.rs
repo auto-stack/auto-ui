@@ -795,10 +795,16 @@ impl Window2dSession {
                     self.viewport = [(*width).max(16), (*height).max(16)];
                     target = OffscreenTarget::new(gpu, self.viewport[0], self.viewport[1])
                         .map_err(|e| format!("OffscreenTarget resize: {e}"))?;
+                    if self.has_browse_camera() {
+                        self.world_resize(self.viewport);
+                    }
                 }
                 Game2dAction::SetStretchMode { mode, aspect } => {
                     self.stretch_mode = *mode;
                     self.stretch_aspect = *aspect;
+                    if self.has_browse_camera() {
+                        self.world_resize(self.viewport);
+                    }
                 }
                 Game2dAction::SetBgmLayers { targets, fade_sec } => {
                     self.audio_engine.layered_bgm.transition_map(targets, *fade_sec);
