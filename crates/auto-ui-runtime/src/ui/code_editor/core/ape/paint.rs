@@ -366,7 +366,7 @@ impl CodeEditorCore {
         };
     }
 
-    pub(super) fn applied_paint(&self) -> serde_json::Value {
+    pub(super) fn applied_paint(&self, detailed: bool) -> serde_json::Value {
         let lang = self.config().lang;
         let revision = self.revision();
         let slot = self.ape_paint.lock().unwrap();
@@ -381,8 +381,8 @@ impl CodeEditorCore {
                     "generation": paint.highlight.stamp.generation,
                     "start_line": frame.start, "end_line": frame.end,
                     "token_count": paint.highlight.tokens.len(),
-                    "tokens": paint.highlight.tokens,
-                    "diagnostics": paint.highlight.diagnostics,
+                    "tokens": detailed.then_some(&paint.highlight.tokens),
+                    "diagnostics": detailed.then_some(&paint.highlight.diagnostics),
                     "fold_count": paint.folds.as_ref().map_or(0, Vec::len),
                     "incremental": paint.incremental, "painted_runs": slot.painted_runs,
                 });
@@ -398,14 +398,19 @@ impl CodeEditorCore {
         serde_json::json!({
             "key": self.key(), "lang": lang, "revision": revision,
             "source": if pending { "pending" } else if visible.is_some() { "syntax_v1" } else { "plain" },
-            "tokens": visible.map(|v| &v.tokens), "token_count": visible.map_or(0, |v| v.tokens.len()),
+            "tokens": visible.filter(|_| detailed).map(|v| &v.tokens), "token_count": visible.map_or(0, |v| v.tokens.len()),
         })
     }
 }
 
+pub(super) fn paint_summary(key: &str) -> serde_json::Value {
+    super::super::code_editor_with(key, |core| core.applied_paint(false))
+        .unwrap_or_else(|| serde_json::json!({"key": key, "source": "none"}))
+}
+
 /// The displayed paint, never a request to recompute syntax.
 pub fn ape_paint_state(key: &str) -> serde_json::Value {
-    super::super::code_editor_with(key, |core| core.applied_paint())
+    super::super::code_editor_with(key, |core| core.applied_paint(true))
         .unwrap_or_else(|| serde_json::json!({"key": key, "source": "none"}))
 }
 
@@ -490,7 +495,7 @@ mod tests {
                     Some(&theme),
                     |lang, first, end| ed.parser_frame(&store, &catalog, lang, first, end),
                 );
-                let state = ed.applied_paint();
+                let state = ed.applied_paint(true);
                 if state["source"] == "apg_cst" {
                     assert_eq!(state["revision"], list.revision);
                     return (list, state);
@@ -511,7 +516,7 @@ mod tests {
         assert!(!list.gutter.unwrap().folds.is_empty());
         assert!(state["fold_count"].as_u64().unwrap() > 0);
         ed.set_text(&code.replace("42", "99"), &mut fs);
-        assert_eq!(ed.applied_paint()["source"], "plain");
+        assert_eq!(ed.applied_paint(true)["source"], "plain");
         let (list, state) = draw(&mut fs);
         assert_eq!(state["incremental"], true);
         assert!(list.text_runs.iter().any(|r| r.text.trim() == "99"));
@@ -526,7 +531,7 @@ mod tests {
             )
             .unwrap();
         ed.retire_ape_paint(&revoked);
-        assert_eq!(ed.applied_paint()["source"], "plain");
+        assert_eq!(ed.applied_paint(true)["source"], "plain");
         assert!(ed.ape_diagnostics.lock().unwrap().items.is_empty());
         assert!(ed.ape_fold_regions.lock().unwrap().is_none());
         assert!(ed.parser_frame(&store, &revoked, "ape:.ts", 0, 2).is_none());

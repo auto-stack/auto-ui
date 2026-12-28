@@ -109,6 +109,7 @@ auto-parser-core = { path = "../../../auto-parser/crates/auto-parser-core" }
 # PLAN-1128：Gallery 教程/源码与 Todo 闭包修订的 SHA-256 核验（同 ase-m0
 # 既有摘要算法；registry 依赖已在本 workspace 图内，无新增传递闭包）。
 sha2 = "0.10"
+tempfile = "3"
 # PLAN-980 B-STATE：ACE 状态执行桥消费组件面（场景脱糖→共享 verify→AV）与
 # scheduler 一次性执行入口（异步宿主）。经组内兄弟树解析（../auto-lang）。
 ace-av = { path = "../../../auto-lang/crates/av", optional = true }
@@ -436,7 +437,6 @@ rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 resvg = "0.45"
 tiny-skia = "0.11"
-tempfile = "3"
 png = "0.18"
 
 # PLAN-980：ACE 桥窗口/构建道 example 需要 ace-bridge。

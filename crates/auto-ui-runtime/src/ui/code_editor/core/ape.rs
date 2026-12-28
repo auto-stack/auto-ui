@@ -17,6 +17,12 @@ use std::time::{Duration, Instant};
 use super::CodeEditorCore;
 use crate::ui::code_editor::theme::{CodeEditorTheme, Rgba};
 
+pub(super) mod autoedit;
+pub use autoedit::check_autoedit_distribution;
+mod paint;
+pub use paint::ape_paint_state;
+pub(super) use paint::{PaintSlot, viewport_text};
+
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) fn suffix(lang: &str) -> Option<&str> {
@@ -35,6 +41,8 @@ pub(super) struct Highlight {
     language: String,
     tokens: Vec<Token>,
     line_starts: Vec<usize>,
+    first_line: usize,
+    diagnostics: Vec<DiagnosticItem>,
 }
 
 enum ActiveProvider {
@@ -938,9 +946,6 @@ pub(super) fn ape_state_json() -> String {
 }
 
 pub(super) fn ape_action_json(action_json: &str) -> String {
-    let Some(h) = host() else {
-        return "{\"ok\":false,\"error\":\"ape host disabled\"}".to_string();
-    };
     let parsed: serde_json::Value = match serde_json::from_str(action_json) {
         Ok(v) => v,
         Err(err) => {
@@ -948,6 +953,18 @@ pub(super) fn ape_action_json(action_json: &str) -> String {
         }
     };
     let op = parsed.get("op").and_then(|v| v.as_str()).unwrap_or("");
+    if op == "autoedit.init" {
+        autoedit::activate();
+    }
+    let Some(h) = host() else {
+        return "{\"ok\":false,\"error\":\"ape host disabled\"}".to_string();
+    };
+    if parsed["action"] == "lsp" {
+        return lsp_action(&parsed);
+    }
+    if let Some(result) = autoedit::handle(h, op, &parsed) {
+        return result.unwrap_or_else(|e| serde_json::json!({"ok":false,"error":e.to_string()}).to_string());
+    }
     let res: Result<Catalog, auto_ape::Error> = (|| match op {
         "refresh" => h.store.catalog(),
         "sideload" => {
@@ -970,6 +987,7 @@ pub(super) fn ape_action_json(action_json: &str) -> String {
             let rev = h.store.catalog()?.revision();
             h.store.apply(rev, auto_ape::Command::Authorize(id))
         }
+        "rollback" => h.store.apply(h.store.catalog()?.revision(), Command::Rollback(parsed["id"].as_str().unwrap_or(""))),
         "uninstall" => {
             let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let cur = h.store.catalog()?;
@@ -979,7 +997,7 @@ pub(super) fn ape_action_json(action_json: &str) -> String {
     })();
     match res {
         Ok(new_cat) => {
-            *h.catalog.lock().unwrap() = new_cat.clone();
+            autoedit::publish(h, &new_cat);
             h.stats.lock().unwrap().last_error = None;
             build_ape_state_json(&h.store, &h.root, &new_cat, None)
         }
@@ -2211,8 +2229,9 @@ pub(crate) fn run_ape_syntax_viewport_with_core(
 ) -> String {
     let (revision, lang, clamped_start, _total_lines, text) =
         core.viewport_slice(start_line, end_line);
-    let full_text = core.text();
-    if full_text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+    let snapshot = core.doc_snapshot();
+    if !core.is_paged() && snapshot.len_bytes() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+        let full_text = snapshot.to_string();
         if let Some((plugin_id, generation, bundle)) =
             super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
         {
@@ -2301,8 +2320,9 @@ pub(crate) fn run_ape_folding_with_core(
 ) -> String {
     let (revision, lang, clamped_start, total_lines, text) =
         core.viewport_slice(start_line, end_line);
-    let full_text = core.text();
-    if full_text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+    let snapshot = core.doc_snapshot();
+    if !core.is_paged() && snapshot.len_bytes() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
+        let full_text = snapshot.to_string();
         if let Some((plugin_id, generation, bundle)) =
             super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
         {
@@ -2513,6 +2533,25 @@ pub(super) fn ape_decorations_json(key: &str, start_line: usize, end_line: usize
     run_ape_decorations_with_core(&h.store, &catalog, &core, key, start_line, end_line)
 }
 
+mod editor_lsp;
+mod editor_navigation;
+
+pub(super) fn lsp_action(req: &serde_json::Value) -> String {
+    let Some(h) = host() else {
+        return serde_json::json!({"ok":false,"enabled":false,"phase":"off","pid":0,"err":"ape host disabled"}).to_string();
+    };
+    let catalog = h.catalog.lock().unwrap().clone();
+    editor_lsp::action(req, &h.store, &catalog).to_string()
+}
+
+fn reconcile_editor_lsp(catalog: &Catalog) {
+    editor_lsp::reconcile(catalog);
+}
+
+pub(super) fn forget_lsp_document(key: &str) {
+    editor_lsp::forget(key);
+}
+
 const DEFAULT_LSP_ALLOWLIST: &[&str] = &[
     "auto-lsp",
     "rust-analyzer",
@@ -2528,6 +2567,10 @@ fn ensure_editor_lsp_session(
     workspace_root: &Path,
     allowed_commands: Option<&[&str]>,
 ) -> Option<(String, String)> {
+    // The synchronous low-level API is reserved for hosts which explicitly
+    // pass a command list. AutoEdit uses editor_lsp::poll and never supplies
+    // that capability during local fallback.
+    let commands = allowed_commands?;
     let (pkg, contrib, generation) =
         select_editor_view_package(catalog, auto_ape::LANG_LSP_POINT, lang)?;
     let bytes = store.read_contribution_payload(&pkg, &contrib).ok()?;
@@ -2540,7 +2583,7 @@ fn ensure_editor_lsp_session(
         generation,
         &spec,
         &granted,
-        allowed_commands,
+        Some(commands),
         None,
         workspace_root,
     )
@@ -2580,7 +2623,11 @@ pub(crate) fn run_ape_lsp_symbols_with_core(
 ) -> String {
     let rev = core.revision();
     let lang = core.config().lang;
-    let text = core.text();
+    if !editor_lsp::eligible(core) {
+        return editor_navigation::unavailable("document ineligible", key, file_path, rev);
+    }
+    let lazy_text = std::cell::OnceCell::new();
+    let text = || lazy_text.get_or_init(|| core.text()).as_str();
     let (uri, suf, lang_id) = editor_doc_uri(file_path, key, &lang);
 
     if let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
@@ -2593,12 +2640,12 @@ pub(crate) fn run_ape_lsp_symbols_with_core(
     ) {
         let mut mgr = lsp_sessions.lock().unwrap();
         if mgr
-            .sync_document(&session_key, &uri, &lsp_lang, rev as i64, &text)
+            .sync_document(&session_key, &uri, &lsp_lang, rev as i64, text())
             .is_ok()
         {
             if let Some(proc) = mgr.get_mut(&session_key) {
                 if let Ok(symbols) = proc.document_symbols(&uri) {
-                    let outline = auto_ape::project_lsp_symbols_to_outline(&text, &symbols);
+                    let outline = auto_ape::project_lsp_symbols_to_outline(text(), &symbols);
                     return serde_json::json!({
                         "ok": true,
                         "key": key,
@@ -2615,64 +2662,62 @@ pub(crate) fn run_ape_lsp_symbols_with_core(
     }
 
     // Tier 1 (`tier_a` via SYM1) -> Tier 0 (`apg_cst` via OUT1) before flat JSON fallback.
-    if text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
-        if let Some((plugin_id, generation, bundle)) =
-            super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
-        {
-            if bundle.symbols.is_some() {
-                if let Some((symbols, outline)) = super::ape_parser::tier_a_sync_and_symbols(
-                    key,
-                    &core.ape_parser_meta,
-                    store,
-                    catalog,
-                    &plugin_id,
-                    generation,
-                    rev,
-                    &uri,
-                    workspace_root,
-                    &text,
-                    Arc::clone(&bundle),
-                ) {
-                    return serde_json::json!({
-                        "ok": true,
-                        "key": key,
-                        "file_path": file_path,
-                        "plugin_id": plugin_id,
-                        "generation": generation,
-                        "source": "tier_a",
-                        "symbols": symbols,
-                        "outline": outline,
-                        "err": "",
-                    })
-                    .to_string();
-                }
+    if let Some((plugin_id, generation, bundle)) =
+        super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
+    {
+        if bundle.symbols.is_some() {
+            if let Some((symbols, outline)) = super::ape_parser::tier_a_sync_and_symbols(
+                key,
+                &core.ape_parser_meta,
+                store,
+                catalog,
+                &plugin_id,
+                generation,
+                rev,
+                &uri,
+                workspace_root,
+                text(),
+                Arc::clone(&bundle),
+            ) {
+                return serde_json::json!({
+                    "ok": true,
+                    "key": key,
+                    "file_path": file_path,
+                    "plugin_id": plugin_id,
+                    "generation": generation,
+                    "source": "tier_a",
+                    "symbols": symbols,
+                    "outline": outline,
+                    "err": "",
+                })
+                .to_string();
             }
-            if bundle.outline.is_some() {
-                if let Some(Some((symbols, outline))) = super::ape_parser::with_buffer_parser(
-                    key,
-                    &core.ape_parser_meta,
-                    store,
-                    catalog,
-                    &plugin_id,
-                    generation,
-                    rev,
-                    &text,
-                    bundle,
-                    |state| state.extract_outline(),
-                ) {
-                    return serde_json::json!({
-                        "ok": true,
-                        "key": key,
-                        "file_path": file_path,
-                        "plugin_id": plugin_id,
-                        "generation": generation,
-                        "source": "apg_cst",
-                        "symbols": symbols,
-                        "outline": outline,
-                        "err": "",
-                    })
-                    .to_string();
-                }
+        }
+        if bundle.outline.is_some() {
+            if let Some(Some((symbols, outline))) = super::ape_parser::with_buffer_parser(
+                key,
+                &core.ape_parser_meta,
+                store,
+                catalog,
+                &plugin_id,
+                generation,
+                rev,
+                text(),
+                bundle,
+                |state| state.extract_outline(),
+            ) {
+                return serde_json::json!({
+                    "ok": true,
+                    "key": key,
+                    "file_path": file_path,
+                    "plugin_id": plugin_id,
+                    "generation": generation,
+                    "source": "apg_cst",
+                    "symbols": symbols,
+                    "outline": outline,
+                    "err": "",
+                })
+                .to_string();
             }
         }
     }
@@ -2688,7 +2733,7 @@ pub(crate) fn run_ape_lsp_symbols_with_core(
     {
         if let Ok(bytes) = store.read_contribution_payload(&pkg, &contrib) {
             if let Ok(prov) = auto_ape::OutlineProvider::prepare(contrib.payload, &bytes) {
-                if let Ok(outline) = prov.outline(&text) {
+                if let Ok(outline) = prov.outline(text()) {
                     return serde_json::json!({
                         "ok": true,
                         "key": key,
@@ -2743,7 +2788,11 @@ pub(crate) fn run_ape_lsp_navigate_with_core(
     }
     let rev = core.revision();
     let lang = core.config().lang;
-    let text = core.text();
+    if !editor_lsp::eligible(core) {
+        return editor_navigation::unavailable("document ineligible", key, file_path, rev);
+    }
+    let lazy_text = std::cell::OnceCell::new();
+    let text = || lazy_text.get_or_init(|| core.text()).as_str();
     let (uri, _, _) = editor_doc_uri(file_path, key, &lang);
     if mode != "hover" {
         if let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
@@ -2756,7 +2805,7 @@ pub(crate) fn run_ape_lsp_navigate_with_core(
         ) {
             let mut mgr = lsp_sessions.lock().unwrap();
             if mgr
-                .sync_document(&session_key, &uri, &lsp_lang, rev as i64, &text)
+                .sync_document(&session_key, &uri, &lsp_lang, rev as i64, text())
                 .is_ok()
             {
                 let pos = auto_ape::LspPosition {
@@ -2785,39 +2834,37 @@ pub(crate) fn run_ape_lsp_navigate_with_core(
     }
 
     // Tier 1 default main track / fallback: in-process WorkspaceSymbolIndex (`SYM1`).
-    if text.len() <= super::ape_parser::MAX_APG_INCREMENTAL_BYTES {
-        if let Some((plugin_id, generation, bundle)) =
-            super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
-        {
-            if bundle.symbols.is_some() {
-                if let Some((locations, hover)) = super::ape_parser::tier_a_navigate(
-                    key,
-                    &core.ape_parser_meta,
-                    store,
-                    catalog,
-                    &plugin_id,
-                    generation,
-                    rev,
-                    &uri,
-                    workspace_root,
-                    &text,
-                    bundle,
-                    mode,
-                    line,
-                    col,
-                ) {
-                    return serde_json::json!({
-                        "ok": true,
-                        "key": key,
-                        "file_path": file_path,
-                        "mode": mode,
-                        "source": "tier_a",
-                        "locations": locations,
-                        "hover": hover,
-                        "err": "",
-                    })
-                    .to_string();
-                }
+    if let Some((plugin_id, generation, bundle)) =
+        super::ape_parser::load_or_get_apg_bundle(store, catalog, &lang)
+    {
+        if bundle.symbols.is_some() {
+            if let Some((locations, hover)) = super::ape_parser::tier_a_navigate(
+                key,
+                &core.ape_parser_meta,
+                store,
+                catalog,
+                &plugin_id,
+                generation,
+                rev,
+                &uri,
+                workspace_root,
+                text(),
+                bundle,
+                mode,
+                line,
+                col,
+            ) {
+                return serde_json::json!({
+                    "ok": true,
+                    "key": key,
+                    "file_path": file_path,
+                    "mode": mode,
+                    "source": "tier_a",
+                    "locations": locations,
+                    "hover": hover,
+                    "err": "",
+                })
+                .to_string();
             }
         }
     }
@@ -2848,7 +2895,14 @@ pub(crate) fn run_ape_lsp_format_with_core(
 ) -> String {
     let rev = core.revision();
     let lang = core.config().lang;
-    let text = core.text();
+    if !editor_lsp::eligible(core) {
+        return editor_navigation::unavailable("document ineligible", key, file_path, rev);
+    }
+    if editor_lsp::readonly(core, file_path) {
+        return editor_navigation::unavailable("readonly", key, file_path, rev);
+    }
+    let lazy_text = std::cell::OnceCell::new();
+    let text = || lazy_text.get_or_init(|| core.text()).as_str();
     let (uri, _, _) = editor_doc_uri(file_path, key, &lang);
     let Some((session_key, lsp_lang)) = ensure_editor_lsp_session(
         store,
@@ -2869,7 +2923,7 @@ pub(crate) fn run_ape_lsp_format_with_core(
         .to_string();
     };
     let mut mgr = lsp_sessions.lock().unwrap();
-    if let Err(e) = mgr.sync_document(&session_key, &uri, &lsp_lang, rev as i64, &text) {
+    if let Err(e) = mgr.sync_document(&session_key, &uri, &lsp_lang, rev as i64, text()) {
         return serde_json::json!({
             "ok": false,
             "key": key,
@@ -2881,7 +2935,7 @@ pub(crate) fn run_ape_lsp_format_with_core(
         .to_string();
     }
     let res = match mgr.get_mut(&session_key) {
-        Some(proc) => proc.formatting(&uri, tab_size.max(1), insert_spaces, &text, rev),
+        Some(proc) => proc.formatting(&uri, tab_size.max(1), insert_spaces, text(), rev),
         None => Err(auto_ape::Error::Resource("lsp session missing".into())),
     };
     match res {
@@ -2960,23 +3014,27 @@ pub(crate) fn run_ape_doc_event_with_store(
     };
     let rev = core.revision();
     let lang = core.config().lang;
-    let text = core.text();
     let (uri, suf, _) = editor_doc_uri(file_path, key, &lang);
     let outcome = doc_events.lock().unwrap().dispatch(
         catalog,
         &auto_ape::DocumentEvent {
             kind,
             uri: uri.clone(),
-            language: lang.clone(),
+            language: editor_lsp::language(&lang).to_string(),
             suffix: suf,
             revision: rev,
-            text_bytes: text.len(),
+            text_bytes: core.doc_snapshot().len_bytes(),
         },
     );
     let mut lsp_notified = false;
     let mut tier_a_synced = false;
-    if !outcome.stale_skipped && !outcome.debounced {
-        if let Some(st) = store {
+    let close = kind == auto_ape::DocumentEventKind::DidClose;
+    if !outcome.stale_skipped && !outcome.debounced && (close || editor_lsp::eligible(core)) {
+        let text = std::cell::OnceCell::new();
+        if let Some(st) = store.filter(|st| {
+            super::ape_parser::load_or_get_apg_bundle(st, catalog, &lang)
+                .is_some_and(|(_, _, bundle)| bundle.symbols.is_some())
+        }) {
             tier_a_synced = super::ape_parser::tier_a_on_doc_event(
                 st,
                 catalog,
@@ -2987,28 +3045,46 @@ pub(crate) fn run_ape_doc_event_with_store(
                 workspace_root,
                 &lang,
                 rev,
-                &text,
+                if close {
+                    ""
+                } else {
+                    text.get_or_init(|| core.text())
+                },
             );
+        }
+        if store.is_some() {
+            lsp_notified = editor_lsp::event(catalog, core, key, file_path, kind);
         }
         if let Some((pkg, _, _)) =
             select_editor_view_package(catalog, auto_ape::LANG_LSP_POINT, &lang)
         {
             let sk = auto_ape::LspSessionManager::session_key(pkg.id(), &lang, workspace_root);
             let mut mgr = lsp_sessions.lock().unwrap();
-            match kind {
-                auto_ape::DocumentEventKind::DidOpen | auto_ape::DocumentEventKind::DidChange => {
-                    if mgr.sync_document(&sk, &uri, &lang, rev as i64, &text).is_ok() {
-                        lsp_notified = true;
+            if mgr.get_mut(&sk).is_some() {
+                let text = if close {
+                    ""
+                } else {
+                    text.get_or_init(|| core.text()).as_str()
+                };
+                match kind {
+                    auto_ape::DocumentEventKind::DidOpen
+                    | auto_ape::DocumentEventKind::DidChange => {
+                        if mgr
+                            .sync_document(&sk, &uri, &lang, rev as i64, text)
+                            .is_ok()
+                        {
+                            lsp_notified = true;
+                        }
                     }
-                }
-                auto_ape::DocumentEventKind::DidSave => {
-                    if mgr.notify_save(&sk, &uri, Some(&text)).unwrap_or(false) {
-                        lsp_notified = true;
+                    auto_ape::DocumentEventKind::DidSave => {
+                        if mgr.notify_save(&sk, &uri, Some(text)).unwrap_or(false) {
+                            lsp_notified = true;
+                        }
                     }
-                }
-                auto_ape::DocumentEventKind::DidClose => {
-                    if mgr.notify_close(&sk, &uri).unwrap_or(false) {
-                        lsp_notified = true;
+                    auto_ape::DocumentEventKind::DidClose => {
+                        if mgr.notify_close(&sk, &uri).unwrap_or(false) {
+                            lsp_notified = true;
+                        }
                     }
                 }
             }
@@ -3030,47 +3106,80 @@ pub(crate) fn run_ape_doc_event_with_store(
     .to_string()
 }
 
-pub(super) fn ape_lsp_symbols_json(key: &str, file_path: &str) -> String {
+fn editor_query(key: &str, file_path: &str, query: editor_lsp::Query) -> String {
+    use editor_lsp::Query;
     let Some(h) = host() else {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "source": "none",
-            "symbols": [],
-            "outline": [],
-            "err": "ape host disabled",
-        })
-        .to_string();
+        return editor_navigation::unavailable("ape host disabled", key, file_path, 0);
     };
     let norm = super::normalize_payload_key(key);
     let Some(core) = super::CODE_EDITORS.lock().unwrap().get(&norm).cloned() else {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "source": "none",
-            "symbols": [],
-            "outline": [],
-            "err": "editor not found",
-        })
-        .to_string();
+        return editor_navigation::unavailable("editor not found", key, file_path, 0);
     };
-    let catalog = h
-        .store
-        .catalog()
-        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
-    let ws = std::env::current_dir().unwrap_or_else(|_| h.root.clone());
-    run_ape_lsp_symbols_with_core(
-        &h.store,
-        &catalog,
-        &h.lsp_sessions,
+    let revision = core.revision();
+    if !editor_lsp::eligible(&core) {
+        return editor_navigation::unavailable("document ineligible", key, file_path, revision);
+    }
+    let catalog = h.catalog.lock().unwrap().clone();
+    let canonical = editor_lsp::document_path(key, file_path);
+    let file_path = canonical.as_str();
+    let ws = editor_lsp::workspace(key, file_path);
+    let remote = editor_lsp::poll(&catalog, &core, key, file_path, query);
+    editor_navigation::respond(
         &core,
         key,
         file_path,
         &ws,
-        Some(DEFAULT_LSP_ALLOWLIST),
+        query,
+        remote,
+        revision,
+        || match query {
+            Query::Symbols => run_ape_lsp_symbols_with_core(
+                &h.store,
+                &catalog,
+                &h.lsp_sessions,
+                &core,
+                key,
+                file_path,
+                &ws,
+                None,
+            ),
+            Query::Navigate(mode, line, col) => {
+                let Some(byte_col) =
+                    editor_navigation::char_to_byte(&core.doc_snapshot(), line, col)
+                else {
+                    return editor_navigation::unavailable(
+                        "invalid cursor",
+                        key,
+                        file_path,
+                        revision,
+                    );
+                };
+                run_ape_lsp_navigate_with_core(
+                    &h.store,
+                    &catalog,
+                    &h.lsp_sessions,
+                    &core,
+                    key,
+                    file_path,
+                    mode,
+                    line,
+                    byte_col,
+                    &ws,
+                    None,
+                )
+            }
+            Query::Format(..) => editor_navigation::unavailable(
+                "external formatting unavailable",
+                key,
+                file_path,
+                revision,
+            ),
+        },
     )
+}
+
+pub(super) fn ape_lsp_symbols_json(key: &str, file_path: &str) -> String {
+    editor_query(key, file_path, editor_lsp::Query::Symbols)
 }
 
 pub(super) fn ape_lsp_navigate_json(
@@ -3080,47 +3189,13 @@ pub(super) fn ape_lsp_navigate_json(
     line: usize,
     col: usize,
 ) -> String {
-    let Some(h) = host() else {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "mode": mode,
-            "locations": [],
-            "err": "ape host disabled",
-        })
-        .to_string();
+    let mode = match mode {
+        "definition" => "definition",
+        "references" => "references",
+        "hover" => "hover",
+        _ => return editor_navigation::unavailable("invalid navigation mode", key, file_path, 0),
     };
-    let norm = super::normalize_payload_key(key);
-    let Some(core) = super::CODE_EDITORS.lock().unwrap().get(&norm).cloned() else {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "mode": mode,
-            "locations": [],
-            "err": "editor not found",
-        })
-        .to_string();
-    };
-    let catalog = h
-        .store
-        .catalog()
-        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
-    let ws = std::env::current_dir().unwrap_or_else(|_| h.root.clone());
-    run_ape_lsp_navigate_with_core(
-        &h.store,
-        &catalog,
-        &h.lsp_sessions,
-        &core,
-        key,
-        file_path,
-        mode,
-        line,
-        col,
-        &ws,
-        Some(DEFAULT_LSP_ALLOWLIST),
-    )
+    editor_query(key, file_path, editor_lsp::Query::Navigate(mode, line, col))
 }
 
 pub(super) fn ape_lsp_format_json(
@@ -3129,45 +3204,10 @@ pub(super) fn ape_lsp_format_json(
     tab_size: u32,
     insert_spaces: bool,
 ) -> String {
-    let Some(h) = host() else {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "revision": 0,
-            "edits": [],
-            "err": "ape host disabled",
-        })
-        .to_string();
-    };
-    let norm = super::normalize_payload_key(key);
-    let Some(core) = super::CODE_EDITORS.lock().unwrap().get(&norm).cloned() else {
-        return serde_json::json!({
-            "ok": false,
-            "key": key,
-            "file_path": file_path,
-            "revision": 0,
-            "edits": [],
-            "err": "editor not found",
-        })
-        .to_string();
-    };
-    let catalog = h
-        .store
-        .catalog()
-        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
-    let ws = std::env::current_dir().unwrap_or_else(|_| h.root.clone());
-    run_ape_lsp_format_with_core(
-        &h.store,
-        &catalog,
-        &h.lsp_sessions,
-        &core,
+    editor_query(
         key,
         file_path,
-        tab_size,
-        insert_spaces,
-        &ws,
-        Some(DEFAULT_LSP_ALLOWLIST),
+        editor_lsp::Query::Format(tab_size, insert_spaces),
     )
 }
 
@@ -3203,11 +3243,10 @@ pub(super) fn ape_doc_event_json(key: &str, kind: &str, file_path: &str) -> Stri
         })
         .to_string();
     };
-    let catalog = h
-        .store
-        .catalog()
-        .unwrap_or_else(|_| h.catalog.lock().unwrap().clone());
-    let ws = std::env::current_dir().unwrap_or_else(|_| h.root.clone());
+    let catalog = h.catalog.lock().unwrap().clone();
+    let canonical = editor_lsp::document_path(key, file_path);
+    let file_path = canonical.as_str();
+    let ws = editor_lsp::workspace(key, file_path);
     run_ape_doc_event_with_store(
         Some(&h.store),
         &catalog,
@@ -3241,6 +3280,7 @@ fn publish_catalog_update(
     // Inactive tabs may never draw another frame. Release
     // their stale result and reply channel on publication.
     for editor in super::CODE_EDITORS.lock().unwrap().values() {
+        editor.retire_ape_paint(new);
         editor.ape.lock().unwrap().discard_retired(new);
         editor.ape_outline.lock().unwrap().discard_retired(new);
         let retired = {
@@ -3261,18 +3301,15 @@ fn publish_catalog_update(
 
 fn host() -> Option<&'static Host> {
     static HOST: OnceLock<Option<Host>> = OnceLock::new();
+    if let Some(host) = HOST.get() { return host.as_ref(); }
+    let (root_path,host_id) = autoedit::host_location()?;
     HOST.get_or_init(|| {
-        let root = std::env::var_os("AUTO_APE_ROOT")?;
-        let root_path = std::path::PathBuf::from(&root);
-        let host_id = std::env::var("AUTO_APE_HOST")
-            .ok()
-            .filter(|value| !value.trim().is_empty());
         let store = match host_id.as_deref() {
             Some(id) => PackageStore::for_host(&root_path, id).ok()?,
             None => PackageStore::new(&root_path),
         };
         let (jobs, queue) = mpsc::sync_channel(16);
-        let catalog = Arc::new(Mutex::new(Catalog::default()));
+        let catalog = Arc::new(Mutex::new(store.catalog().ok()?));
         let stats = Arc::new(Mutex::new(Stats::default()));
         let cancel_flags = Arc::new(Mutex::new(HashMap::<u64, Arc<AtomicBool>>::new()));
         let tabs = Arc::new(Mutex::new(auto_ape::EditorTabManager::new()));
@@ -3297,6 +3334,7 @@ fn host() -> Option<&'static Host> {
                             watch_tabs.lock().unwrap().reconcile_catalog(&new);
                             watch_tasks.lock().unwrap().reconcile_catalog(&new);
                             watch_lsp.lock().unwrap().reconcile_catalog(&new);
+                            reconcile_editor_lsp(&new);
                             seen_rev = new.revision();
                         }
                     }
@@ -3464,6 +3502,8 @@ fn serve_with_cancel(
                                 language: lang,
                                 tokens,
                                 line_starts: line_starts(&job.text),
+                                first_line: 0,
+                                diagnostics: Vec::new(),
                             })
                         }
                         Err(auto_ape::Error::Cancelled) => {
@@ -3516,7 +3556,12 @@ fn serve_with_cancel(
 impl CodeEditorCore {
     pub(crate) fn ape_redraw_interval(&self) -> Option<Duration> {
         host()?;
-        suffix(&self.config().lang).map(|_| POLL_INTERVAL)
+        let lang = self.config().lang;
+        if lang.starts_with("ape:") || self.ape_paint.lock().unwrap().active() {
+            Some(self.ape_poll_interval())
+        } else {
+            None
+        }
     }
 
     fn current_ape_route_for(&self, point: &str, suffix: &str) -> Option<(Package, Stamp)> {
@@ -3535,9 +3580,17 @@ impl CodeEditorCore {
         self.current_ape_route_for(SYNTAX_POINT, suffix)
     }
 
-    pub(super) fn ape_frame(&self, lang: &str) -> Option<Overlay> {
-        let suffix = suffix(lang)?;
+    pub(super) fn ape_frame(&self, lang: &str, start: usize, end: usize) -> Option<Overlay> {
+        if self.is_disposed() || matches!(lang, "" | "plain" | "plaintext" | "none")
+            || self.is_paged() || self.doc_snapshot().len_bytes() >= 50 * 1024 * 1024
+        {
+            return None;
+        }
         let host = host()?;
+        if let Some(frame) = self.parser_frame(&host.store, &host.catalog.lock().unwrap(), lang, start, end) {
+            return Some(frame);
+        }
+        let suffix = suffix(lang)?;
         self.poll_ape_outline(suffix);
         let mut editor = self.ape.lock().unwrap();
         let Some((package, stamp)) = self.current_ape_route(suffix) else {
@@ -3680,7 +3733,8 @@ impl CodeEditorCore {
             "selected_bytes": selected_bytes,
             "text": if self.doc_snapshot().len_bytes() <= 4096 { Some(self.text()) } else { None },
             "tokens": visible.map(|value| &value.tokens),
-            "stats": stats
+            "stats": stats,
+            "paint": self.applied_paint(true)
         })
     }
 }
@@ -3694,7 +3748,7 @@ impl Overlay {
         let Some(highlight) = self.0.as_ref() else {
             return result;
         };
-        let Some(&first) = highlight.line_starts.get(line) else {
+        let Some(&first) = line.checked_sub(highlight.first_line).and_then(|i| highlight.line_starts.get(i)) else {
             return result;
         };
         let last = first + len;
@@ -3743,6 +3797,8 @@ mod tests {
             },
             language: "toml".into(),
             line_starts: line_starts(text),
+            first_line: 0,
+            diagnostics: Vec::new(),
             tokens,
         };
         let overlay = Overlay(Some(Arc::new(highlight)));
@@ -3833,6 +3889,8 @@ mod tests {
                     language: "toml".into(),
                     tokens: vec![],
                     line_starts: vec![0],
+                    first_line: 0,
+                    diagnostics: Vec::new(),
                 }))
                 .unwrap();
             editor.pending = Some((stamp, reply));

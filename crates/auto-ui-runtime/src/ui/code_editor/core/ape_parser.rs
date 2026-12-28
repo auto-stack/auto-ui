@@ -191,6 +191,51 @@ pub(crate) fn verify_buffer_parser_eq_fresh(key: &str) -> bool {
     })
 }
 
+/// Decode before installation, outside the cache. Invalid queries and ABI
+/// mismatches must never replace a known working generation.
+pub(super) fn validate_distribution(path: &Path) -> Result<(), auto_ape::Error> {
+    for (contrib, bundle) in auto_ape::store::inspect_parser_bundles(path)? {
+        if decode_bundle(bundle, &contrib).is_none() {
+            return Err(auto_ape::Error::Compatibility("invalid APG or query ABI".into()));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn decode_bundle(bundle_bytes: auto_ape::EditorParserBundleBytes, contrib: &Contribution) -> Option<Arc<CachedApgBundle>> {
+    let artifact = ApgArtifact::decode(&bundle_bytes.grammar_apg).ok()?;
+    let parse_abi = |raw: &str| -> Option<u16> {
+        raw.rsplit('/').next().and_then(|s| s.parse::<u16>().ok())
+    };
+    if artifact.program.grammar_id().as_str() != bundle_bytes.manifest.grammar_id
+        || artifact.header.container_version != bundle_bytes.manifest.container_version
+        || parse_abi(&artifact.header.abi.scanner_abi_version)
+            != Some(bundle_bytes.manifest.scanner_abi)
+        || parse_abi(&artifact.header.abi.parser_abi_version)
+            != Some(bundle_bytes.manifest.parser_abi)
+    {
+        return None;
+    }
+    let highlights = artifact.decode_highlights().ok()?;
+    let folds = artifact.decode_folds().ok()?;
+    let outline = artifact.decode_outline().ok()?;
+    let injections = artifact.decode_injections().ok()?;
+    let symbols = match bundle_bytes.symbols.as_deref() {
+        Some(sym_bytes) => Some(SymbolProgram::decode_canonical(sym_bytes, &artifact.program).ok()?),
+        None => artifact.decode_symbols().ok()?,
+    };
+    let suffixes = contrib.suffixes.clone();
+    Some(Arc::new(CachedApgBundle {
+        artifact: Arc::new(artifact),
+        highlights,
+        folds,
+        outline,
+        injections,
+        symbols,
+        suffixes,
+    }))
+}
+
 fn load_or_get_apg_bundle_for_entry(
     store: &PackageStore,
     pkg: &Package,
@@ -208,37 +253,7 @@ fn load_or_get_apg_bundle_for_entry(
         return Some(Arc::clone(hit));
     }
     let bundle_bytes = store.read_editor_parser_bundle(pkg, contrib).ok()?;
-    let artifact = ApgArtifact::decode(&bundle_bytes.grammar_apg).ok()?;
-    let parse_abi = |raw: &str| -> Option<u16> {
-        raw.rsplit('/').next().and_then(|s| s.parse::<u16>().ok())
-    };
-    if artifact.program.grammar_id().as_str() != bundle_bytes.manifest.grammar_id
-        || artifact.header.container_version != bundle_bytes.manifest.container_version
-        || parse_abi(&artifact.header.abi.scanner_abi_version)
-            != Some(bundle_bytes.manifest.scanner_abi)
-        || parse_abi(&artifact.header.abi.parser_abi_version)
-            != Some(bundle_bytes.manifest.parser_abi)
-    {
-        return None;
-    }
-    let highlights = artifact.decode_highlights().ok().flatten();
-    let folds = artifact.decode_folds().ok().flatten();
-    let outline = artifact.decode_outline().ok().flatten();
-    let injections = artifact.decode_injections().ok().flatten();
-    let symbols = match bundle_bytes.symbols.as_deref() {
-        Some(sym_bytes) => SymbolProgram::decode_canonical(sym_bytes, &artifact.program).ok(),
-        None => artifact.decode_symbols().ok().flatten(),
-    };
-    let suffixes = contrib.suffixes.clone();
-    let cached = Arc::new(CachedApgBundle {
-        artifact: Arc::new(artifact),
-        highlights,
-        folds,
-        outline,
-        injections,
-        symbols,
-        suffixes,
-    });
+    let cached = decode_bundle(bundle_bytes, contrib)?;
     let mut cache = global_apg_cache().lock().unwrap();
     let entry = cache
         .entries
@@ -293,6 +308,14 @@ fn build_language_registry(
                 );
             }
         }
+    }
+    for (language, child) in super::ape::autoedit::injection_defaults(catalog) {
+        let _ = registry.register_program(
+            Some(&language),
+            child.artifact.program.clone(),
+            child.highlights.clone(),
+            child.folds.clone(),
+        );
     }
     registry
 }
