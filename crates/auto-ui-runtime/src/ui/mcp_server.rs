@@ -1840,7 +1840,18 @@ fn tool_editor_state(
         if paint["source"] == "none" {
             return error_result("CodeEditor key not found");
         }
-        return text_result(serde_json::json!({ "paint": paint }).to_string());
+        // Inspect the existing render map. Computing a fresh fold map here
+        // could itself scan a large document during a viewport-only probe.
+        let Some(document) = crate::ui::code_editor::core::code_editor_with(key, |core| {
+            serde_json::json!({
+                "paged": core.is_paged(),
+                "bytes": core.doc_snapshot().len_bytes(),
+                "fold_hidden": core.fold_map_snapshot().hidden_count(),
+            })
+        }) else {
+            return error_result("CodeEditor closed");
+        };
+        return text_result(serde_json::json!({ "paint": paint, "document": document }).to_string());
     }
     let element_id_str = match args.get("element_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
