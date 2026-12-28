@@ -1666,8 +1666,14 @@ where
         if let Some(window) = self.accessible_window {
             let tree = self.inner.native_accessibility_tree().unwrap_or_else(window_accessibility_root);
             if super::native_accessibility::set_typed_tree(window, tree) {
-                return iced::Task::batch([mcp_task, focus, viewport, super::native_accessibility::publish_typed(window)]);
+                extra_tasks.push(super::native_accessibility::publish_typed(window));
             }
+        }
+        for (id, y) in crate::ui::code_editor::core::drain_editor_reveals() {
+            extra_tasks.push(iced::widget::operation::scroll_to(
+                iced::widget::Id::from(id),
+                iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(y) },
+            ));
         }
         extra_tasks.extend([mcp_task, focus, viewport]);
         iced::Task::batch(extra_tasks)

@@ -288,6 +288,9 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
             0.0
         };
         if self.hosted && matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
+            if cursor.is_over(bounds) {
+                self.core.notify_user_scroll();
+            }
             // 滚轮让渡：the common scroller owns wheel scrolling; never
             // double-handle (its own update captures the event before the
             // child sees it — this guard keeps that contract explicit).

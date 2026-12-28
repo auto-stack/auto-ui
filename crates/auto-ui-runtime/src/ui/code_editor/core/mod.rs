@@ -3673,9 +3673,23 @@ pub fn code_editor_caret_offset_y(key: &str) -> Option<f32> {
     map.get(&key).and_then(|core| core.caret_offset_y())
 }
 
-/// PLAN-629 T-03: drain pending follow-scroll requests from ALL editors —
-/// (key, content-space target offset) pairs; the session funnel turns them
-/// into `operation::scroll_to` tasks targeting `editor-scroll-<key>`.
+/// An Iced scrollable owns the displayed offset. An editor-only cursor move
+/// would be reset by sync_external_scroll on the next draw. Wait for the
+/// target tab's first layout, then send its measured offset to the host.
+pub(crate) fn drain_editor_reveals() -> Vec<(String, f32)> {
+    let pending: Vec<_> = CODE_EDITORS.lock().unwrap().iter()
+        .filter(|(_, core)| core.pending_reveal.lock().unwrap().is_some() && core.is_mounted())
+        .map(|(key, core)| (key.clone(), Arc::clone(core)))
+        .collect();
+    pending.into_iter().filter_map(|(key, core)| {
+        let report = with_font_system(|fs| core.apply_pending_reveal(fs));
+        if report.status != RevealStatus::Applied {
+            return None;
+        }
+        let handle = editor_scroll_handle(key.strip_prefix("__code_editor_").unwrap_or(&key));
+        core.take_caret_follow().map(|y| (handle, y))
+    }).collect()
+}
 
 /// Read the cursor position of an editor: (line 0-based, char column,
 /// selection length in bytes).
@@ -3884,6 +3898,12 @@ pub fn code_editor_set_cursor(key: &str, line: usize, char_col: usize) -> bool {
     match map.get(&key) {
         Some(core) => {
             core.set_cursor_position(line, char_col);
+            if !core.is_paged() {
+                let pos = EditorPosition { line, byte: 0 };
+                core.schedule_reveal(
+                    EditorRange { start: pos, end: pos }, core.revision(), core.instance_gen(),
+                );
+            }
             true
         }
         None => {
@@ -6461,6 +6481,35 @@ line two",
         assert_eq!(dir.anchor, anchor);
         assert_eq!(dir.focus, focus);
 
+        code_editor_dispose(key);
+    }
+
+    #[test]
+    fn plan039_jump_reveals_target_on_first_paint_and_after_mount() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        ensure_font_system_call();
+        let key = &storage_key("plan039-jump");
+        code_editor_dispose(key);
+        let core = code_editor(key, &CodeEditorConfig::default());
+        let text = (0..130).map(|i| format!("行 {i}")).collect::<Vec<_>>().join("\n");
+        with_font_system(|fs| core.set_text(&text, fs));
+        for line in [70, 5, 122] {
+            assert!(code_editor_set_cursor(key, line, 2));
+            with_font_system(|fs| { render::render(&core, fs, 600.0, 240.0, None); });
+            // A hosted editor is synchronized to the outer widget on every frame.
+            with_font_system(|fs| core.sync_external_scroll(fs, 0.0));
+            let offset = drain_editor_reveals().into_iter()
+                .find(|(handle, _)| handle == "editor-scroll-plan039-jump")
+                .expect("forward programmatic jump to the mounted scrollable").1;
+            with_font_system(|fs| {
+                core.sync_external_scroll(fs, offset);
+                render::render(&core, fs, 600.0, 240.0, None);
+            });
+            let view = core.viewport_state();
+            assert_eq!(core.cursor_info(), (line, 2, 0));
+            assert!(view.first_visible_line <= line && line < view.first_visible_line + view.visible_lines,
+                "jump to {line} left viewport at {view:?}");
+        }
         code_editor_dispose(key);
     }
 
