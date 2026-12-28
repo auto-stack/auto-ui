@@ -675,7 +675,15 @@ fn parse_camera_aace_options(options: &[String]) -> Result<Option<CameraAaceConf
             let state_root =
                 state_root.ok_or("aace.camera/incomplete: --aace-state-root is required")?;
             let identity = match (identity_file, package_id, compiler_id) {
-                (Some(file), None, None) => CheckedIdentity::read_file(&file)?,
+                (Some(file), None, None) => {
+                    if !file.is_absolute() {
+                        return Err(format!(
+                            "aace.camera/invalid-identity-file: --aace-identity must be absolute: {}",
+                            file.display()
+                        ));
+                    }
+                    CheckedIdentity::read_file(&file)?
+                }
                 (None, Some(package), Some(compiler)) => CheckedIdentity { compiler, package },
                 (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
                     return Err(
