@@ -545,6 +545,31 @@ impl FixedSimulation {
 }
 
 impl Window2dSession {
+    /// Read only the latest successful tick (or the initial state). Rendering
+    /// must not depend on recording, the error's staged data or a world view.
+    pub(super) fn expand_fixed_labels(&self, text: &mut String) {
+        const PREFIX: &str = "{fixed.";
+        let Some(fixed) = &self.fixed else { return };
+        let mut cursor = 0;
+        while let Some(offset) = text[cursor..].find(PREFIX) {
+            let start = cursor + offset;
+            let key_start = start + PREFIX.len();
+            let Some(len) = text[key_start..].find(['{', '}']) else {
+                break;
+            };
+            let end = key_start + len;
+            // Leave malformed tokens literal and resume at the next token.
+            if len == 0 || text.as_bytes()[end] == b'{' {
+                cursor = end;
+                continue;
+            }
+            let key = &text[key_start..end];
+            let value = fixed.state.get(key).map(i32::to_string).unwrap_or_default();
+            text.replace_range(start..=end, &value);
+            cursor = start + value.len();
+        }
+    }
+
     pub(super) fn world_visuals(&self) -> Option<(
         &super::WorldDisplayConfig,
         [i32; 2],

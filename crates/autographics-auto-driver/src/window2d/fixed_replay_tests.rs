@@ -479,6 +479,103 @@ fn start() -> Window2dSession {
 }
 
 #[test]
+fn fixed_labels_keep_kv_and_legacy_text_independent() {
+    let fixed = load(
+        |p| {
+            p["simulation"]["initial"] = json!({"q": -3, "ore.铁": 0});
+            p["initial_kv"] = json!({"q": "7", "literal": "{fixed.q}"});
+        },
+        SCRIPT,
+    )
+    .unwrap();
+    assert_eq!(
+        fixed.expand_ui_template("数 {fixed.q}/{kv.q} {fixed.ore.铁}[{fixed.missing}]{kv.literal}"),
+        "数 -3/7 0[]{fixed.q}"
+    );
+    assert_eq!(
+        fixed.expand_ui_template("{fixed.}{fixed.bad{fixed.q}{fixed.q}{fixed.incomplete"),
+        "{fixed.}{fixed.bad-3-3{fixed.incomplete"
+    );
+    let legacy = load(
+        |p| {
+            let object = p.as_object_mut().unwrap();
+            object.remove("simulation");
+            object.remove("auto_scripts");
+            object.insert("initial_kv".into(), json!({"q": "regular"}));
+        },
+        SCRIPT,
+    )
+    .unwrap();
+    assert_eq!(
+        legacy.expand_ui_template("{fixed.q}/{kv.q}"),
+        "{fixed.q}/regular"
+    );
+}
+
+#[test]
+fn fixed_labels_read_commits_across_pause_replay_and_reset() {
+    let new_session = || {
+        load(|p| p["simulation"]["initial"] = json!({"q": 4}), SCRIPT).unwrap()
+    };
+    let mut s = new_session();
+    s.run_fixed_action(&A::Pause).unwrap();
+    s.run_fixed_action(&cmd(1, 1, "add2")).unwrap();
+    s.feed_fixed(Duration::from_secs(1)).unwrap();
+    assert_eq!(s.expand_ui_template("{fixed.q}"), "4");
+    s.run_fixed_action(&A::SingleStep).unwrap();
+    let before = s.fixed_report().unwrap();
+    assert_eq!(s.expand_ui_template("{fixed.q}"), "7");
+    let after = s.fixed_report().unwrap();
+    assert_eq!(before.recording, after.recording);
+    assert_eq!(before.trace, after.trace);
+    assert_eq!((after.tick, after.paused, after.state["q"]), (1, true, 7));
+    let mut playback = new_session();
+    playback.replay_fixed(after.recording).unwrap();
+    assert_eq!(playback.expand_ui_template("{fixed.q}"), "7");
+    s.run_fixed_action(&A::ResetSession).unwrap();
+    assert_eq!(s.expand_ui_template("{fixed.q}"), "4");
+}
+
+#[test]
+fn fixed_labels_exclude_failed_batch_writes() {
+    let mut s = probe();
+    s.run_fixed_action(&A::AdvanceTicks { steps: 1 }).unwrap();
+    s.run_fixed_action(&cmd(1, 2, "add2")).unwrap();
+    // The next command lacks the argument required by the Auto hook.
+    s.run_fixed_action(&cmd(2, 2, "delta")).unwrap();
+    assert!(s.feed_fixed(Duration::from_nanos(NS)).is_err());
+    let report = s.fixed_report().unwrap();
+    assert_eq!(report.error.unwrap().staged["q"], 3);
+    assert_eq!((report.tick, report.state["q"]), (1, 1));
+    assert_eq!(s.expand_ui_template("{fixed.q}"), "1");
+    s.run_fixed_action(&A::ResetSession).unwrap();
+    assert_eq!(s.expand_ui_template("[{fixed.q}]"), "[]");
+}
+
+#[test]
+fn fixed_labels_capped_frame_matches_single_steps_without_trace() {
+    let mut live = probe();
+    live.set_fixed_diagnostics(false, false);
+    live.feed_fixed(Duration::from_nanos(10 * NS)).unwrap();
+    let report = live.fixed_report().unwrap();
+    assert_eq!((report.tick, report.dropped_ns), (4, u128::from(6 * NS)));
+    assert!(report.trace.is_empty());
+    let mut reference = probe();
+    reference.run_fixed_action(&A::Pause).unwrap();
+    for expected in 1..=4 {
+        reference.run_fixed_action(&A::SingleStep).unwrap();
+        assert_eq!(
+            reference.expand_ui_template("{fixed.q}"),
+            expected.to_string()
+        );
+    }
+    assert_eq!(
+        live.expand_ui_template("{fixed.q}"),
+        reference.expand_ui_template("{fixed.q}")
+    );
+}
+
+#[test]
 fn fixed_replay_schema() {
     let bad = |change: fn(&mut Value), why: &str| {
         let err = load(change, SCRIPT)

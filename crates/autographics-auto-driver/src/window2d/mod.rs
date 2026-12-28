@@ -3203,6 +3203,8 @@ impl Window2dSession {
             let pat = format!("{{inv:{item_id}}}");
             s = s.replace(&pat, &qty.to_string());
         }
+        // KV strings are data: never interpret their contents as fixed bindings.
+        self.expand_fixed_labels(&mut s);
         let mut cursor = 0usize;
         while let Some(rel) = s[cursor..].find("{kv.") {
             let start = cursor + rel;
