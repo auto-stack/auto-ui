@@ -39,6 +39,8 @@
 
 `rejected`（退出 2）、`failed`（退出 3）、`stale`（退出 4）转成 `source.session.checked-<status>: <code> <stage> [@模块[起..止]]: <消息>`；生产方未定位时写 `(unlocated)`，不从消息文本猜位置。工具无法启动、stdout 不是 JSON 或没有状态时为 `checked-producer-missing` / `checked-producer-failed`。
 
+> **清单篡改前移拒控（PLAN-1482 / UI-298 SD-298-03）**：预期身份与未篡改制备目录不符时，仍在请求层以 `source.session.checked-rejected`（含 `identity`）拒绝；若 `compile.manifest` 被篡改导致制备身份剥离或冲突，`m4-checked-events` 在准备校验处提前拒绝并透传 `source.session.checked-failed: producer-manifest-refused producer (unlocated): ... identity`，两者均为 fail-closed 零降级。
+
 接受的 `CheckedComponent` 保存消息变体（名、模块、作者文件内半开字节范围）与按序载荷槽（声明类型、模块、范围），以及有处理器的消息名。当前声明槽类型为 `int`、`str`、`bool`。
 
 ## 带参发送的入队前检查

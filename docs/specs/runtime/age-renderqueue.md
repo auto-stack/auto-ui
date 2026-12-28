@@ -34,3 +34,10 @@ python "$fixture/verify_rq.py" compare evidence/direct evidence/rq
 ```
 
 对照要求 AV 相机状态、归一化命令、3D 与整帧 GPU 目标及两张前台客户区截图一致。Windows 11 验收仅在测试窗口关闭 DWM 圆角，避免截图采样窗后桌面，客户区对照逐像素比较。断开输入回传和阻止相机重放是分别运行的负控。真实 Windows 验收结果、支持边界和证据版本记在 PLAN-169。
+
+## 显式 AACE 双轨入口与见证（UI-298 SD-298-01，2026-12-28）
+
+- **默认 RACE 不变**：`direct`、`client`、`legacy-ui` 省略 `--ace-impl` 或传入 `--ace-impl=rust`（且不带 `--aace-*`）时，保持 `CameraSample::open`（`event_backend = "race/ace-av"`、`m4ce_witness = false`），零 AACE 探测。
+- **显式 AACE（`M4CE/1`）**：`direct` 与 `client` 支持 `--ace-impl=auto` 配合 `--aace-tool <abs>`、`--aace-gen1 <abs>`、`--aace-state-root <abs>` 及 `--aace-identity <abs-json>`（或成对 `--aace-package-id <64hex>` + `--aace-compiler-id <64hex>`），可选 `--aace-timeout-ms <ms>`（`1..=300000`）。任意缺失、相对路径、冲突、未知参数、篡改 `compile.manifest` 或错身份均在建窗/建管前 fail-closed 退出，零静默回落。
+- **受检派发与见证**：显式 AACE 路径通过 `AgeSession::open_lighting_env_modules` + `attach_checked(Box::new(M4CheckedEvents::...))` 绑定 `m4ce-event/1`，点击事件经 `send_args_with_ticket(ticket, 0, &msg, &[])` 校验并派发；`application-*.json` 写入 `event_backend = "aace-checked/ace-av"`、`m4ce_witness = true`、`producer_identity`、`checked_component`、`checked_body_generation` 与 `dispatched_events`。
+- **M8.5 边界声明**：场景观察 `CameraSample::projection`（`observe_lighting_env`）继续复用当前受检 `AgeSession` 运行时（不新增 M8.5 跨仓 ABC/ABI 协议），完整照明环境 ABC 执行归 M9+。

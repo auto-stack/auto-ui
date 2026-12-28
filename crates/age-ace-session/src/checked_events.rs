@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-use crate::{CheckedComponent, CheckedEventSource, CheckedMessage, CheckedScope, CheckedSlot};
+use super::{CheckedComponent, CheckedEventSource, CheckedMessage, CheckedScope, CheckedSlot};
 
 pub const PROTOCOL: &str = "M4CE/1";
 pub const CHECKER: &str = "m4ce-event/1";

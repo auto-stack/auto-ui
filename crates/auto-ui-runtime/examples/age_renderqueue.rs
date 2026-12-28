@@ -17,8 +17,9 @@ use auto_ui_runtime::ui::desktop_protocol::{
     transport::PipeClaim,
 };
 use auto_ui_runtime::ui::{Component, View};
+use autographics_auto_driver::age_session::checked_events::CheckedIdentity;
 use autographics_auto_driver::camera_sample::{
-    CameraSample, SCENE_OFFSET, SCENE_SIZE, WINDOW_SIZE,
+    CameraAaceConfig, CameraSample, SCENE_OFFSET, SCENE_SIZE, WINDOW_SIZE,
 };
 use winit::{
     application::ApplicationHandler,
@@ -46,8 +47,16 @@ impl std::fmt::Debug for CameraComponent {
 }
 
 impl CameraComponent {
-    fn open(source: &Path, state: PathBuf) -> Result<Self, String> {
-        let app = CameraSample::open(std::fs::read_to_string(source).map_err(|e| e.to_string())?)?;
+    fn open(
+        source: &Path,
+        state: PathBuf,
+        aace: Option<CameraAaceConfig>,
+    ) -> Result<Self, String> {
+        let text = std::fs::read_to_string(source).map_err(|e| e.to_string())?;
+        let app = match aace {
+            None => CameraSample::open(text)?,
+            Some(cfg) => CameraSample::open_checked_aace(text, cfg)?,
+        };
         let projected = app.projection()?;
         let [mesh] = projected.model.meshes.as_slice() else {
             return Err("expected one AGE mesh".into());
@@ -85,16 +94,18 @@ impl CameraComponent {
     }
 
     fn record_state(&self) -> Result<(), String> {
-        let state = serde_json::json!({
-            "pid": std::process::id(),
-            "pose": self.app.pose()?,
-            "camera": self.scene.view_projection,
-        });
+        let pose = self.app.pose()?;
+        let mut map = serde_json::Map::new();
+        map.insert("pid".into(), serde_json::json!(std::process::id()));
+        map.insert("pose".into(), serde_json::json!(pose));
+        map.insert(
+            "camera".into(),
+            serde_json::json!(self.scene.view_projection),
+        );
+        self.app.witness().to_json_fields(&mut map);
         write_json(
-            &self
-                .state
-                .join(format!("application-{}.json", self.app.pose()?)),
-            &state,
+            &self.state.join(format!("application-{pose}.json")),
+            &serde_json::Value::Object(map),
         )
     }
 
@@ -131,8 +142,12 @@ impl Component for CameraComponent {
 
 type CameraClient = RenderClient<CameraComponent>;
 
-fn client(source: &Path, report: &Path) -> Result<CameraClient, String> {
-    let app = CameraComponent::open(source, report.to_owned())?;
+fn client(
+    source: &Path,
+    report: &Path,
+    aace: Option<CameraAaceConfig>,
+) -> Result<CameraClient, String> {
+    let app = CameraComponent::open(source, report.to_owned(), aace)?;
     let ui = HeadlessFrameSource::new(app, WINDOW_SIZE[0], WINDOW_SIZE[1])
         .with_iced_view(CameraComponent::iced_view, iced::Theme::Light);
     Ok(RenderClient::new(ui, |component| &component.scene))
@@ -181,8 +196,13 @@ fn run_pipe<S: FrameSource>(
     Ok(pump.run())
 }
 
-fn run_client(source: &Path, report: &Path, pipe: &str) -> Result<(), String> {
-    let (exit, client) = run_pipe(client(source, report)?, pipe, true)?;
+fn run_client(
+    source: &Path,
+    report: &Path,
+    pipe: &str,
+    aace: Option<CameraAaceConfig>,
+) -> Result<(), String> {
+    let (exit, client) = run_pipe(client(source, report, aace)?, pipe, true)?;
     if let Some(error) = &client.component().error {
         return Err(error.clone());
     }
@@ -484,6 +504,7 @@ impl ApplicationHandler for Runner {
             WindowEvent::CursorMoved { position, .. } => {
                 let point = position.to_logical::<f32>(live.window.scale_factor());
                 live.cursor = [point.x, point.y];
+                diag_window_event(&format!("WINIT CursorMoved ({}, {})", point.x, point.y));
                 self.input(|wid| InputMsg::PointerMoved {
                     wid,
                     x: point.x,
@@ -492,28 +513,33 @@ impl ApplicationHandler for Runner {
             }
             WindowEvent::MouseInput {
                 state,
-                button: WinitButton::Left,
+                button,
                 ..
             } => {
                 let [x, y] = live.cursor;
-                self.input(|wid| match state {
-                    ElementState::Pressed => InputMsg::PointerPressed {
-                        wid,
-                        button: MouseButton::Left,
-                        x,
-                        y,
-                        modifiers: 0,
-                    },
-                    ElementState::Released => InputMsg::PointerReleased {
-                        wid,
-                        button: MouseButton::Left,
-                        x,
-                        y,
-                        modifiers: 0,
-                    },
-                });
+                diag_window_event(&format!("WINIT MouseInput {state:?} {button:?} at ({x}, {y})"));
+                if button == WinitButton::Left {
+                    self.input(|wid| match state {
+                        ElementState::Pressed => InputMsg::PointerPressed {
+                            wid,
+                            button: MouseButton::Left,
+                            x,
+                            y,
+                            modifiers: 0,
+                        },
+                        ElementState::Released => InputMsg::PointerReleased {
+                            wid,
+                            button: MouseButton::Left,
+                            x,
+                            y,
+                            modifiers: 0,
+                        },
+                    });
+                }
             }
-            WindowEvent::Focused(focused) => match &mut self.route {
+            WindowEvent::Focused(focused) => {
+                diag_window_event(&format!("WINIT Focused({focused})"));
+                match &mut self.route {
                 Route::Direct { client, .. } => {
                     client.on_control(&ControlMsg::Focus { wid: 1, focused })
                 }
@@ -524,7 +550,8 @@ impl ApplicationHandler for Runner {
                     client.forward_focus(focused);
                 }
                 _ => {}
-            },
+                }
+            }
             _ => {}
         }
     }
@@ -542,10 +569,139 @@ impl ApplicationHandler for Runner {
     }
 }
 
+fn diag_window_event(line: &str) {
+    let Ok(path) = std::env::var("AUTO_PLAN060_DIAG") else {
+        return;
+    };
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let stage = path.with_extension("tmp");
     std::fs::write(&stage, value.to_string()).map_err(|e| e.to_string())?;
     std::fs::rename(&stage, path).map_err(|e| e.to_string())
+}
+
+fn parse_camera_aace_options(options: &[String]) -> Result<Option<CameraAaceConfig>, String> {
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let mut impl_choice: Option<String> = None;
+    let mut tool: Option<PathBuf> = None;
+    let mut gen1: Option<PathBuf> = None;
+    let mut state_root: Option<PathBuf> = None;
+    let mut identity_file: Option<PathBuf> = None;
+    let mut package_id: Option<String> = None;
+    let mut compiler_id: Option<String> = None;
+    let mut timeout_ms: Option<u64> = None;
+
+    let mut i = 0usize;
+    while i < options.len() {
+        let arg = &options[i];
+        let take_value = |idx: &mut usize, flag: &str| -> Result<String, String> {
+            *idx += 1;
+            options
+                .get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("aace.camera/missing-value: {flag} requires a value"))
+        };
+        if let Some(val) = arg.strip_prefix("--ace-impl=") {
+            if impl_choice.is_some() {
+                return Err("aace.camera/duplicate-flag: --ace-impl".into());
+            }
+            impl_choice = Some(val.to_owned());
+        } else {
+            match arg.as_str() {
+                "--ace-impl" => {
+                    if impl_choice.is_some() {
+                        return Err("aace.camera/duplicate-flag: --ace-impl".into());
+                    }
+                    impl_choice = Some(take_value(&mut i, "--ace-impl")?);
+                }
+                "--aace-tool" => tool = Some(PathBuf::from(take_value(&mut i, "--aace-tool")?)),
+                "--aace-gen1" => gen1 = Some(PathBuf::from(take_value(&mut i, "--aace-gen1")?)),
+                "--aace-state-root" => {
+                    state_root = Some(PathBuf::from(take_value(&mut i, "--aace-state-root")?))
+                }
+                "--aace-identity" => {
+                    identity_file = Some(PathBuf::from(take_value(&mut i, "--aace-identity")?))
+                }
+                "--aace-package-id" => {
+                    package_id = Some(take_value(&mut i, "--aace-package-id")?)
+                }
+                "--aace-compiler-id" => {
+                    compiler_id = Some(take_value(&mut i, "--aace-compiler-id")?)
+                }
+                "--aace-timeout-ms" => {
+                    let raw = take_value(&mut i, "--aace-timeout-ms")?;
+                    timeout_ms = Some(
+                        raw.parse::<u64>()
+                            .map_err(|_| format!("aace.camera/invalid-timeout: {raw}"))?,
+                    );
+                }
+                other => return Err(format!("aace.camera/unknown-option: {other}")),
+            }
+        }
+        i += 1;
+    }
+
+    let has_aace_flags = tool.is_some()
+        || gen1.is_some()
+        || state_root.is_some()
+        || identity_file.is_some()
+        || package_id.is_some()
+        || compiler_id.is_some()
+        || timeout_ms.is_some();
+
+    match impl_choice.as_deref() {
+        None | Some("rust") => {
+            if has_aace_flags {
+                return Err(
+                    "aace.camera/conflict: --aace-* options require --ace-impl=auto".into(),
+                );
+            }
+            Ok(None)
+        }
+        Some("auto") => {
+            let tool = tool.ok_or("aace.camera/incomplete: --aace-tool is required")?;
+            let gen1 = gen1.ok_or("aace.camera/incomplete: --aace-gen1 is required")?;
+            let state_root =
+                state_root.ok_or("aace.camera/incomplete: --aace-state-root is required")?;
+            let identity = match (identity_file, package_id, compiler_id) {
+                (Some(file), None, None) => CheckedIdentity::read_file(&file)?,
+                (None, Some(package), Some(compiler)) => CheckedIdentity { compiler, package },
+                (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+                    return Err(
+                        "aace.camera/conflict: use either --aace-identity or --aace-package-id/--aace-compiler-id"
+                            .into(),
+                    );
+                }
+                _ => {
+                    return Err(
+                        "aace.camera/incomplete: provide --aace-identity or both --aace-package-id and --aace-compiler-id"
+                            .into(),
+                    );
+                }
+            };
+            let cfg = CameraAaceConfig {
+                tool,
+                gen1,
+                state_root,
+                identity,
+                timeout_ms: timeout_ms.unwrap_or(10_000),
+            };
+            cfg.validate()?;
+            Ok(Some(cfg))
+        }
+        Some(other) => Err(format!("aace.camera/invalid-impl: {other}")),
+    }
 }
 
 fn main() -> Result<(), String> {
@@ -553,20 +709,22 @@ fn main() -> Result<(), String> {
     let (route, report) = match args.as_slice() {
         [mode, pipe] if mode == "legacy-host" => return rqhost::run_daemon(pipe),
         [mode, source, report, pipe] if mode == "legacy-ui" => {
-            let app = CameraComponent::open(Path::new(source), PathBuf::from(report))?;
+            let app = CameraComponent::open(Path::new(source), PathBuf::from(report), None)?;
             let ui = HeadlessFrameSource::new(app, WINDOW_SIZE[0], WINDOW_SIZE[1])
                 .with_iced_view(CameraComponent::iced_view, iced::Theme::Light);
             let (exit, _) = run_pipe(ui, pipe, false)?;
             return if exit == ClientExit::Closed { Ok(()) } else { Err(format!("legacy UI exit {exit:?}")) };
         }
-        [mode, source, report, pipe] if mode == "client" => {
-            return run_client(Path::new(source), Path::new(report), pipe);
+        [mode, source, report, pipe, options @ ..] if mode == "client" => {
+            let aace = parse_camera_aace_options(options)?;
+            return run_client(Path::new(source), Path::new(report), pipe, aace);
         }
-        [mode, source, report] if mode == "direct" => {
+        [mode, source, report, options @ ..] if mode == "direct" => {
+            let aace = parse_camera_aace_options(options)?;
             let mut store = SurfaceStore::new();
             store.set_capabilities(capabilities());
             let surface = store.alloc(WINDOW_SIZE[0], WINDOW_SIZE[1]);
-            (Route::Direct { client: client(Path::new(source), Path::new(report))?, store, surface }, report)
+            (Route::Direct { client: client(Path::new(source), Path::new(report), aace)?, store, surface }, report)
         }
         [mode, pipe, report, options @ ..] if mode == "host" => {
             let control = match options {
@@ -578,7 +736,7 @@ fn main() -> Result<(), String> {
             let (serve, claim) = RqServe::start(pipe).map_err(|e| format!("{e:?}"))?;
             (Route::Rq { pipe: pipe.clone(), serve, _claim: claim, ids: RqIds::default(), client: None, close_by: None, control }, report)
         }
-        _ => return Err("usage: age_renderqueue direct <source> <report-dir> | host <pipe> <report-dir> | client <source> <report-dir> <pipe>".into()),
+        _ => return Err("usage: age_renderqueue direct <source> <report-dir> [aace-opts] | host <pipe> <report-dir> | client <source> <report-dir> <pipe> [aace-opts]".into()),
     };
     let mut runner = Runner {
         route,

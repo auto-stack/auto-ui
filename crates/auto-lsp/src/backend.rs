@@ -276,10 +276,12 @@ impl Backend {
     ) -> Option<workspace::WorkspaceState> {
         let resolver = self.resolver.read().await.clone()?;
         let document_path = document_uri_to_path(uri)?;
-        Some(workspace::build_workspace_state(
+        let workspace_root = self.workspace_root.read().await.clone();
+        Some(workspace::build_workspace_state_in_root(
             content,
             &document_path,
             &resolver,
+            workspace_root.as_deref(),
         ))
     }
 }

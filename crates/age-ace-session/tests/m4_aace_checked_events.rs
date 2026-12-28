@@ -97,16 +97,26 @@ impl Producer {
             },
         )
     }
-    /// Gen1 目录的硬链接副本（不是软链接），供篡改与禁用。
+    /// Gen1 目录的独立副本（优先硬链接、跨盘回退复制，绝不用软链接），供篡改与禁用。
     fn gen1_copy(&self, name: &str) -> PathBuf {
+        fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
+            std::fs::create_dir_all(dst).unwrap();
+            for entry in std::fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let from = entry.path();
+                let to = dst.join(entry.file_name());
+                let ty = entry.file_type().unwrap();
+                if ty.is_dir() {
+                    copy_tree(&from, &to);
+                } else {
+                    if std::fs::hard_link(&from, &to).is_err() {
+                        std::fs::copy(&from, &to).unwrap();
+                    }
+                }
+            }
+        }
         let copy = self.scratch.join(name);
-        let status = std::process::Command::new("cp")
-            .arg("-al")
-            .arg(&self.gen1)
-            .arg(&copy)
-            .status()
-            .expect("cp -al");
-        assert!(status.success(), "hardlink copy of the Gen1 directory");
+        copy_tree(&self.gen1, &copy);
         copy
     }
 }
@@ -203,7 +213,9 @@ fn ui290_v01_wrong_producer_identity_or_tampered_package_is_refused() {
                 .err()
                 .unwrap();
             let text = err.join("\n");
-            assert!(text.contains("source.session.checked-rejected"), "{text}");
+            // PLAN-1482: 篡改 compile.manifest 在生产方准备清单校验处提前拒绝。
+            assert!(text.contains("source.session.checked-failed"), "{text}");
+            assert!(text.contains("producer-manifest-refused"), "{text}");
             assert!(text.contains("identity"), "{text}");
         },
     );

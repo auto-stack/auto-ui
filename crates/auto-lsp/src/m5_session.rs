@@ -1693,10 +1693,17 @@ mod tests {
     #[test]
     fn selection_parses_disabled_valid_invalid_and_mutual_exclusion() {
         let id = hex64("fe-m5");
+        let abs_root = std::env::temp_dir().join("ui-294-sel");
+        let abs_tool = abs_root.join("m5-project-session");
+        let abs_tool_s = abs_tool.to_string_lossy().into_owned();
+        let abs_fe = abs_root.join("fe");
+        let abs_fe_s = abs_fe.to_string_lossy().into_owned();
+        let abs_m4 = abs_root.join("m4");
+        let abs_fe4 = abs_root.join("fe4");
         assert!(M5Selection::from_lookup(map_lookup(&[])).is_disabled());
 
         // Missing fields
-        match M5Selection::from_lookup(map_lookup(&[(ENV_TOOL, "/abs/m5-project-session")])) {
+        match M5Selection::from_lookup(map_lookup(&[(ENV_TOOL, abs_tool_s.as_str())])) {
             M5Selection::Invalid(err) => assert_eq!(err.code, "m5.config/incomplete"),
             other => panic!("expected incomplete error, got {other:?}"),
         }
@@ -1704,7 +1711,7 @@ mod tests {
         // Relative tool path
         match M5Selection::from_lookup(map_lookup(&[
             (ENV_TOOL, "rel/m5-project-session"),
-            (ENV_FRONTEND, "/abs/fe"),
+            (ENV_FRONTEND, abs_fe_s.as_str()),
             (ENV_IDENTITY, &id),
             (ENV_CONFIG, "rules-v1"),
         ])) {
@@ -1714,8 +1721,8 @@ mod tests {
 
         // Bad identity
         match M5Selection::from_lookup(map_lookup(&[
-            (ENV_TOOL, "/abs/m5-project-session"),
-            (ENV_FRONTEND, "/abs/fe"),
+            (ENV_TOOL, abs_tool_s.as_str()),
+            (ENV_FRONTEND, abs_fe_s.as_str()),
             (ENV_IDENTITY, "NOT_HEX_64"),
             (ENV_CONFIG, "rules-v1"),
         ])) {
@@ -1725,8 +1732,8 @@ mod tests {
 
         // Bad timeout
         match M5Selection::from_lookup(map_lookup(&[
-            (ENV_TOOL, "/abs/m5-project-session"),
-            (ENV_FRONTEND, "/abs/fe"),
+            (ENV_TOOL, abs_tool_s.as_str()),
+            (ENV_FRONTEND, abs_fe_s.as_str()),
             (ENV_IDENTITY, &id),
             (ENV_CONFIG, "rules-v1"),
             (ENV_TIMEOUT_MS, "999999"),
@@ -1737,8 +1744,8 @@ mod tests {
 
         // Valid M5 config
         let enabled = M5Selection::from_lookup(map_lookup(&[
-            (ENV_TOOL, "/abs/m5-project-session"),
-            (ENV_FRONTEND, "/abs/fe"),
+            (ENV_TOOL, abs_tool_s.as_str()),
+            (ENV_FRONTEND, abs_fe_s.as_str()),
             (ENV_IDENTITY, &id),
             (ENV_CONFIG, "rules-v1"),
             (ENV_TIMEOUT_MS, "8000"),
@@ -1757,8 +1764,8 @@ mod tests {
             other => panic!("expected Conflict, got {other:?}"),
         }
         let m4_enabled = M4Selection::Enabled(Arc::new(M4Config {
-            tool: PathBuf::from("/abs/m4"),
-            frontend: PathBuf::from("/abs/fe4"),
+            tool: abs_m4,
+            frontend: abs_fe4,
             expected_identity: id.clone(),
             config: "rules-v1".into(),
             snap_root: None,

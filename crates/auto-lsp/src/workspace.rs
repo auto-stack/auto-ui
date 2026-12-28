@@ -26,6 +26,17 @@ pub fn build_workspace_state(
     document_path: &Path,
     resolver: &FilesystemResolver,
 ) -> WorkspaceState {
+    build_workspace_state_in_root(content, document_path, resolver, None)
+}
+
+/// Build workspace state scoped to an explicit `workspace_root` so synthetic
+/// package prefixes (e.g. `use ws.util.hello`) only match the actual root.
+pub fn build_workspace_state_in_root(
+    content: &str,
+    document_path: &Path,
+    resolver: &FilesystemResolver,
+    workspace_root: Option<&Path>,
+) -> WorkspaceState {
     let mut workspace_db = Database::new();
     let mut workspace_store = TypeStore::new();
 
@@ -51,7 +62,8 @@ pub fn build_workspace_state(
             }
 
             // Resolve module path to file path
-            let resolved = resolve_use_statement(resolver, &use_stmt.module, document_path);
+            let resolved =
+                resolve_use_statement(resolver, &use_stmt.module, document_path, workspace_root);
 
             if let Some(module_file_path) = resolved {
                 if let Ok(module_source) = std::fs::read_to_string(&module_file_path) {
@@ -92,41 +104,74 @@ fn register_ast_symbols(ast: &auto_ui_dialect::ir::Code, store: &mut TypeStore) 
     }
 }
 
-/// Resolve a use statement module string to a file path
+/// Resolve a use statement module string to a file path.
+///
+/// Supports both module imports (`use util`, `use pac.lib.util`) and
+/// single-item dotted imports (`use util.hello`, `use ws.util.hello`) where
+/// the trailing segment names a symbol inside the parent module and the
+/// leading segment may name the current workspace package.
 fn resolve_use_statement(
     resolver: &FilesystemResolver,
     module: &str,
     current_file: &Path,
+    workspace_root: Option<&Path>,
 ) -> Option<PathBuf> {
     // Handle std.* imports using the legacy resolve method
     if module.starts_with("std.") {
         return resolver.resolve(module).ok();
     }
 
+    let try_local_or_parent = |segments: &[AutoStr], make: fn(Vec<AutoStr>) -> ModulePath| -> Option<PathBuf> {
+        let exact = make(segments.to_vec());
+        if let Ok(path) = resolver.resolve_with_prefix(&exact, current_file.to_path_buf()) {
+            return Some(path);
+        }
+        // Single-item dotted import (`use util.hello` / `use pac.util.hello`):
+        // retry without the trailing symbol segment.
+        if segments.len() >= 2 {
+            let parent = make(segments[..segments.len() - 1].to_vec());
+            if let Ok(path) = resolver.resolve_with_prefix(&parent, current_file.to_path_buf()) {
+                return Some(path);
+            }
+        }
+        None
+    };
+
     // Handle pac.* imports
     if let Some(rest) = module.strip_prefix("pac.") {
         let segments: Vec<AutoStr> = rest.split('.').map(AutoStr::from).collect();
-        let module_path = ModulePath::pac(segments);
-        return resolver
-            .resolve_with_prefix(&module_path, current_file.to_path_buf())
-            .ok();
+        return try_local_or_parent(&segments, ModulePath::pac);
     }
 
     // Handle super.* imports
     if let Some(rest) = module.strip_prefix("super.") {
         let segments: Vec<AutoStr> = rest.split('.').map(AutoStr::from).collect();
-        let module_path = ModulePath::super_path(segments);
-        return resolver
-            .resolve_with_prefix(&module_path, current_file.to_path_buf())
-            .ok();
+        return try_local_or_parent(&segments, ModulePath::super_path);
     }
 
     // Handle local imports (no prefix)
     let segments: Vec<AutoStr> = module.split('.').map(AutoStr::from).collect();
-    let module_path = ModulePath::local(segments);
-    resolver
-        .resolve_with_prefix(&module_path, current_file.to_path_buf())
-        .ok()
+    if let Some(path) = try_local_or_parent(&segments, ModulePath::local) {
+        return Some(path);
+    }
+
+    // Handle synthetic/workspace-package qualified imports (`use ws.util.hello`,
+    // `use mypkg.lib.util`) by stripping the leading segment when it matches
+    // the workspace root directory's raw or sanitized synthetic package name.
+    if segments.len() >= 2 {
+        let first = segments[0].as_str();
+        let pkg_dir = workspace_root.or_else(|| current_file.parent());
+        if let Some(dir) = pkg_dir {
+            let raw = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !raw.is_empty()
+                && (raw == first || crate::diagnostics::synthetic_package(Some(dir)) == first)
+            {
+                return try_local_or_parent(&segments[1..], ModulePath::local);
+            }
+        }
+    }
+
+    None
 }
 
 /// Workspace state containing merged symbols from all resolved modules
@@ -159,4 +204,62 @@ fn find_std_root(workspace_root: &Path) -> PathBuf {
 
     // Fallback: just return workspace root
     workspace_root.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_ws(label: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!(
+            "auto-lsp-ws-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = base.join("ws");
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(root.join("util.at"), "pub fn hello() int { return 1 }\n").unwrap();
+        std::fs::write(root.join("lib").join("util.at"), "fn hello() int { return 1 }\n").unwrap();
+        (base, root)
+    }
+
+    #[test]
+    fn resolve_use_supports_dotted_direct_and_rejects_unrelated_prefix() {
+        let (base, root) = temp_ws("resolve");
+        let main_path = root.join("main.at");
+        let resolver = create_resolver(&root);
+        let want_util = root.join("util.at");
+        let want_lib = root.join("lib").join("util.at");
+
+        assert_eq!(
+            resolve_use_statement(&resolver, "util.hello", &main_path, Some(&root)),
+            Some(want_util.clone())
+        );
+        assert_eq!(
+            resolve_use_statement(&resolver, "ws.util.hello", &main_path, Some(&root)),
+            Some(want_util.clone())
+        );
+        assert_eq!(
+            resolve_use_statement(&resolver, "util", &main_path, Some(&root)),
+            Some(want_util.clone())
+        );
+        assert_eq!(
+            resolve_use_statement(&resolver, "pac.util", &main_path, Some(&root)),
+            Some(want_util)
+        );
+        assert_eq!(
+            resolve_use_statement(&resolver, "pac.lib.util", &main_path, Some(&root)),
+            Some(want_lib)
+        );
+        // Unrelated package prefix must not be stripped blindly.
+        assert_eq!(
+            resolve_use_statement(&resolver, "otherpkg.util.hello", &main_path, Some(&root)),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
