@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-298
-status: drafting
+status: executing
 feature_name: m85-windows-desktop-dual-track-and-ide-diagnostics
 author: [Antigravity]
 created_at: 2026-12-28
@@ -13,7 +13,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/runtime, auto-ui/lsp, auto-ui/age]
-current_step: 0
+current_step: 1
 total_steps: 7
 ---
 
