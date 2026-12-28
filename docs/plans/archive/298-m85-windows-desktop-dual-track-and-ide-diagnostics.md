@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-298
-status: execution_done
+status: archived
 feature_name: m85-windows-desktop-dual-track-and-ide-diagnostics
 author: [Antigravity]
 created_at: 2026-12-28
@@ -9,11 +9,11 @@ plan_revision: 2
 priority: P0
 milestone: v0.6-M8.5
 depends_on: [PLAN-169, PLAN-290, PLAN-294, PLAN-295]
-supersedes_spec_components: []
+supersedes_spec_components: [docs/specs/runtime/age-renderqueue.md, docs/specs/runtime/aace-lsp-diagnostics.md, docs/specs/runtime/age-checked-events.md]
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/runtime, auto-ui/lsp, auto-ui/age]
-current_step: 5
+current_step: 7
 total_steps: 7
 ---
 
@@ -144,8 +144,8 @@ total_steps: 7
 - [x] T-03（work，依赖 T-02，V-02 / AC-02）已完成 D2 `CameraAaceConfig`、`CameraWitness`、`CameraSample::open_checked_aace`（`M4CE/1` + `send_args_with_ticket`）与 `age_renderqueue` 显式 CLI；AACE `direct`/`rq` 与 RACE 对照均 `pixel_diff=0`、6/6 负控 fail-closed。
 - [x] T-04（work，依赖 T-01，V-03 / AC-03）已修复 `workspace.rs`（`direct`/`dotted` 符号解析 + `workspace_root` 限定）与 `m5_session.rs` 跨平台测试路径；`auto-lsp --lib` 25/25、集成 12/12、7×2 矩阵 `direct`/`dotted`/`flat-m5ps`/`cross`/`nested`/`disconnect` 全过，`r-pac`/`flat-race` 如实记入 `SD-298-02`。
 - [x] T-05（work，依赖 T-01，V-04、V-05 / AC-04、AC-05）已对齐 `ui290_v01`（`producer-manifest-refused`）与跨盘 `gen1_copy`；`UI-290` 10/10、`UI-295` 8/8、默认 `age-ace-session` 79/79、`UI-291` 10/10、`UI-296` 8/8、`auto-ui-tools default_` 2/2、`plan169_age_renderqueue` 3/3 全过。
-- [ ] T-06（review，依赖 T-02～T-05，V-01～V-06 / AC-01～AC-05）独立复审 diff、负控有效性、警告与 `SD-298-01..03`，并在 Spark 隔离 detached worktree 补跑非 Windows 受影响套件。
-- [ ] T-07（merge，依赖 T-06，V-06 / AC-06）合入 `auto-ui/master`，推送并归档本计划（`docs/plans/archive/`），按守卫清理 worktree 与临时材料，向 `PLAN-1526` 提供正式提交 SHA 与复验说明。
+- [x] T-06（review，依赖 T-02～T-05，V-01～V-06 / AC-01～AC-05）已完成独立 diff 复审（补强 `--aace-identity` 绝对路径校验 `4dc5bf427`），验证 `SD-298-01..03`、7/7 负控与零新增警告，并在 Spark ARM64 隔离工作树（同版 `auto-lang@8fdf05c4f1`）复跑 `age-ace-session` 默认 79/79 与 `auto-lsp --lib` 27/29（`leftover_worktrees=0`）。
+- [x] T-07（merge，依赖 T-06，V-06 / AC-06）已 fast-forward 合入 `auto-ui/master`（实现提交 `fb2de6eb6`、`4dc5bf427`），归档至 `docs/plans/archive/` 并删除临时远端分支 `plan-298-dev`；Windows 专树与材料目录经 `wt-guard.ps1` 检查后清理。
 
 ## 9. 复审记录
 
@@ -159,6 +159,12 @@ total_steps: 7
   - **D3 / V-03**：`workspace.rs` + `backend.rs` 新增 `build_workspace_state_in_root` 与单符号点号/限定包前缀解析，修复 `m5_session.rs` 跨平台测试路径；`auto-lsp --lib` 25/25、集成 12/12 PASS；7×2 stdio 矩阵中 `direct`（双轨 `ide_pos=True`）、`dotted`（双轨符号 `(True,True)`）、`flat-m5ps`、`cross`、`nested`、`disconnect` 全过，`active=0`、磁盘零修改；语言侧边界（`pac` 保留字 `r-pac` 与 `flat-race` `:`）已写入 `SD-298-02`。
   - **D4 / V-04**：`m4_aace_checked_events.rs` 对齐 `PLAN-1482`（`source.session.checked-failed: producer-manifest-refused`）并替换跨盘失败的 `cp -al` 为纯 Rust 优先硬链接回退复制。默认 `C:` `TEMP`、无 `cp` 下 `UI-290` 10/10（0.32s），`UI-295` 8/8（1.13s），默认 `age-ace-session` 79/79 PASS。
   - **V-05**：清理本树 `target/debug/incremental`（12.05 GB）与已用完负控副本后 `D:` 剩余 9.64 GB；`plan169_age_renderqueue` 3/3（0.07s）、`auto-ui-tools default_` 2/2、`UI-291` 10/10（0.63s）、`UI-296` 8/8（5.86s）全过。
+
+- 2026-12-29 · stage: review & merge · PLAN-298 r2 · verdict: **pass** · landed impl: `fb2de6eb6` + `4dc5bf427`（11 文件，零 `Cargo.lock` 改动，零新增编译警告，规范增量 `SD-298-01..03` 已回填 `docs/specs/runtime/{age-renderqueue,aace-lsp-diagnostics,age-checked-events}.md`）。
+  - **独立复审补强**：`4dc5bf427` 在 `age_renderqueue.rs` `parse_camera_aace_options` 增加 `--aace-identity` 绝对路径校验（`NEG rel-identity: rc=1`, `aace.camera/invalid-identity-file`），完全对齐 `SD-298-01`。
+  - **Windows x64 终验（`4dc5bf427`，`auto-lang@8fdf05c4f1`，离线 `--locked`）**：`UI-290` 10/10（0.36s，默认 `C:` TEMP、无 `cp`）、`UI-295` 8/8（1.13s）、默认 `age-ace-session` 79/79、`auto-lsp --lib` 25/25（0.01s）、`auto-lsp` 集成 12/12、7×2 stdio 矩阵（`direct` 双轨 `ide_pos=True`、`dotted` 双轨符号 `(True,True)`、`flat-m5ps`/`cross`/`nested`/`disconnect` 全过，`active=0`、磁盘零修改；语言侧边界 `r-pac` 与 `flat-race` `:` 记入 `SD-298-02`）、D1 8/8 与 D2 AACE `direct`/`rq` + `compare`（`pixel_diff=0`、`changed_px=6050`，真实 Win32 `WM_LBUTTONDOWN/UP`）+ 7/7 D2 fail-closed 负控（含相对 `--aace-identity`）、`plan169_age_renderqueue` 3/3（0.07s）、`auto-ui-tools default_` 2/2、`UI-291` 10/10（0.63s）、`UI-296` 8/8（5.86s）。
+  - **Spark Linux ARM64 复验（`ui-298-spark-review`，已销毁、`leftover_worktrees=0`，同版 `auto-lang@8fdf05c4f1`）**：`age-ace-session` 默认 **79/79 PASS**（`exit=0`）；`auto-lsp --lib` **27/29 PASS**（本案两项 `workspace::tests::resolve_use_supports_dotted_direct_and_rejects_unrelated_prefix` 与 `m5_session::tests::selection_parses_disabled_valid_invalid_and_mutual_exclusion` 均 PASS；2 项未触碰的存量 Windows 盘符硬编码单测 `diagnostics::tests::{synthetic_package_follows_the_root_directory_name,module_ids_are_relative_flattened_paths}` 在 Linux 失败，如实记为无关基线债务）。
+  - **移交 `PLAN-1526` 环境备注**：本轮 Windows 宿主活跃进程含 `ToDesk` 与 `codex-computer-use-swift`，OS 层静默丢弃 `SendInput` 鼠标事件（`ret=1, err=0`，光标/键态零变化）；`verify_rq.py`/`verify_direct.py` 未做任何修改。`PLAN-1526` 复验原始 `SendInput` 时请在无远程控制/输入钩子的干净桌面会话运行。
 
 ## 10. 已裁定事项（原待澄清）
 
