@@ -8779,7 +8779,8 @@ impl Component for AceNodeDesktopWindow {
                     .get(&instance)
                     .copied()
                     .unwrap_or(0);
-                let tail = if payload.len() >= wm {
+                // F-03: Guard UTF-8 char boundary before slicing by byte watermark.
+                let tail = if payload.len() >= wm && payload.is_char_boundary(wm) {
                     &payload[wm..]
                 } else {
                     payload.as_str()

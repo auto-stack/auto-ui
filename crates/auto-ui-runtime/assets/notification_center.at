@@ -1,87 +1,76 @@
 // notification_center overlay pack（特权 .at App —— 宿主进程内编译装载，
 // 不进 examples/ui；Plan 479 T3，464/478 overlay 槽同型的第三枚）。
 //
-// 形态：notes_toggle 召唤的通知中心——历史列表面板（右下锚定卡片，避开
-// bottom-center toast 区；T1 施工图定案 2），逐条 × / 全部清除 / Esc 关。
-// 无键盘导航（v1）——bind 仅 Escape。
-//
-// 关闭模型（PLAN-012 W2 定型，SD-04；macOS 对标）：本面板 = **通知中心**
-// 语义——不做定时自动关，人工关闭三路径 = × 按钮 / 点面板外（scrim）/
-// Esc（宿主键盘订阅）。toast = **banner** 语义，TTL 自动过期（宿主
-// renderer toasts.retain 在案）——两者不再混谈。若后续需要"闲置自动
-// 收起"，走新需求（storage 开关 + ServiceTick 计时）。
-//
-// 锚定（PLAN-012 O3 终解，用户裁定右上角）：scrim 外点关闭（N6d）+
-// justify-start 列顶对齐 + 卡片紧凑（max-h 滚动）+ 顶/右 12px 对称
-// gap。历史：mt-auto 填充条/flex-1/根高类在真实 Stack 子层不可依赖
-// （headless 通过而实机塌缩 = 头模/实机分叉，复验三连贴顶 0 实证）
-// ——锚定与 scrim 均不得回退到根填充条方案。
-//
-// 接缝（协议 v1.2，schema/projection-protocol-v1.md）：
-//   出：`__desktop_cmd`（`notes_dismiss\t<id>` 逐条删 / `notes_clear` 全清；
-//       宿主读+清；开关经 shell 铃铛钮的 notes_toggle，不在本 App）
-//   入：召唤时快照注入——note_ids/note_kinds/note_msgs/note_ats 平行字符串
-//       列表（B12：宿主注入 Obj 数组的 handler 字段读失效，launcher apps_*
-//       同型；`RebuildNotes` 由宿主显式调用重建 handler 自有 rows）、
-//       `__wm_notes`/`__wm_notes_unread`（合同面 Obj 数组/串，本 App 声明不
-//       handler 消费）、`hosted`/`visible`。
-// 快照语义：召唤时点定序；打开期间新通知/删除由宿主重注入（479
-// refresh_notification_panel——打开期间列表活更新）。
-// 消费者唯一：宿主 renderer 的 toggle_notification_center /
-// refresh_notification_panel / 通知面板键盘订阅。
+// PLAN-121 (UX-05 R2):
+// - 右上角手动关闭面板（`items-end` 锚定右上角，`w-96` 紧凑卡，外点 scrim / × / Esc /
+//   行点击 / 铃铛全部走宿主幂等 `notes_close` 复位 `__wm_notes_visible` 与铃铛高亮并还焦）
+// - 分组展示（正在进行 / 需要处理 / 最近）、筛选（全部 / 未读）、过滤清除与有界撤销
+// - 每条最多 2 个有效动作按钮（ACS 暂停/继续/重试/取消、提醒稍后/完成），支持键盘方向键
+//   高亮选中与 `Tab` 切入动作按钮
+// - 顶部可见提示条 `__panel_notice` 呈现无来源说明、免打扰退出摘要与权限/确认/重查反馈
 widget NotificationCenter {
-    // PLAN-121 (UX-05): OpenSource emits notes_open + idempotent notes_close;
-    // FilterAll/FilterUnread/UndoClear expose single-source filtering & bounded undo.
-    msg { Init, RebuildNotes, Escape, Close, Dismiss(str), ClearAll, UndoClear, FilterAll, FilterUnread, OpenSource(str), SendCmd(str) }
+    msg {
+        Init,
+        RebuildNotes,
+        Escape,
+        Close,
+        Dismiss(str),
+        ClearAll,
+        UndoClear,
+        FilterAll,
+        FilterUnread,
+        OpenSource(str),
+        RowAction(str, str),
+        SendCmd(str)
+    }
 
     model {
         // ---- 接缝状态（desktop 宿主注入）----
-        var visible str = "0"       // overlay 门控：宿主召唤置 "1"
-        var hosted str = "0"        // 宿主挂载时写 "1"
-        var __desktop_cmd str = ""  // 上行命令总线（dismiss/clear 记录）
-        var __wm_notes = []         // 协议 v1.2 合同面（声明不 handler 消费）
-        var __wm_notes_unread str = ""  // 协议 v1.2 合同面（badge 源在 shell）
-        // PLAN-012 O3：历史列表最大高（宿主按视口注入，px，紧凑面板 55%
-        // 档）——条目多时列表滚动，卡片恒为右下角紧凑卡（实机 6 条 ~110px
-        // 条目 ≈ 790px 满高清偿）。锚定与 scrim 在装配层（renderer 通知层
-        // 推臂），.at 内 mt-auto/根高类在真实 Stack 子层不可依赖已退役。
+        var visible str = "0"
+        var hosted str = "0"
+        var __desktop_cmd str = ""
+        var __wm_notes = []
+        var __wm_notes_unread str = ""
         var __panel_max_h int = 560
+        var __panel_notice str = ""
 
         // ---- 通知快照（宿主注入平行字符串列表；B12 规避）----
         var note_ids = []
         var note_kinds = []
         var note_msgs = []
         var note_ats = []
-        // PLAN-014 W-08（协议 v1.8）：来源 app 平行列表（notify 落库记录
-        // 发件方；历史槽无该键恢复为 ""——行点击跳来源臂空串判不可跳）。
         var note_apps = []
+        var note_act1_ids = []
+        var note_act1_labels = []
+        var note_act2_ids = []
+        var note_act2_labels = []
+        var note_selected_id str = ""
+        var note_focused_action str = ""
 
         // ---- 面板状态（handler 自建 rows；view 消费 + handler 下标读安全）----
-        var rows = []               // {i,id,kind,msg,at,app}
-        var nrows int = 0           // 条目数（view 条件用，替代模板 .len()）
+        var rows = []
+        var nrows int = 0
     }
 
     view {
         if .visible == "1" {
-            // ---- 打开态：紧凑卡片（PLAN-012 O3 终解）：scrim 外点关闭 =
-            // N6d 模式（用户走查已验证）；贴顶 = justify-start 列顶对齐
-            // （真实链验证机制——mt-auto/填充条/col-reverse 在真实 Stack
-            // 子层不可依赖，复验三连贴顶 0 实证）。卡片守卫 = 内层
-            // mouse-area 幂等动作（卡片本体内点不关闭）。----
+            // 右上角锚定（PLAN-121 §5.2：row(flex) + flex-1 spacer 将定宽 w-80 卡片稳妥推至右上角，
+            // 顶/右 12px 对称留白；外层 mouse-area 为全屏 scrim，内层卡片守卫吞掉卡片内点击）。
             mouse-area (onclick: .Close, style: "w-screen h-screen") {
                 col {
-                    style: "w-full h-full items-center"
+                    style: "w-full h-full"
                     row {
-                        style: "w-80"
-                        // PLAN-010 N6d：卡片守卫——onclick 幂等动作
-                        // （RebuildNotes 纯重算）吞掉卡片本体内点。
-                        mouse-area (onclick: .RebuildNotes, style: "w-80 pt-3 pr-3") {
-                            col {
-                                // Plan 503：glass 三件套（bg-card/80 + 细边框 + 柔影）
-                                style: "w-full bg-card/80 border rounded-xl shadow-xl overflow-hidden"
+                        style: "w-full flex"
+                        spacer {
+                            style: "flex-1 h-4"
+                        }
+                        col {
+                            style: "w-80 pt-3 pr-3"
+                            mouse-area (onclick: .RebuildNotes, style: "w-80") {
+                                col {
+                                    style: "w-80 bg-card/90 border rounded-xl shadow-xl overflow-hidden"
 
-                                // 标题行：通知 + × 关闭 + 全部清除
-                                // （PLAN-012 W2：× 人工关闭路径之一，同一自隐臂）
+                                // 标题行：通知 + × 关闭
                                 row {
                                     style: "flex items-center px-4 py-3 border-b"
                                     text "通知" { style: "text-foreground text-sm font-semibold" }
@@ -89,6 +78,11 @@ widget NotificationCenter {
                                         onclick: .Close
                                         style: "ml-auto h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10"
                                     }
+                                }
+
+                                // 筛选与撤销工具行（全部 / 未读 / 撤销 / 全部清除）
+                                row {
+                                    style: "flex items-center gap-1 px-3 py-1.5 border-b bg-muted/30"
                                     button "全部" {
                                         onclick: .FilterAll
                                         style: "h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10"
@@ -99,7 +93,7 @@ widget NotificationCenter {
                                     }
                                     button "撤销" {
                                         onclick: .UndoClear
-                                        style: "h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10"
+                                        style: "ml-auto h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10"
                                     }
                                     button "全部清除" {
                                         onclick: .ClearAll
@@ -107,50 +101,79 @@ widget NotificationCenter {
                                     }
                                 }
 
-                                // 历史列表（MRU 序；空态）。PLAN-012 O3：
-                                // max-h + overflow-y-auto（028-launcher T38
-                                // 先例）——条目多时列表滚动，卡片恒为紧凑卡。
+                                // 宿主可见说明/摘要提示条（无来源说明、DND 退出摘要、ACS 授权/确认/重查反馈）
+                                if .__panel_notice != "" {
+                                    row {
+                                        style: "w-full px-4 py-2 border-b bg-primary/10"
+                                        text .__panel_notice { style: "text-foreground text-xs" }
+                                    }
+                                }
+
+                                // 历史列表（分组序 + 选中态高亮 + 每条最多 2 个动作）
                                 col {
                                     style: if .nrows == 0 { "w-full" } else { "w-full max-h-[${.__panel_max_h}px] overflow-y-auto" }
                                     if .nrows == 0 {
                                         col {
-                                            // PLAN-013 W3：补 w-full——容器无宽则收缩
-                                            // 到内容宽，items-center 居中退化无效
-                                            // （用户实机截图：文案贴左）。
                                             style: "w-full flex flex-col items-center py-5 bg-card rounded-xl"
                                             text "暂无通知" { style: "text-muted-foreground text-sm" }
                                         }
                                     }
                                     for r in .rows {
-                                        // PLAN-014 W-08：整行点击跳来源
-                                        // （mouse-area 承载；× 钮在 iced 捕获
-                                        // press 不冒泡——桌面格双击+菜单先例）。
-                                        mouse-area (onclick: .OpenSource(r.id)) {
-                                            row {
-                                                style: "flex items-center gap-3 px-4 py-2 border-b cursor-pointer"
-                                                if r.kind == "success" {
-                                                    icon (name: "check") { style: "h-4 w-4 text-success" }
-                                                } else {
-                                                    if r.kind == "error" {
-                                                        // PLAN-012 F2（用户裁定）：错误 ❗
-                                                        // （原 x 与右侧关闭钮混淆）。
-                                                        icon (name: "circle-alert") { style: "h-4 w-4 text-error" }
+                                        col {
+                                            style: if r.selected == "1" {
+                                                "w-full border-b bg-primary/15 border-l-2 border-primary"
+                                            } else {
+                                                "w-full border-b"
+                                            }
+                                            mouse-area (onclick: .OpenSource(r.id)) {
+                                                row {
+                                                    style: "flex items-center gap-3 px-4 py-2 cursor-pointer"
+                                                    if r.kind == "success" {
+                                                        icon (name: "check") { style: "h-4 w-4 text-success" }
                                                     } else {
-                                                        icon (name: "info") { style: "h-4 w-4 text-muted-foreground" }
+                                                        if r.kind == "error" {
+                                                            icon (name: "circle-alert") { style: "h-4 w-4 text-error" }
+                                                        } else {
+                                                            icon (name: "info") { style: "h-4 w-4 text-muted-foreground" }
+                                                        }
+                                                    }
+                                                    col {
+                                                        style: "flex-1 gap-0"
+                                                        text r.msg { style: "text-foreground text-sm" }
+                                                        text r.at { style: "text-muted-foreground text-xs" }
+                                                    }
+                                                    button "×" {
+                                                        onclick: .Dismiss(r.id)
+                                                        style: "h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10"
                                                     }
                                                 }
-                                                col {
-                                                    style: "flex-1 gap-0"
-                                                    text r.msg { style: "text-foreground text-sm" }
-                                                    text r.at { style: "text-muted-foreground text-xs" }
-                                                }
-                                                button "×" {
-                                                    onclick: .Dismiss(r.id)
-                                                    style: "h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10"
+                                            }
+                                            if r.act1_label != "" {
+                                                row {
+                                                    style: "flex items-center gap-2 px-10 pb-2"
+                                                    button (text: r.act1_label) {
+                                                        onclick: .RowAction(r.id, r.act1_id)
+                                                        style: if r.act1_focused == "1" {
+                                                            "h-6 px-2 text-xs rounded bg-primary text-primary-foreground"
+                                                        } else {
+                                                            "h-6 px-2 text-xs rounded bg-muted text-foreground hover:bg-primary/20"
+                                                        }
+                                                    }
+                                                    if r.act2_label != "" {
+                                                        button (text: r.act2_label) {
+                                                            onclick: .RowAction(r.id, r.act2_id)
+                                                            style: if r.act2_focused == "1" {
+                                                                "h-6 px-2 text-xs rounded bg-primary text-primary-foreground"
+                                                            } else {
+                                                                "h-6 px-2 text-xs rounded bg-muted text-foreground hover:bg-primary/20"
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -158,7 +181,6 @@ widget NotificationCenter {
                 }
             }
         } else {
-            // ---- 隐藏态：透明空层（不挡桌面点击；装配层仅 visible 时推层）----
             col {
                 style: "w-full h-full"
             }
@@ -175,37 +197,78 @@ widget NotificationCenter {
             .RebuildNotes()
         }
 
-        // 宿主召唤/活更新时显式调用（宿主写状态不触发 handler）：平行列表 →
-        // handler 自有 rows（此后 .Dismiss 参数源安全），MRU 序 front=最新。
         .RebuildNotes -> {
             .rows = []
             .nrows = 0
             var idx int = 0
             while idx < .note_ids.len() {
-                // PLAN-014 W-08：note_apps 域外防御读（v1.7 注入方/测试
-                // fixture 只注四列表——缺列表时 app = "" 判不可跳，不炸）。
+                var id str = .note_ids[idx]
                 var src str = ""
                 if idx < .note_apps.len() {
-                    src = .note_apps[idx]
+                    var t_src str = .note_apps[idx]
+                    src = t_src
                 }
-                var row = { i: idx, id: .note_ids[idx], kind: .note_kinds[idx], msg: .note_msgs[idx], at: .note_ats[idx], app: src }
+                var a1_id str = ""
+                if idx < .note_act1_ids.len() {
+                    var t_a1i str = .note_act1_ids[idx]
+                    a1_id = t_a1i
+                }
+                var a1_lbl str = ""
+                if idx < .note_act1_labels.len() {
+                    var t_a1l str = .note_act1_labels[idx]
+                    a1_lbl = t_a1l
+                }
+                var a2_id str = ""
+                if idx < .note_act2_ids.len() {
+                    var t_a2i str = .note_act2_ids[idx]
+                    a2_id = t_a2i
+                }
+                var a2_lbl str = ""
+                if idx < .note_act2_labels.len() {
+                    var t_a2l str = .note_act2_labels[idx]
+                    a2_lbl = t_a2l
+                }
+                var sel str = "0"
+                if .note_selected_id != "" && id == .note_selected_id {
+                    sel = "1"
+                }
+                var a1_foc str = "0"
+                var a2_foc str = "0"
+                if sel == "1" && .note_focused_action == "1" {
+                    a1_foc = "1"
+                }
+                if sel == "1" && .note_focused_action == "2" {
+                    a2_foc = "1"
+                }
+                var row = {
+                    i: idx,
+                    id: id,
+                    kind: .note_kinds[idx],
+                    msg: .note_msgs[idx],
+                    at: .note_ats[idx],
+                    app: src,
+                    selected: sel,
+                    act1_id: a1_id,
+                    act1_label: a1_lbl,
+                    act1_focused: a1_foc,
+                    act2_id: a2_id,
+                    act2_label: a2_lbl,
+                    act2_focused: a2_foc
+                }
                 .rows.push(row)
                 idx = idx + 1
             }
             .nrows = .rows.len()
         }
 
-        // 逐条 ×：写上行总线（删除执行 + 落盘 + 重注入在宿主臂）。
         .Dismiss(id) -> {
             .SendCmd("notes_dismiss\t" + id)
         }
 
-        // 全部清除：按当前过滤快照清除可清项（不误删进行中/需处理）。
         .ClearAll -> {
             .SendCmd("notes_clear")
         }
 
-        // 撤销上次过滤清除（短时窗口按 ID+版本合并）。
         .UndoClear -> {
             .SendCmd("notes_undo")
         }
@@ -218,8 +281,12 @@ widget NotificationCenter {
             .SendCmd("notes_filter\tunread")
         }
 
-        // PLAN-121 (UX-05)：整行点击显式标记已读 + 宿主解析原区/原窗/原文档跳转
-        // （无来源或失效来源给出明确解释）并统一经幂等 Close 复位宿主可见性与铃铛。
+        .RowAction(id, act) -> {
+            if id != "" && act != "" {
+                .SendCmd("notes_action\t" + id + "\t" + act)
+            }
+        }
+
         .OpenSource(id) -> {
             if id != "" {
                 .SendCmd("notes_open\t" + id)
@@ -227,7 +294,6 @@ widget NotificationCenter {
             .Close()
         }
 
-        // PLAN-014 W-02：追加语义单点（同 shell.at SendCmd）。
         .SendCmd(rec) -> {
             if .__desktop_cmd != "" {
                 .__desktop_cmd = .__desktop_cmd + "\n"
@@ -235,10 +301,8 @@ widget NotificationCenter {
             .__desktop_cmd = .__desktop_cmd + rec
         }
 
-        // Esc 关闭：自隐（未读已在打开时清零，关闭不加未读——visible 门控）。
         .Escape -> { .Close() }
 
-        // UX-01：独立编译面不能直接写宿主可见性。关闭时回传一次，释放输入。
         .Close -> {
             if .visible == "1" {
                 .visible = "0"

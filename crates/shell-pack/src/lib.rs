@@ -970,6 +970,7 @@ pub enum NotificationCenterMsg {
     FilterAll,
     FilterUnread,
     OpenSource(String),
+    RowAction(String, String),
     SendCmd(String),
 }
 
@@ -981,11 +982,18 @@ pub struct NotificationCenter {
     pub __wm_notes: Vec<serde_json::Value>,
     pub __wm_notes_unread: String,
     pub __panel_max_h: i32,
+    pub __panel_notice: String,
     pub note_ids: Vec<serde_json::Value>,
     pub note_kinds: Vec<serde_json::Value>,
     pub note_msgs: Vec<serde_json::Value>,
     pub note_ats: Vec<serde_json::Value>,
     pub note_apps: Vec<serde_json::Value>,
+    pub note_act1_ids: Vec<serde_json::Value>,
+    pub note_act1_labels: Vec<serde_json::Value>,
+    pub note_act2_ids: Vec<serde_json::Value>,
+    pub note_act2_labels: Vec<serde_json::Value>,
+    pub note_selected_id: String,
+    pub note_focused_action: String,
     pub rows: Vec<serde_json::Value>,
     pub nrows: i32,
 }
@@ -1000,11 +1008,18 @@ impl NotificationCenter {
             __wm_notes: vec![],
             __wm_notes_unread: "".to_string(),
             __panel_max_h: 560,
+            __panel_notice: "".to_string(),
             note_ids: vec![],
             note_kinds: vec![],
             note_msgs: vec![],
             note_ats: vec![],
             note_apps: vec![],
+            note_act1_ids: vec![],
+            note_act1_labels: vec![],
+            note_act2_ids: vec![],
+            note_act2_labels: vec![],
+            note_selected_id: "".to_string(),
+            note_focused_action: "".to_string(),
             rows: vec![],
             nrows: 0,
         }
@@ -1054,8 +1069,11 @@ impl Component for NotificationCenter {
                 self.rows = vec![];
                 self.nrows = 0;
                 let mut idx = 0;
-                while idx < ((self.note_ids).len() as i32) { let mut src = "".to_string(); if idx < ((self.note_apps).len() as i32) { src = __at_idx(&(self.note_apps), (idx) as i64).to_string(); }; let mut row = serde_json::json!({"i": idx, "id": __at_idx(&(self.note_ids), (idx) as i64), "kind": __at_idx(&(self.note_kinds), (idx) as i64), "msg": __at_idx(&(self.note_msgs), (idx) as i64), "at": __at_idx(&(self.note_ats), (idx) as i64), "app": src}); (self.rows).push(serde_json::json!(row.clone())); idx = idx + 1; };
+                while idx < ((self.note_ids).len() as i32) { let mut id = (__at_idx(&(self.note_ids), (idx) as i64)).as_str().unwrap_or_default().to_string(); let mut src = "".to_string(); if idx < ((self.note_apps).len() as i32) { let mut t_src = (__at_idx(&(self.note_apps), (idx) as i64)).as_str().unwrap_or_default().to_string(); src = t_src.clone(); }; let mut a1_id = "".to_string(); if idx < ((self.note_act1_ids).len() as i32) { let mut t_a1i = (__at_idx(&(self.note_act1_ids), (idx) as i64)).as_str().unwrap_or_default().to_string(); a1_id = t_a1i.clone(); }; let mut a1_lbl = "".to_string(); if idx < ((self.note_act1_labels).len() as i32) { let mut t_a1l = (__at_idx(&(self.note_act1_labels), (idx) as i64)).as_str().unwrap_or_default().to_string(); a1_lbl = t_a1l.clone(); }; let mut a2_id = "".to_string(); if idx < ((self.note_act2_ids).len() as i32) { let mut t_a2i = (__at_idx(&(self.note_act2_ids), (idx) as i64)).as_str().unwrap_or_default().to_string(); a2_id = t_a2i.clone(); }; let mut a2_lbl = "".to_string(); if idx < ((self.note_act2_labels).len() as i32) { let mut t_a2l = (__at_idx(&(self.note_act2_labels), (idx) as i64)).as_str().unwrap_or_default().to_string(); a2_lbl = t_a2l.clone(); }; let mut sel = "0".to_string(); if (self.note_selected_id.as_str()) != ("".to_string().as_str()) && id == (self.note_selected_id.as_str()) { sel = "1".to_string(); }; let mut a1_foc = "0".to_string(); let mut a2_foc = "0".to_string(); if sel == ("1".to_string().as_str()) && (self.note_focused_action.as_str()) == ("1".to_string().as_str()) { a1_foc = "1".to_string(); }; if sel == ("1".to_string().as_str()) && (self.note_focused_action.as_str()) == ("2".to_string().as_str()) { a2_foc = "1".to_string(); }; let mut row = serde_json::json!({"i": idx, "id": id, "kind": __at_idx(&(self.note_kinds), (idx) as i64), "msg": __at_idx(&(self.note_msgs), (idx) as i64), "at": __at_idx(&(self.note_ats), (idx) as i64), "app": src, "selected": sel, "act1_id": a1_id, "act1_label": a1_lbl, "act1_focused": a1_foc, "act2_id": a2_id, "act2_label": a2_lbl, "act2_focused": a2_foc}); (self.rows).push(serde_json::json!(row.clone())); idx = idx + 1; };
                 self.nrows = ((self.rows).len() as i32);
+            }
+            NotificationCenterMsg::RowAction(id, act) => {
+                if id != ("".to_string().as_str()) && act != ("".to_string().as_str()) { self.on(NotificationCenterMsg::SendCmd(format!("{}{}", format!("{}{}", format!("{}{}", "notes_action\t", id), "\t"), act))); };
             }
             NotificationCenterMsg::SendCmd(rec) => {
                 if (self.__desktop_cmd.as_str()) != ("".to_string().as_str()) { self.__desktop_cmd = format!("{}{}", self.__desktop_cmd, "\n"); };
@@ -1089,7 +1107,7 @@ impl Component for NotificationCenter {
         }
     }
     fn view(&self) -> View<Self::Msg> {
-        if self.visible == "1" { View::MouseArea { content: Box::new(View::col().style("w-full h-full items-center").child(View::row().style("w-80").child(View::MouseArea { content: Box::new(View::col().style("w-full bg-card/80 border rounded-xl shadow-xl overflow-hidden").child(View::row().style("flex items-center px-4 py-3 border-b").child(View::text_styled("通知".to_string(), "text-foreground text-sm font-semibold")).child(View::button("\u{EE01}x\u{EE02}".to_string()).style("ml-auto h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Close).build()).child(View::button("全部").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::FilterAll).build()).child(View::button("未读").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::FilterUnread).build()).child(View::button("撤销").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::UndoClear).build()).child(View::button("全部清除").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::ClearAll).build()).build().with_overflow_scroll()).child(View::col().style(if self.nrows == 0 { "w-full".to_string() } else { "w-full max-h-[${.__panel_max_h}px] overflow-y-auto".to_string() }.as_str()).child(if self.nrows == 0 { View::col().style("w-full flex flex-col items-center py-5 bg-card rounded-xl").child(View::text_styled("暂无通知".to_string(), "text-muted-foreground text-sm")).build().with_overflow_scroll() } else { View::Empty }).child(View::col().children(self.rows.iter().map(|r| { View::MouseArea { content: Box::new(View::row().style("flex items-center gap-3 px-4 py-2 border-b cursor-pointer").child(if r["kind"].as_str().unwrap_or_default() == "success" { View::image_styled("lucide:check".to_string(), "h-4 w-4 text-success") } else { if r["kind"].as_str().unwrap_or_default() == "error" { View::image_styled("lucide:circle-alert".to_string(), "h-4 w-4 text-error") } else { View::image_styled("lucide:info".to_string(), "h-4 w-4 text-muted-foreground") } }).child(View::col().style("flex-1 gap-0").child(View::text_styled(format!("{}", r["msg"].as_str().unwrap_or_default().to_string()), "text-foreground text-sm")).child(View::text_styled(format!("{}", r["at"].as_str().unwrap_or_default().to_string()), "text-muted-foreground text-xs")).build().with_overflow_scroll()).child(View::button("×").style("h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Dismiss(r["id"].as_str().unwrap_or_default().to_string())).build()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::OpenSource(r["id"].as_str().unwrap_or_default().to_string())), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: None } }).collect::<Vec<_>>()).build()).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::RebuildNotes), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-80 pt-3 pr-3").ok() }).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::Close), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-screen h-screen").ok() } } else { View::col().style("w-full h-full").build().with_overflow_scroll() }
+        if self.visible == "1" { View::MouseArea { content: Box::new(View::col().style("w-full h-full").child(View::row().style("w-full flex").child(View::container(View::Empty).style("flex-1 h-4").build()).child(View::col().style("w-80 pt-3 pr-3").child(View::MouseArea { content: Box::new(View::col().style("w-80 bg-card/90 border rounded-xl shadow-xl overflow-hidden").child(View::row().style("flex items-center px-4 py-3 border-b").child(View::text_styled("通知".to_string(), "text-foreground text-sm font-semibold")).child(View::button("\u{EE01}x\u{EE02}".to_string()).style("ml-auto h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Close).build()).build().with_overflow_scroll()).child(View::row().style("flex items-center gap-1 px-3 py-1.5 border-b bg-muted/30").child(View::button("全部").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::FilterAll).build()).child(View::button("未读").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::FilterUnread).build()).child(View::button("撤销").style("ml-auto h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::UndoClear).build()).child(View::button("全部清除").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::ClearAll).build()).build().with_overflow_scroll()).child(if self.__panel_notice != "" { View::row().style("w-full px-4 py-2 border-b bg-primary/10").child(View::text_styled(format!("{}", self.__panel_notice), "text-foreground text-xs")).build().with_overflow_scroll() } else { View::Empty }).child(View::col().style(if self.nrows == 0 { "w-full".to_string() } else { "w-full max-h-[${.__panel_max_h}px] overflow-y-auto".to_string() }.as_str()).child(if self.nrows == 0 { View::col().style("w-full flex flex-col items-center py-5 bg-card rounded-xl").child(View::text_styled("暂无通知".to_string(), "text-muted-foreground text-sm")).build().with_overflow_scroll() } else { View::Empty }).child(View::col().children(self.rows.iter().map(|r| { View::col().style(if r["selected"].as_str().unwrap_or_default().to_string() == ("1".to_string().as_str()) { "w-full border-b bg-primary/15 border-l-2 border-primary".to_string() } else { "w-full border-b".to_string() }.as_str()).child(View::MouseArea { content: Box::new(View::row().style("flex items-center gap-3 px-4 py-2 cursor-pointer").child(if r["kind"].as_str().unwrap_or_default() == "success" { View::image_styled("lucide:check".to_string(), "h-4 w-4 text-success") } else { if r["kind"].as_str().unwrap_or_default() == "error" { View::image_styled("lucide:circle-alert".to_string(), "h-4 w-4 text-error") } else { View::image_styled("lucide:info".to_string(), "h-4 w-4 text-muted-foreground") } }).child(View::col().style("flex-1 gap-0").child(View::text_styled(format!("{}", r["msg"].as_str().unwrap_or_default().to_string()), "text-foreground text-sm")).child(View::text_styled(format!("{}", r["at"].as_str().unwrap_or_default().to_string()), "text-muted-foreground text-xs")).build().with_overflow_scroll()).child(View::button("×").style("h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Dismiss(r["id"].as_str().unwrap_or_default().to_string())).build()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::OpenSource(r["id"].as_str().unwrap_or_default().to_string())), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: None }).child(if r["act1_label"].as_str().unwrap_or_default() != "" { View::row().style("flex items-center gap-2 px-10 pb-2").child(View::button(format!("{}", r["act1_label"].as_str().unwrap_or_default().to_string())).style(if r["act1_focused"].as_str().unwrap_or_default().to_string() == ("1".to_string().as_str()) { "h-6 px-2 text-xs rounded bg-primary text-primary-foreground".to_string() } else { "h-6 px-2 text-xs rounded bg-muted text-foreground hover:bg-primary/20".to_string() }.as_str()).on_click(|_| NotificationCenterMsg::RowAction(r["id"].as_str().unwrap_or_default().to_string(), r["act1_id"].as_str().unwrap_or_default().to_string())).build()).child(if r["act2_label"].as_str().unwrap_or_default() != "" { View::button(format!("{}", r["act2_label"].as_str().unwrap_or_default().to_string())).style(if r["act2_focused"].as_str().unwrap_or_default().to_string() == ("1".to_string().as_str()) { "h-6 px-2 text-xs rounded bg-primary text-primary-foreground".to_string() } else { "h-6 px-2 text-xs rounded bg-muted text-foreground hover:bg-primary/20".to_string() }.as_str()).on_click(|_| NotificationCenterMsg::RowAction(r["id"].as_str().unwrap_or_default().to_string(), r["act2_id"].as_str().unwrap_or_default().to_string())).build() } else { View::Empty }).build().with_overflow_scroll() } else { View::Empty }).build().with_overflow_scroll() }).collect::<Vec<_>>()).build()).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::RebuildNotes), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-80").ok() }).build().with_overflow_scroll()).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::Close), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-screen h-screen").ok() } } else { View::col().style("w-full h-full").build().with_overflow_scroll() }
     }
 
     fn key_bindings(&self) -> std::collections::HashMap<String, String> {
@@ -1112,6 +1130,9 @@ impl Component for NotificationCenter {
         m.insert("__desktop_cmd".to_string(), auto_ui_runtime::ui::auto_val::Value::str(&self.__desktop_cmd));
         m.insert("__wm_notes_unread".to_string(), auto_ui_runtime::ui::auto_val::Value::str(&self.__wm_notes_unread));
         m.insert("__panel_max_h".to_string(), auto_ui_runtime::ui::auto_val::Value::Int(self.__panel_max_h));
+        m.insert("__panel_notice".to_string(), auto_ui_runtime::ui::auto_val::Value::str(&self.__panel_notice));
+        m.insert("note_selected_id".to_string(), auto_ui_runtime::ui::auto_val::Value::str(&self.note_selected_id));
+        m.insert("note_focused_action".to_string(), auto_ui_runtime::ui::auto_val::Value::str(&self.note_focused_action));
         m.insert("nrows".to_string(), auto_ui_runtime::ui::auto_val::Value::Int(self.nrows));
         m
     }
@@ -1496,11 +1517,18 @@ impl ShellStateAccess for NotificationCenter {
             "__wm_notes" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.__wm_notes = v; } true }
             "__wm_notes_unread" => { if let Ok(v) = value.deserialize_into::<String>() { self.__wm_notes_unread = v; } true }
             "__panel_max_h" => { if let Ok(v) = value.deserialize_into::<i32>() { self.__panel_max_h = v; } true }
+            "__panel_notice" => { if let Ok(v) = value.deserialize_into::<String>() { self.__panel_notice = v; } true }
             "note_ids" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_ids = v; } true }
             "note_kinds" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_kinds = v; } true }
             "note_msgs" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_msgs = v; } true }
             "note_ats" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_ats = v; } true }
             "note_apps" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_apps = v; } true }
+            "note_act1_ids" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_act1_ids = v; } true }
+            "note_act1_labels" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_act1_labels = v; } true }
+            "note_act2_ids" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_act2_ids = v; } true }
+            "note_act2_labels" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.note_act2_labels = v; } true }
+            "note_selected_id" => { if let Ok(v) = value.deserialize_into::<String>() { self.note_selected_id = v; } true }
+            "note_focused_action" => { if let Ok(v) = value.deserialize_into::<String>() { self.note_focused_action = v; } true }
             "rows" => { if let Ok(v) = value.deserialize_into::<Vec<serde_json::Value>>() { self.rows = v; } true }
             "nrows" => { if let Ok(v) = value.deserialize_into::<i32>() { self.nrows = v; } true }
             _ => false,
@@ -1514,6 +1542,10 @@ impl ShellStateAccess for NotificationCenter {
             "note_msgs" => { self.note_msgs = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
             "note_ats" => { self.note_ats = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
             "note_apps" => { self.note_apps = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
+            "note_act1_ids" => { self.note_act1_ids = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
+            "note_act1_labels" => { self.note_act1_labels = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
+            "note_act2_ids" => { self.note_act2_ids = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
+            "note_act2_labels" => { self.note_act2_labels = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
             "rows" => { self.rows = values.into_iter().filter_map(|v| v.deserialize_into().ok()).collect(); true }
             _ => false,
         }
@@ -1531,6 +1563,9 @@ impl ShellStateAccess for NotificationCenter {
             "hosted" => Some(self.hosted.clone()),
             "__desktop_cmd" => Some(self.__desktop_cmd.clone()),
             "__wm_notes_unread" => Some(self.__wm_notes_unread.clone()),
+            "__panel_notice" => Some(self.__panel_notice.clone()),
+            "note_selected_id" => Some(self.note_selected_id.clone()),
+            "note_focused_action" => Some(self.note_focused_action.clone()),
             _ => None,
         }
     }

@@ -766,6 +766,47 @@ mod desktop_interactions {
     }
 
     #[test]
+    fn notification_panel_anchors_top_right_and_renders_actions_and_notice() {
+        let face = shell_face::NOTIFICATION_CENTER;
+        let g = geom();
+        let surface = mount_face("notification_center", g.viewport_w, g.viewport_h).unwrap();
+        let mut faces = ShellFaces::from_faces(g, vec![(face, surface)]);
+        let mut payload = Vec::new();
+        NotesSnapshot {
+            hosted: true,
+            visible: true,
+            panel_max_h: 400,
+            note_ids: vec!["7".into()],
+            note_kinds: vec!["info".into()],
+            note_msgs: vec!["● [进行中] 下载 ISO".into()],
+            note_ats: vec!["12:00".into()],
+            note_apps: vec!["auto-get".into()],
+            note_act1_ids: vec!["pause".into()],
+            note_act1_labels: vec!["暂停".into()],
+            note_act2_ids: vec!["cancel".into()],
+            note_act2_labels: vec!["取消".into()],
+            note_selected_id: "7".into(),
+            note_focused_action: "1".into(),
+            panel_notice: "免打扰期间收到 2 条通知".into(),
+            wm_notes_unread: 1,
+            events: vec![ShellEvent::RebuildNotes],
+            ..Default::default()
+        }
+        .wire_encode(&mut payload);
+        assert!(faces.apply_projection(face, &payload));
+        let panel = faces.render(face).unwrap();
+
+        // F-03: Card must be anchored in the top-right quadrant (x > 800 on 1280px viewport).
+        let (hx, hy) = point(&panel, "通知").expect("panel title rendered");
+        assert!(hx > 800.0 && hy < 80.0, "expected top-right anchor, got ({hx}, {hy})");
+        // F-02: Visible panel notice rendered.
+        assert!(point(&panel, "免打扰期间收到 2 条通知").is_some());
+        // F-01: Per-row action buttons emit notes_action\t<id>\t<act>.
+        press(&mut faces, face, &panel, "暂停", MouseButton::Left);
+        assert_eq!(faces.drain_commands(face), ["notes_action\t7\tpause"]);
+    }
+
+    #[test]
     fn shell_bell_button_toggles_notes_and_displays_badge() {
         let mut faces = desktop_faces();
         let proj = ShellProjection {

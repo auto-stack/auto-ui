@@ -193,6 +193,15 @@ pub struct NotesSnapshot {
     pub note_msgs: Vec<String>,
     pub note_ats: Vec<String>,
     pub note_apps: Vec<String>,
+    /// PLAN-121 R2 (F-01/F-02/F-03): per-row valid actions (max 2),
+    /// keyboard selection highlight, Tab-focused action slot, and visible panel notice.
+    pub note_act1_ids: Vec<String>,
+    pub note_act1_labels: Vec<String>,
+    pub note_act2_ids: Vec<String>,
+    pub note_act2_labels: Vec<String>,
+    pub note_selected_id: String,
+    pub note_focused_action: String,
+    pub panel_notice: String,
     pub wm_notes: Vec<ShellNote>,
     pub wm_notes_unread: u64,
     pub events: Vec<ShellEvent>,
@@ -758,6 +767,13 @@ pub mod wire {
             }
             put_u64(out, self.wm_notes_unread);
             put_events(out, &self.events);
+            put_str_vec(out, &self.note_act1_ids);
+            put_str_vec(out, &self.note_act1_labels);
+            put_str_vec(out, &self.note_act2_ids);
+            put_str_vec(out, &self.note_act2_labels);
+            put_string(out, &self.note_selected_id);
+            put_string(out, &self.note_focused_action);
+            put_string(out, &self.panel_notice);
         }
 
         pub fn wire_decode(r: &mut Reader<'_>) -> CResult<Self> {
@@ -776,6 +792,27 @@ pub mod wire {
             }
             let wm_notes_unread = r.u64()?;
             let events = events_of(r)?;
+            let (
+                note_act1_ids,
+                note_act1_labels,
+                note_act2_ids,
+                note_act2_labels,
+                note_selected_id,
+                note_focused_action,
+                panel_notice,
+            ) = if r.remaining() > 0 {
+                (
+                    str_vec_of(r)?,
+                    str_vec_of(r)?,
+                    str_vec_of(r)?,
+                    str_vec_of(r)?,
+                    r.string()?,
+                    r.string()?,
+                    r.string()?,
+                )
+            } else {
+                Default::default()
+            };
             Ok(Self {
                 hosted,
                 visible,
@@ -785,6 +822,13 @@ pub mod wire {
                 note_msgs,
                 note_ats,
                 note_apps,
+                note_act1_ids,
+                note_act1_labels,
+                note_act2_ids,
+                note_act2_labels,
+                note_selected_id,
+                note_focused_action,
+                panel_notice,
                 wm_notes,
                 wm_notes_unread,
                 events,
@@ -1276,6 +1320,25 @@ impl NotesSnapshot {
                 "note_apps",
                 self.note_apps.iter().map(|v| s(v.clone())).collect(),
             ),
+            ShellWrite::Array(
+                "note_act1_ids",
+                self.note_act1_ids.iter().map(|v| s(v.clone())).collect(),
+            ),
+            ShellWrite::Array(
+                "note_act1_labels",
+                self.note_act1_labels.iter().map(|v| s(v.clone())).collect(),
+            ),
+            ShellWrite::Array(
+                "note_act2_ids",
+                self.note_act2_ids.iter().map(|v| s(v.clone())).collect(),
+            ),
+            ShellWrite::Array(
+                "note_act2_labels",
+                self.note_act2_labels.iter().map(|v| s(v.clone())).collect(),
+            ),
+            ShellWrite::Scalar("note_selected_id", s(self.note_selected_id.clone())),
+            ShellWrite::Scalar("note_focused_action", s(self.note_focused_action.clone())),
+            ShellWrite::Scalar("__panel_notice", s(self.panel_notice.clone())),
             ShellWrite::Array("__wm_notes", self.wm_notes.iter().map(|n| n.to_value()).collect()),
             ShellWrite::Scalar("__wm_notes_unread", s(self.wm_notes_unread.to_string())),
         ]
@@ -1293,6 +1356,12 @@ impl NotesSnapshot {
         fp.push_str(if self.visible { "v1" } else { "v0" });
         fp.push('|');
         fp.push_str(&self.wm_notes_unread.to_string());
+        fp.push('|');
+        fp.push_str(&self.note_selected_id);
+        fp.push('|');
+        fp.push_str(&self.note_focused_action);
+        fp.push('|');
+        fp.push_str(&self.panel_notice);
         fp
     }
 }
@@ -1612,6 +1681,7 @@ mod tests {
             }],
             wm_notes_unread: 2,
             events: vec![ShellEvent::RebuildNotes],
+            ..Default::default()
         };
         let keys: Vec<&str> = notes.interpreted_writes().iter().map(|w| w.key()).collect();
         assert_eq!(
@@ -1885,6 +1955,7 @@ mod tests {
             wm_notes: vec![],
             wm_notes_unread: 1,
             events: vec![],
+            ..Default::default()
         };
         let mut buf = Vec::new();
         notes.wire_encode(&mut buf);

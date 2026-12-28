@@ -322,9 +322,15 @@ impl PrivacyDndState {
             .get(&current_workspace)
             .copied()
             .unwrap_or(WorkspaceDndPref::Default);
-        if ws_dnd == WorkspaceDndPref::Priority && self.dnd_exceptions.contains(source_app) {
-            return true;
+        // F-02: Full `Dnd` strictly silences all non-urgent app banners (even if listed
+        // in `dnd_exceptions`); `Priority` admits explicit exception sources.
+        if ws_dnd == WorkspaceDndPref::Dnd {
+            return false;
         }
+        if ws_dnd == WorkspaceDndPref::Priority {
+            return self.dnd_exceptions.contains(source_app);
+        }
+        // Quiet hours / fullscreen / screen_sharing allow explicit exceptions.
         self.dnd_exceptions.contains(source_app)
     }
 
@@ -658,7 +664,9 @@ pub struct NotificationCenterHost {
     pub reminder_providers: BTreeMap<String, ReminderProviderStatus>,
     pub forwarded_reminder_intents: Vec<ReminderProviderIntent>,
     pub selected_index: usize,
+    pub selected_action_slot: Option<usize>,
     pub last_jump_explanation: Option<String>,
+    pub panel_notice: Option<String>,
     pub disabled_sources: BTreeSet<String>,
     pub disabled_actions: BTreeSet<String>,
 }
@@ -696,7 +704,9 @@ impl NotificationCenterHost {
             reminder_providers,
             forwarded_reminder_intents: Vec::new(),
             selected_index: 0,
+            selected_action_slot: None,
             last_jump_explanation: None,
+            panel_notice: None,
             disabled_sources: BTreeSet::new(),
             disabled_actions: BTreeSet::new(),
         }
@@ -862,9 +872,42 @@ impl NotificationCenterHost {
     fn emit_dnd_exit_summary(&mut self) {
         if !self.privacy.suppressed_during_dnd.is_empty() {
             let count = self.privacy.suppressed_during_dnd.len();
-            self.privacy.last_dnd_summary = Some(format!("免打扰期间收到 {count} 条通知"));
+            let summary = format!("免打扰期间收到 {count} 条通知");
+            self.privacy.last_dnd_summary = Some(summary.clone());
+            self.panel_notice = Some(summary.clone());
+            self.active_banner = Some(ActiveBanner {
+                item_id: 0,
+                title: "免打扰摘要".to_string(),
+                msg: if self.privacy.is_redacted_surface() {
+                    "通知内容已隐藏".to_string()
+                } else {
+                    summary
+                },
+                source_app: "system".to_string(),
+                workspace_id: 0,
+                remaining_ms: DEFAULT_BANNER_TTL_MS,
+                paused: self.privacy.banner_paused(),
+                redacted: self.privacy.is_redacted_surface(),
+            });
             self.privacy.suppressed_during_dnd.clear();
         }
+    }
+
+    /// Top-right non-focus-stealing banner rectangle in logical viewport pixels `(x, y, w, h)`.
+    pub fn banner_rect(viewport_w: f32) -> (f32, f32, f32, f32) {
+        let w = 340.0_f32.min((viewport_w - 32.0).max(200.0));
+        let h = 84.0;
+        let x = (viewport_w - w - 16.0).max(8.0);
+        let y = 16.0;
+        (x, y, w, h)
+    }
+
+    pub fn banner_contains(&self, x: f32, y: f32, viewport_w: f32) -> bool {
+        if self.active_banner.is_none() {
+            return false;
+        }
+        let (bx, by, bw, bh) = Self::banner_rect(viewport_w);
+        x >= bx && x <= bx + bw && y >= by && y <= by + bh
     }
 
     /// Authenticate and ingest a raw `DesktopBus` record from an ACE app window.
@@ -1299,11 +1342,21 @@ impl NotificationCenterHost {
                     continue;
                 }
             }
-            // Never revive invalidated actions (e.g. expired grant or deleted object).
+            // F-01: Never revive invalidated actions (expired/revoked/superseded ACS grant,
+            // terminal task, or deleted reminder object).
             for act in &mut item.actions {
                 if let Some(ref tk) = item.task_key {
                     if let Some(rec) = self.acs_tasks.get(tk) {
-                        if rec.state.is_terminal() {
+                        let grant_ok = self
+                            .acs_grants
+                            .get(&(rec.principal.clone(), tk.provider_id.clone()))
+                            .is_some_and(|g| {
+                                now_epoch_s <= g.expires_epoch_s
+                                    && g.service_instance_id == rec.service_instance_id
+                                    && g.grant_rev == act.grant_rev
+                                    && g.allowed_actions.contains(&act.id)
+                            });
+                        if rec.state.is_terminal() || !grant_ok {
                             act.valid = false;
                         }
                     } else {
@@ -1351,8 +1404,9 @@ impl NotificationCenterHost {
         self.mark_read(id);
         let item = self.doc.items.iter().find(|i| i.id == id)?.clone();
         if item.source_app.trim().is_empty() {
-            let exp = "旧通知或系统记录无可用来源应用".to_string();
+            let exp = "旧通知或系统记录无可用来源应用（可在启动器中查找相关应用）".to_string();
             self.last_jump_explanation = Some(exp.clone());
+            self.panel_notice = Some(exp.clone());
             return Some(JumpResolution::MissingSource {
                 item_id: id,
                 app_id: String::new(),
@@ -1394,8 +1448,12 @@ impl NotificationCenterHost {
                 doc_ref: item.doc_ref,
             });
         }
-        let exp = format!("来源应用 {} 当前不可用或已卸载", item.source_app);
+        let exp = format!(
+            "来源应用 {} 当前不可用或已卸载（可在启动器中查找）",
+            item.source_app
+        );
         self.last_jump_explanation = Some(exp.clone());
+        self.panel_notice = Some(exp.clone());
         Some(JumpResolution::MissingSource {
             item_id: id,
             app_id: item.source_app.clone(),
@@ -1450,7 +1508,24 @@ impl NotificationCenterHost {
         let mut note_msgs = Vec::with_capacity(items.len());
         let mut note_ats = Vec::with_capacity(items.len());
         let mut note_apps = Vec::with_capacity(items.len());
+        let mut note_act1_ids = Vec::with_capacity(items.len());
+        let mut note_act1_labels = Vec::with_capacity(items.len());
+        let mut note_act2_ids = Vec::with_capacity(items.len());
+        let mut note_act2_labels = Vec::with_capacity(items.len());
         let mut wm_notes = Vec::with_capacity(items.len());
+
+        let selected_id = if items.is_empty() {
+            String::new()
+        } else {
+            items[self.selected_index.min(items.len() - 1)]
+                .id
+                .to_string()
+        };
+        let focused_action = match self.selected_action_slot {
+            Some(0) => "1".to_string(),
+            Some(1) => "2".to_string(),
+            _ => String::new(),
+        };
 
         for it in &items {
             let prefix = match it.group {
@@ -1461,11 +1536,26 @@ impl NotificationCenterHost {
             let unread_mark = if !it.read { "● " } else { "" };
             let rendered_msg = format!("{unread_mark}{prefix}{}", it.msg);
             let kind_str = it.kind.as_wire().to_string();
+            let valid_acts: Vec<&NotificationAction> =
+                it.actions.iter().filter(|a| a.valid).take(2).collect();
+            let (a1_id, a1_lbl) = valid_acts
+                .first()
+                .map(|a| (a.id.clone(), a.label.clone()))
+                .unwrap_or_default();
+            let (a2_id, a2_lbl) = valid_acts
+                .get(1)
+                .map(|a| (a.id.clone(), a.label.clone()))
+                .unwrap_or_default();
+
             note_ids.push(it.id.to_string());
             note_kinds.push(kind_str.clone());
             note_msgs.push(rendered_msg.clone());
             note_ats.push(it.at.clone());
             note_apps.push(it.source_app.clone());
+            note_act1_ids.push(a1_id);
+            note_act1_labels.push(a1_lbl);
+            note_act2_ids.push(a2_id);
+            note_act2_labels.push(a2_lbl);
             wm_notes.push(ShellNote {
                 id: it.id,
                 kind: kind_str,
@@ -1474,6 +1564,16 @@ impl NotificationCenterHost {
                 app: it.source_app.clone(),
             });
         }
+
+        let panel_notice = if self.privacy.is_redacted_surface() {
+            String::new()
+        } else {
+            self.panel_notice
+                .clone()
+                .or_else(|| self.last_jump_explanation.clone())
+                .or_else(|| self.privacy.last_dnd_summary.clone())
+                .unwrap_or_default()
+        };
 
         NotesSnapshot {
             hosted: true,
@@ -1484,6 +1584,13 @@ impl NotificationCenterHost {
             note_msgs,
             note_ats,
             note_apps,
+            note_act1_ids,
+            note_act1_labels,
+            note_act2_ids,
+            note_act2_labels,
+            note_selected_id: selected_id,
+            note_focused_action: focused_action,
+            panel_notice,
             wm_notes,
             wm_notes_unread: self.unread_count(),
             events: vec![ShellEvent::RebuildNotes],
@@ -2025,6 +2132,7 @@ impl NotificationCenterHost {
     /// Move keyboard focus index within currently visible rows (`delta = -1 | +1`).
     pub fn move_selection(&mut self, delta: i32, now_epoch_s: u64) -> Option<u64> {
         let vis = self.visible_items(now_epoch_s);
+        self.selected_action_slot = None;
         if vis.is_empty() {
             self.selected_index = 0;
             return None;
@@ -2033,6 +2141,42 @@ impl NotificationCenterHost {
         let next = (self.selected_index as i32 + delta).rem_euclid(len) as usize;
         self.selected_index = next;
         Some(vis[next].id)
+    }
+
+    /// Cycle keyboard `Tab` focus across valid action buttons on the selected notification.
+    pub fn cycle_selected_action(&mut self, now_epoch_s: u64) -> Option<(u64, String)> {
+        let vis = self.visible_items(now_epoch_s);
+        if vis.is_empty() {
+            self.selected_action_slot = None;
+            return None;
+        }
+        let item = &vis[self.selected_index.min(vis.len() - 1)];
+        let valid: Vec<&NotificationAction> =
+            item.actions.iter().filter(|a| a.valid).take(2).collect();
+        if valid.is_empty() {
+            self.selected_action_slot = None;
+            return None;
+        }
+        let next_slot = match self.selected_action_slot {
+            None => Some(0),
+            Some(i) if i + 1 < valid.len() => Some(i + 1),
+            Some(_) => None,
+        };
+        self.selected_action_slot = next_slot;
+        next_slot.map(|s| (item.id, valid[s].id.clone()))
+    }
+
+    /// Return `(item_id, action_id)` if a notification action button currently has Tab focus.
+    pub fn focused_action(&self, now_epoch_s: u64) -> Option<(u64, String)> {
+        let slot = self.selected_action_slot?;
+        let vis = self.visible_items(now_epoch_s);
+        if vis.is_empty() {
+            return None;
+        }
+        let item = &vis[self.selected_index.min(vis.len() - 1)];
+        let valid: Vec<&NotificationAction> =
+            item.actions.iter().filter(|a| a.valid).take(2).collect();
+        valid.get(slot).map(|a| (item.id, a.id.clone()))
     }
 
     pub fn selected_item_id(&self, now_epoch_s: u64) -> Option<u64> {
@@ -2597,5 +2741,63 @@ mod tests {
         );
         assert!(replay.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f01_undo_never_revives_expired_or_revoked_grant_actions() {
+        let mut host = NotificationCenterHost::new_in_memory();
+        let now = 1_700_005_000;
+        host.set_acs_grant(AcsActionGrant {
+            principal: "auto-get-center".into(),
+            provider_id: "auto-get".into(),
+            service_instance_id: "inst-1".into(),
+            allowed_actions: ["retry".into()].into_iter().collect(),
+            grant_rev: 1,
+            expires_epoch_s: now + 5,
+            requires_confirmation: false,
+        });
+        let nid = host
+            .ingest_acs_task_event(
+                AcsTaskEvent {
+                    provider_id: "auto-get".into(),
+                    task_id: "t-exp".into(),
+                    principal: "auto-get-center".into(),
+                    service_instance_id: "inst-1".into(),
+                    title: "ISO".into(),
+                    state: AcsTaskState::Failed,
+                    progress_pct: 50,
+                    event_seq: 1,
+                    workspace_id: 1,
+                    doc_ref: None,
+                    detail: "net err".into(),
+                    epoch_s: now,
+                },
+                1,
+            )
+            .unwrap()
+            .unwrap();
+        // Move to Recent so dismiss_item puts it into undo buffer, then let grant expire!
+        host.doc.items.iter_mut().find(|i| i.id == nid).unwrap().group = NotificationGroup::Recent;
+        assert!(host.dismiss_item(nid, now + 1));
+        // Undo at now + 6 (within 8s undo window, AFTER grant expired at now + 5).
+        assert_eq!(host.undo_clear(now + 6), 1);
+        let restored = host.doc.items.iter().find(|i| i.id == nid).unwrap();
+        assert!(restored.actions.iter().all(|a| !a.valid));
+    }
+
+    #[test]
+    fn f02_workspace_dnd_silences_exceptions_while_priority_allows_them() {
+        let mut host = NotificationCenterHost::new_in_memory();
+        host.privacy.dnd_exceptions.insert("017-chat".into());
+
+        // Full DND blocks even exception sources (only trusted Urgent breaks through).
+        host.set_workspace_dnd(1, WorkspaceDndPref::Dnd);
+        assert!(!host.privacy.allows_banner(1, 1, "017-chat", NotificationKind::Info, false));
+        assert!(host.privacy.allows_banner(1, 1, "system", NotificationKind::Urgent, true));
+
+        // Priority mode admits explicit exception sources while blocking others.
+        host.set_workspace_dnd(1, WorkspaceDndPref::Priority);
+        assert!(host.privacy.allows_banner(1, 1, "017-chat", NotificationKind::Info, false));
+        assert!(!host.privacy.allows_banner(1, 1, "020-music-player", NotificationKind::Info, false));
     }
 }

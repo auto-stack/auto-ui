@@ -136,6 +136,9 @@ pub(crate) enum DesktopBusCmd {
     NotesEnabled(bool),
     NotesPrivacy(String, bool),
     NotesAction(u64, String),
+    AcsTaskJson(String),
+    AcsGrantJson(String),
+    ReminderJson(String),
     Shutdown,
     /// The shell changed the desktop icon list or layout and asks for a re-push.
     RefreshDesktopIcons,
@@ -287,6 +290,15 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             } else {
                 DesktopBusCmd::Other
             }
+        }
+        (Some("acs_task_json"), Some(payload)) if !payload.is_empty() => {
+            DesktopBusCmd::AcsTaskJson(payload.to_string())
+        }
+        (Some("acs_grant_json"), Some(payload)) if !payload.is_empty() => {
+            DesktopBusCmd::AcsGrantJson(payload.to_string())
+        }
+        (Some("reminder_trigger_json"), Some(payload)) if !payload.is_empty() => {
+            DesktopBusCmd::ReminderJson(payload.to_string())
         }
         (Some("refresh_desktop_icons"), _) => DesktopBusCmd::RefreshDesktopIcons,
         (Some("shutdown"), _) => DesktopBusCmd::Shutdown,
@@ -660,6 +672,8 @@ pub(crate) struct DesktopHostState {
     widgets_host: DesktopWidgetsHost,
     notifications: crate::ui::desktop_notifications::NotificationCenterHost,
     pre_notes_focus: Option<u64>,
+    last_retention_check_s: u64,
+    pending_cancel_confirm: Option<(u64, String)>,
     launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine,
     last_title_click: Option<(u64, std::time::Instant)>,
     snap_preview: Option<crate::ui::desktop_ux04::SnapZone>,
@@ -834,6 +848,8 @@ impl DesktopHostState {
             widgets_host,
             notifications,
             pre_notes_focus: None,
+            last_retention_check_s: 0,
+            pending_cancel_confirm: None,
             launcher_search,
             last_title_click: None,
             snap_preview: None,
@@ -972,16 +988,30 @@ impl DesktopHostState {
                 }
                 if let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = &kb {
                     if conn_notes_visible(self) {
+                        let t0 = std::time::Instant::now();
                         let now_s = chrono::Utc::now().timestamp().max(0) as u64;
                         match key {
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
                                 let sel = self.notifications.move_selection(1, now_s);
-                                self.emit_notify_trace("key_nav", sel, None);
+                                self.push_notes_surface();
+                                self.emit_notify_trace_timed("key_nav", sel, Some("down"), t0);
                                 return self.sync_focused_ime();
                             }
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => {
                                 let sel = self.notifications.move_selection(-1, now_s);
-                                self.emit_notify_trace("key_nav", sel, None);
+                                self.push_notes_surface();
+                                self.emit_notify_trace_timed("key_nav", sel, Some("up"), t0);
+                                return self.sync_focused_ime();
+                            }
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab) => {
+                                let act = self.notifications.cycle_selected_action(now_s);
+                                self.push_notes_surface();
+                                self.emit_notify_trace_timed(
+                                    "key_tab",
+                                    act.as_ref().map(|(id, _)| *id),
+                                    act.as_ref().map(|(_, a)| a.as_str()),
+                                    t0,
+                                );
                                 return self.sync_focused_ime();
                             }
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::Delete) => {
@@ -989,13 +1019,15 @@ impl DesktopHostState {
                                     if self.notifications.dismiss_item(sel_id, now_s) {
                                         self.push_notes_surface();
                                         self.sync_shell_projection(false);
-                                        self.emit_notify_trace("key_delete", Some(sel_id), None);
+                                        self.emit_notify_trace_timed("key_delete", Some(sel_id), None, t0);
                                     }
                                 }
                                 return self.sync_focused_ime();
                             }
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
-                                if let Some(sel_id) = self.notifications.selected_item_id(now_s) {
+                                if let Some((act_item, act_id)) = self.notifications.focused_action(now_s) {
+                                    let _ = self.dispatch_notification_action(act_item, &act_id, false, false);
+                                } else if let Some(sel_id) = self.notifications.selected_item_id(now_s) {
                                     self.open_notification_item(sel_id);
                                 }
                                 return self.sync_focused_ime();
@@ -1183,6 +1215,12 @@ impl DesktopHostState {
                 // F-03: Hovering over the Activity Island freezes selection live.
                 self.widgets_host.hub.island.hovered =
                     self.widgets_host.island_contains(x, y, self.viewport.width);
+                // PLAN-121 F-02: Hovering over active notification banner pauses its TTL live.
+                let banner_hov = self.notifications.banner_contains(x, y, self.viewport.width);
+                if banner_hov != self.notifications.privacy.banner_hovered {
+                    self.notifications
+                        .set_privacy_flag("banner_hovered", banner_hov, self.ws.current);
+                }
                 if self.grid.has_active_drag() {
                     let _ = self.grid.update_drag_pointer(
                         x,
@@ -1496,6 +1534,25 @@ impl DesktopHostState {
                     if self.ws.transition.progress >= 1.0 {
                         let tid = self.ws.transition.active_id;
                         self.ws.transition.complete_callback(tid);
+                    }
+                }
+                // PLAN-121 F-02: Advance active banner TTL (paused while hovered/focused/screen-reader)
+                // and periodically enforce retention caps (items & age) with watermark persistence.
+                if self.notifications.tick_banner(dt_ms.round() as u64) {
+                    anim_redraw = true;
+                }
+                let now_epoch_s = chrono::Utc::now().timestamp().max(0) as u64;
+                if now_epoch_s >= self.last_retention_check_s.saturating_add(5) {
+                    self.last_retention_check_s = now_epoch_s;
+                    if self.notifications.enforce_retention(now_epoch_s) > 0 {
+                        let _ = self.notifications.persist();
+                        if conn_notes_visible(self) {
+                            self.push_notes_surface();
+                        }
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                        anim_redraw = true;
                     }
                 }
                 let _redraw = self.visible_changes() || shell_changed || changed || anim_redraw;
@@ -1913,6 +1970,27 @@ impl DesktopHostState {
         item_id: Option<u64>,
         detail: Option<&str>,
     ) {
+        self.emit_notify_trace_ms(action, item_id, detail, None);
+    }
+
+    pub(super) fn emit_notify_trace_timed(
+        &self,
+        action: &str,
+        item_id: Option<u64>,
+        detail: Option<&str>,
+        started: std::time::Instant,
+    ) {
+        let op_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self.emit_notify_trace_ms(action, item_id, detail, Some(op_ms));
+    }
+
+    fn emit_notify_trace_ms(
+        &self,
+        action: &str,
+        item_id: Option<u64>,
+        detail: Option<&str>,
+        host_op_ms: Option<f64>,
+    ) {
         if !self.trace_ux {
             return;
         }
@@ -1931,22 +2009,190 @@ impl DesktopHostState {
                 "focus": self.focus_slot(),
                 "ws": self.ws.current,
                 "expand_ms": self.notifications.panel_expand_ms(),
+                "host_op_ms": host_op_ms,
+                "banner_active": self.notifications.active_banner.is_some(),
                 "elapsed_ms": self.ws.elapsed_ms(),
             })
         );
     }
 
+    /// PLAN-121 F-01: Live host ACS task ingestion with immediate Activity Island reconciliation.
+    pub(crate) fn ingest_acs_task_update(
+        &mut self,
+        ev: crate::ui::desktop_notifications::AcsTaskEvent,
+    ) -> Result<Option<u64>, String> {
+        let t0 = std::time::Instant::now();
+        let provider = ev.provider_id.clone();
+        let res = self.notifications.ingest_acs_task_event(ev, self.ws.current);
+        if let Ok(nid) = res {
+            self.notifications
+                .sync_tasks_to_island(&mut self.widgets_host.hub.island);
+            if conn_notes_visible(self) {
+                self.push_notes_surface();
+            }
+            if let Some(conn) = self.shell.as_mut() {
+                conn.last_proj_fp = None;
+            }
+            self.emit_notify_trace_timed("acs_task", nid, Some(&provider), t0);
+        }
+        res
+    }
+
+    /// PLAN-121 F-01: Install/update scoped ACS action grant on live host and refresh island/panel.
+    pub(crate) fn set_acs_grant(
+        &mut self,
+        grant: crate::ui::desktop_notifications::AcsActionGrant,
+    ) {
+        self.notifications.set_acs_grant(grant);
+        self.notifications
+            .sync_tasks_to_island(&mut self.widgets_host.hub.island);
+        if conn_notes_visible(self) {
+            self.push_notes_surface();
+        }
+    }
+
+    /// PLAN-121 F-01: Consume external reminder trigger receipt on live host.
+    pub(crate) fn consume_external_reminder(
+        &mut self,
+        receipt: crate::ui::desktop_notifications::ReminderTriggerReceipt,
+    ) -> Result<Option<u64>, String> {
+        let t0 = std::time::Instant::now();
+        let provider = receipt.provider_id.clone();
+        let res = self
+            .notifications
+            .consume_reminder_trigger(receipt, self.ws.current);
+        if let Ok(Some(nid)) = res {
+            if conn_notes_visible(self) {
+                self.push_notes_surface();
+            }
+            if let Some(conn) = self.shell.as_mut() {
+                conn.last_proj_fp = None;
+            }
+            self.emit_notify_trace_timed("reminder_trigger", Some(nid), Some(&provider), t0);
+        }
+        res
+    }
+
+    /// PLAN-121 F-01: Dispatch per-notification action button (`notes_action\t<id>\t<act>`)
+    /// to ACS task action (with grant/confirmation/requery) or external reminder provider forwarding.
+    pub(crate) fn dispatch_notification_action(
+        &mut self,
+        id: u64,
+        action: &str,
+        confirmed: bool,
+        receipt_lost: bool,
+    ) -> String {
+        let t0 = std::time::Instant::now();
+        let now_s = chrono::Utc::now().timestamp().max(0) as u64;
+        let item_opt = self
+            .notifications
+            .doc
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .cloned();
+        let Some(item) = item_opt else {
+            return "not_found".to_string();
+        };
+
+        let outcome = if let Some(tk) = item.task_key {
+            let principal = self
+                .notifications
+                .acs_tasks
+                .get(&tk)
+                .map(|r| r.principal.clone())
+                .unwrap_or_default();
+            let auto_confirmed = confirmed
+                || self
+                    .pending_cancel_confirm
+                    .as_ref()
+                    .is_some_and(|(pid, pact)| *pid == id && pact == action);
+            let req_id = format!("host-{id}-{action}-{now_s}");
+            let res = self.notifications.request_acs_action(
+                &principal,
+                &tk.provider_id,
+                &tk.task_id,
+                action,
+                &req_id,
+                auto_confirmed,
+                receipt_lost,
+                now_s,
+            );
+            match res {
+                crate::ui::desktop_notifications::AcsActionResult::Accepted { .. } => {
+                    self.pending_cancel_confirm = None;
+                    self.notifications.panel_notice =
+                        Some(format!("已向 {} 提交 {} 操作", tk.provider_id, action));
+                    "accepted".to_string()
+                }
+                crate::ui::desktop_notifications::AcsActionResult::ConfirmationRequired { .. } => {
+                    self.pending_cancel_confirm = Some((id, action.to_string()));
+                    self.notifications.panel_notice =
+                        Some(format!("请再次点击「{}」确认执行", action));
+                    "confirmation_required".to_string()
+                }
+                crate::ui::desktop_notifications::AcsActionResult::PendingRequery { .. } => {
+                    self.pending_cancel_confirm = None;
+                    self.notifications.panel_notice =
+                        Some(format!("{} 回执超时，正在重查任务状态", tk.provider_id));
+                    "pending_requery".to_string()
+                }
+                crate::ui::desktop_notifications::AcsActionResult::Denied { code, .. } => {
+                    self.pending_cancel_confirm = None;
+                    self.notifications.panel_notice =
+                        Some(format!("操作已拒绝（{}）", code));
+                    format!("denied:{code}")
+                }
+            }
+        } else if item.reminder_key.is_some() {
+            let new_ts = if action.starts_with("snooze") {
+                Some(now_s.saturating_add(600))
+            } else {
+                None
+            };
+            match self
+                .notifications
+                .forward_reminder_intent(id, action, new_ts)
+            {
+                Ok(fwd) => {
+                    self.notifications.panel_notice = Some(format!(
+                        "已将提醒「{}」转发至 {}",
+                        fwd.intent, fwd.provider_id
+                    ));
+                    format!("reminder_forwarded:{}", fwd.provider_id)
+                }
+                Err(e) => {
+                    self.notifications.panel_notice = Some(format!("提醒操作失败（{e}）"));
+                    format!("reminder_error:{e}")
+                }
+            }
+        } else {
+            "unsupported".to_string()
+        };
+
+        self.notifications
+            .sync_tasks_to_island(&mut self.widgets_host.hub.island);
+        self.push_notes_surface();
+        if let Some(conn) = self.shell.as_mut() {
+            conn.last_proj_fp = None;
+        }
+        self.emit_notify_trace_timed("action", Some(id), Some(&outcome), t0);
+        outcome
+    }
+
     pub(super) fn close_notes_panel(&mut self, reason: &str) {
+        let t0 = std::time::Instant::now();
         let was_visible = conn_notes_visible(self);
         if !was_visible {
             // Idempotent close: repeated/stale notes_close NEVER re-opens the panel!
-            self.emit_notify_trace("close_idempotent_noop", None, Some(reason));
+            self.emit_notify_trace_timed("close_idempotent_noop", None, Some(reason), t0);
             return;
         }
         if let Some(conn) = self.shell.as_mut() {
             conn.notes_visible = false;
             conn.last_proj_fp = None;
         }
+        self.notifications.selected_action_slot = None;
         self.push_notes_surface();
         if let Some(prev_slot) = self.pre_notes_focus.take() {
             if self
@@ -1958,7 +2204,7 @@ impl DesktopHostState {
             }
         }
         self.sync_shell_projection(false);
-        self.emit_notify_trace("close", None, Some(reason));
+        self.emit_notify_trace_timed("close", None, Some(reason), t0);
     }
 
     fn open_notification_item(&mut self, id: u64) {
@@ -2019,6 +2265,19 @@ impl DesktopHostState {
                 explanation,
                 ..
             }) => {
+                // F-02: Surface missing-source explanation visibly as a non-focus-stealing top-right banner too!
+                self.notifications.active_banner = Some(
+                    crate::ui::desktop_notifications::ActiveBanner {
+                        item_id: id,
+                        title: "无法跳转原来源".to_string(),
+                        msg: explanation.clone(),
+                        source_app: "system".to_string(),
+                        workspace_id: self.ws.current,
+                        remaining_ms: crate::ui::desktop_notifications::DEFAULT_BANNER_TTL_MS,
+                        paused: self.notifications.privacy.banner_paused(),
+                        redacted: false,
+                    },
+                );
                 self.emit_notify_trace("jump_missing_source", Some(id), Some(&explanation));
             }
             None => {}
@@ -2487,9 +2746,31 @@ impl DesktopHostState {
                     self.emit_notify_trace("privacy", None, Some(&format!("{flag}={on}")));
                 }
                 DesktopBusCmd::NotesAction(id, act) => {
-                    let _ = self.notifications.forward_reminder_intent(id, &act, None);
-                    self.push_notes_surface();
-                    self.emit_notify_trace("action", Some(id), Some(&act));
+                    let _ = self.dispatch_notification_action(id, &act, false, false);
+                }
+                DesktopBusCmd::AcsTaskJson(payload) => {
+                    if let Ok(ev) = serde_json::from_str::<
+                        crate::ui::desktop_notifications::AcsTaskEvent,
+                    >(&payload)
+                    {
+                        let _ = self.ingest_acs_task_update(ev);
+                    }
+                }
+                DesktopBusCmd::AcsGrantJson(payload) => {
+                    if let Ok(grant) = serde_json::from_str::<
+                        crate::ui::desktop_notifications::AcsActionGrant,
+                    >(&payload)
+                    {
+                        self.set_acs_grant(grant);
+                    }
+                }
+                DesktopBusCmd::ReminderJson(payload) => {
+                    if let Ok(receipt) = serde_json::from_str::<
+                        crate::ui::desktop_notifications::ReminderTriggerReceipt,
+                    >(&payload)
+                    {
+                        let _ = self.consume_external_reminder(receipt);
+                    }
                 }
                 DesktopBusCmd::Activate(id) => {
                     if source == BG_WID && self.grid.is_editing() {
@@ -2538,6 +2819,7 @@ impl DesktopHostState {
                     self.push_desktop_surface();
                 }
                 DesktopBusCmd::NotesToggle => {
+                    let t0 = std::time::Instant::now();
                     let currently_open = conn_notes_visible(self);
                     if currently_open {
                         self.close_notes_panel("bell_toggle");
@@ -2548,7 +2830,7 @@ impl DesktopHostState {
                             conn.last_proj_fp = None;
                         }
                         self.push_notes_surface();
-                        self.emit_notify_trace("open", None, Some("bell_toggle"));
+                        self.emit_notify_trace_timed("open", None, Some("bell_toggle"), t0);
                     }
                 }
                 DesktopBusCmd::SummonLauncher => {
@@ -3780,6 +4062,67 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
     if let Some(island) = state.widgets_host.island_view(state.config.dark_theme) {
         layers.push(island);
     }
+    // PLAN-121 F-02: Non-focus-stealing top-right notification banner (max 1 expanded;
+    // pauses TTL on hover/focus/screen-reader; redacted on lockscreen/screen-sharing).
+    if !conn_notes_visible(state) {
+        if let Some(ref banner) = state.notifications.active_banner {
+            let (bx, by, bw, _bh) =
+                crate::ui::desktop_notifications::NotificationCenterHost::banner_rect(
+                    state.viewport.width,
+                );
+            let dark = state.config.dark_theme;
+            let bg = if dark {
+                iced::Color::from_rgba(0.11, 0.14, 0.22, 0.94)
+            } else {
+                iced::Color::from_rgba(0.98, 0.99, 1.0, 0.96)
+            };
+            let fg = if dark {
+                iced::Color::from_rgb8(241, 245, 249)
+            } else {
+                iced::Color::from_rgb8(15, 23, 42)
+            };
+            let sub = if dark {
+                iced::Color::from_rgb8(148, 163, 184)
+            } else {
+                iced::Color::from_rgb8(71, 85, 105)
+            };
+            let title_text = if banner.paused {
+                format!("{} · 已暂停", banner.title)
+            } else {
+                banner.title.clone()
+            };
+            let card = container(
+                iced::widget::column![
+                    iced::widget::text(title_text).size(13).color(fg),
+                    iced::widget::text(banner.msg.clone()).size(12).color(sub),
+                ]
+                .spacing(4),
+            )
+            .width(Length::Fixed(bw))
+            .padding(12)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(bg)),
+                border: iced::Border {
+                    color: iced::Color::from_rgba(0.45, 0.55, 0.75, 0.45),
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..Default::default()
+            });
+            layers.push(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(iced::Padding {
+                        top: by,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: bx,
+                    })
+                    .into(),
+            );
+        }
+    }
     if let Some(grid_overlay) = state.grid.overlay_view() {
         layers.push(grid_overlay);
     }
@@ -3873,6 +4216,8 @@ impl DesktopHostState {
             widgets_host: DesktopWidgetsHost::boot(&[], true, 1, false),
             notifications: crate::ui::desktop_notifications::NotificationCenterHost::new_in_memory(),
             pre_notes_focus: None,
+            last_retention_check_s: 0,
+            pending_cancel_confirm: None,
             launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine::with_defaults(),
             last_title_click: None,
             snap_preview: None,
@@ -4716,5 +5061,271 @@ mod tests {
             Some(DesktopHostMsg::FilesHoveredLeft)
         ));
         assert!(map_window_dnd_event(iced::window::Event::Focused).is_none());
+    }
+
+    #[test]
+    fn ux05_host_acs_task_island_sync_grants_requery_and_zero_cancel_on_clear() {
+        use crate::ui::desktop_notifications::{
+            AcsActionGrant, AcsTaskEvent, AcsTaskState, ReminderProviderStatus,
+            ReminderTriggerReceipt,
+        };
+        let mut h = DesktopHostState::test_host();
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+
+        // 1. Ingest same local task_id "t-1" for auto-get & auto-man -> 2 distinct island items!
+        let nid_get = h
+            .ingest_acs_task_update(AcsTaskEvent {
+                provider_id: "auto-get".into(),
+                task_id: "t-1".into(),
+                principal: "auto-get-center".into(),
+                service_instance_id: "inst-get".into(),
+                title: "model.gguf".into(),
+                state: AcsTaskState::Running,
+                progress_pct: 50,
+                event_seq: 1,
+                workspace_id: 1,
+                doc_ref: None,
+                detail: "3 MB/s".into(),
+                epoch_s: now,
+            })
+            .unwrap()
+            .unwrap();
+        let _nid_man = h
+            .ingest_acs_task_update(AcsTaskEvent {
+                provider_id: "auto-man".into(),
+                task_id: "t-1".into(),
+                principal: "auto-man-ui".into(),
+                service_instance_id: "inst-man".into(),
+                title: "notes@1.0".into(),
+                state: AcsTaskState::Running,
+                progress_pct: 20,
+                event_seq: 1,
+                workspace_id: 1,
+                doc_ref: None,
+                detail: "installing".into(),
+                epoch_s: now,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.widgets_host.hub.island.items.len(), 2);
+
+        // 2. Without grant, dispatch_notification_action denies cancel with visible panel_notice!
+        let denied = h.dispatch_notification_action(nid_get, "cancel", false, false);
+        assert_eq!(denied, "denied:permission_denied");
+        assert!(h
+            .notifications
+            .panel_notice
+            .as_deref()
+            .unwrap_or("")
+            .contains("permission_denied"));
+
+        // 3. Grant pause & cancel -> cancel asks confirmation first; lost receipt triggers requery!
+        h.set_acs_grant(AcsActionGrant {
+            principal: "auto-get-center".into(),
+            provider_id: "auto-get".into(),
+            service_instance_id: "inst-get".into(),
+            allowed_actions: ["pause".into(), "cancel".into()].into_iter().collect(),
+            grant_rev: 1,
+            expires_epoch_s: now + 3600,
+            requires_confirmation: false,
+        });
+        assert_eq!(
+            h.dispatch_notification_action(nid_get, "cancel", false, false),
+            "confirmation_required"
+        );
+        assert_eq!(
+            h.dispatch_notification_action(nid_get, "pause", true, true),
+            "pending_requery"
+        );
+        assert_eq!(h.notifications.acs_requery_invocations, 1);
+
+        // 4. Clearing notifications NEVER cancels tasks!
+        let _ = h.notifications.clear_filtered_snapshot(now + 1);
+        assert_eq!(h.notifications.acs_cancel_invocations, 0);
+
+        // 5. External reminder consumption + action forwarding via live host method.
+        h.notifications
+            .set_reminder_provider_status("012-clock", ReminderProviderStatus::Delivered);
+        let rem_id = h
+            .consume_external_reminder(ReminderTriggerReceipt {
+                provider_id: "012-clock".into(),
+                object_id: "alarm-1".into(),
+                object_rev: 1,
+                trigger_epoch_s: now,
+                title: "Alarm".into(),
+                body: "07:00".into(),
+                workspace_id: 1,
+                doc_ref: None,
+                timezone_offset_min: 480,
+                wakeup_catchup: false,
+                object_deleted: false,
+                expired: false,
+                received_epoch_s: now,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            h.dispatch_notification_action(rem_id, "snooze_10m", false, false),
+            "reminder_forwarded:012-clock"
+        );
+    }
+
+    #[test]
+    fn ux05_host_banner_hover_pause_dnd_summary_and_missing_source_notice() {
+        use crate::ui::desktop_notifications::{
+            NotificationCenterHost, NotificationGroup, NotificationKind, WorkspaceDndPref,
+        };
+        let mut h = DesktopHostState::test_host();
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+
+        // Legacy no-source item click populates visible active_banner & panel_notice!
+        let legacy_id = h
+            .notifications
+            .push_notification(
+                NotificationGroup::Recent,
+                NotificationKind::Info,
+                "Legacy".into(),
+                "旧记录".into(),
+                String::new(),
+                None,
+                None,
+                1,
+                String::new(),
+                None,
+                None,
+                vec![],
+                true,
+                false,
+                1,
+                now,
+                None,
+                None,
+            )
+            .unwrap();
+        h.notifications.active_banner = None;
+        h.open_notification_item(legacy_id);
+        let banner = h
+            .notifications
+            .active_banner
+            .as_ref()
+            .expect("missing-source click must surface visible banner explanation");
+        assert!(banner.msg.contains("无可用来源应用"));
+
+        // Hovering inside banner_rect pauses TTL so 6s tick does not expire banner.
+        let (bx, by, _, _) = NotificationCenterHost::banner_rect(h.viewport.width);
+        assert!(h.notifications.banner_contains(bx + 10.0, by + 10.0, h.viewport.width));
+        h.notifications.set_privacy_flag("banner_hovered", true, 1);
+        assert!(!h.notifications.tick_banner(6_000));
+        assert!(h.notifications.active_banner.is_some());
+        h.notifications.set_privacy_flag("banner_hovered", false, 1);
+        assert!(h.notifications.tick_banner(6_000));
+        assert!(h.notifications.active_banner.is_none());
+
+        // Workspace DND suppresses banner & exiting DND produces visible summary banner.
+        h.notifications.set_workspace_dnd(1, WorkspaceDndPref::Dnd);
+        let _ = h.notifications.push_notification(
+            NotificationGroup::Recent,
+            NotificationKind::Info,
+            "Chat".into(),
+            "hello".into(),
+            "017-chat".into(),
+            None,
+            None,
+            1,
+            "s".into(),
+            None,
+            None,
+            vec![],
+            false,
+            false,
+            1,
+            now + 1,
+            None,
+            None,
+        );
+        assert!(h.notifications.active_banner.is_none());
+        h.notifications.set_workspace_dnd(1, WorkspaceDndPref::Default);
+        let sum_banner = h
+            .notifications
+            .active_banner
+            .as_ref()
+            .expect("exiting DND must display summary banner");
+        assert!(sum_banner.msg.contains("免打扰期间收到 1 条通知"));
+    }
+
+    #[test]
+    fn ux05_host_keyboard_selection_tab_action_and_snapshot_projection() {
+        use crate::ui::desktop_notifications::{
+            AcsActionGrant, AcsTaskEvent, AcsTaskState, NotificationGroup, NotificationKind,
+        };
+        let mut h = DesktopHostState::test_host();
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        h.set_acs_grant(AcsActionGrant {
+            principal: "auto-get-center".into(),
+            provider_id: "auto-get".into(),
+            service_instance_id: "inst-1".into(),
+            allowed_actions: ["pause".into(), "cancel".into()].into_iter().collect(),
+            grant_rev: 1,
+            expires_epoch_s: now + 3600,
+            requires_confirmation: false,
+        });
+        let tid = h
+            .ingest_acs_task_update(AcsTaskEvent {
+                provider_id: "auto-get".into(),
+                task_id: "dl-1".into(),
+                principal: "auto-get-center".into(),
+                service_instance_id: "inst-1".into(),
+                title: "iso".into(),
+                state: AcsTaskState::Running,
+                progress_pct: 30,
+                event_seq: 1,
+                workspace_id: 1,
+                doc_ref: None,
+                detail: String::new(),
+                epoch_s: now,
+            })
+            .unwrap()
+            .unwrap();
+        let rid = h
+            .notifications
+            .push_notification(
+                NotificationGroup::Recent,
+                NotificationKind::Info,
+                "Music".into(),
+                "empty".into(),
+                "020-music-player".into(),
+                None,
+                None,
+                1,
+                "m".into(),
+                None,
+                None,
+                vec![],
+                false,
+                false,
+                1,
+                now + 1,
+                None,
+                None,
+            )
+            .unwrap();
+
+        // Snapshot projects selected_id, up to 2 valid actions, and Tab focus slot!
+        let snap1 = h.notifications.build_notes_snapshot(true, 400, now + 2);
+        assert_eq!(snap1.note_selected_id, tid.to_string());
+        assert_eq!(snap1.note_act1_ids[0], "pause");
+        assert_eq!(snap1.note_act2_ids[0], "cancel");
+        assert_eq!(snap1.note_focused_action, "");
+
+        let tab1 = h.notifications.cycle_selected_action(now + 2);
+        assert_eq!(tab1, Some((tid, "pause".into())));
+        let snap2 = h.notifications.build_notes_snapshot(true, 400, now + 2);
+        assert_eq!(snap2.note_focused_action, "1");
+
+        // ArrowDown moves selection to second row and resets focused action.
+        assert_eq!(h.notifications.move_selection(1, now + 2), Some(rid));
+        let snap3 = h.notifications.build_notes_snapshot(true, 400, now + 2);
+        assert_eq!(snap3.note_selected_id, rid.to_string());
+        assert_eq!(snap3.note_focused_action, "");
     }
 }
