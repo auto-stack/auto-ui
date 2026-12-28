@@ -845,8 +845,10 @@ impl NotificationCenterHost {
     pub fn set_privacy_flag(&mut self, flag: &str, on: bool, current_workspace: usize) {
         let was_dnd = self.privacy.is_dnd_active(current_workspace);
         match flag {
-            "locked" => self.privacy.locked = on,
-            "screen_sharing" | "sharing" => self.privacy.screen_sharing = on,
+            "lock" | "locked" => self.privacy.locked = on,
+            "share" | "screen_share" | "screen_sharing" | "sharing" => {
+                self.privacy.screen_sharing = on
+            }
             "fullscreen" => self.privacy.fullscreen = on,
             "quiet" | "quiet_hours" => self.privacy.quiet_hours_active = on,
             "reduced" | "reduced_motion" => self.privacy.reduced_motion = on,

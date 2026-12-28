@@ -103,6 +103,7 @@ pub struct LocalLinuxProbe {
     pub audio_sinks: Vec<String>,
     pub audio_volume_pct: Option<u8>,
     pub audio_muted: Option<bool>,
+    pub bluetooth_present: bool,
 }
 
 /// Run fast read-only local Linux device probes (`nmcli`, `wpctl`, `/sys/class/power_supply`, `fcitx5-remote`).
@@ -221,6 +222,13 @@ pub fn probe_local_linux_devices() -> LocalLinuxProbe {
                 if !im.is_empty() {
                     probe.fcitx5_active_im = Some(im);
                 }
+            }
+        }
+
+        // 5. Bluetooth controller read-only probe (`/sys/class/bluetooth`).
+        if let Ok(entries) = std::fs::read_dir("/sys/class/bluetooth") {
+            if entries.flatten().next().is_some() {
+                probe.bluetooth_present = true;
             }
         }
     }
@@ -873,6 +881,28 @@ impl DesktopTrayHost {
             },
         );
         caps.insert(
+            "bluetooth".into(),
+            CapabilityDescriptor {
+                id: "bluetooth".into(),
+                title: "蓝牙".into(),
+                ownership: if !self.probe.bluetooth_present {
+                    CapabilityOwnership::Unavailable
+                } else if is_standalone {
+                    CapabilityOwnership::Controllable
+                } else {
+                    CapabilityOwnership::HostSettings
+                },
+                settings_target: "os-config:bluetooth".into(),
+                reason: if !self.probe.bluetooth_present {
+                    "未检测到蓝牙控制器".into()
+                } else if is_standalone {
+                    "独立会话持有蓝牙配对与连接控制权".into()
+                } else {
+                    "宿主内模式：蓝牙配对转宿主设置".into()
+                },
+            },
+        );
+        caps.insert(
             "battery".into(),
             CapabilityDescriptor {
                 id: "battery".into(),
@@ -1204,6 +1234,135 @@ impl DesktopTrayHost {
             }
             self.bump();
         }
+    }
+
+    /// PLAN-122 R2 (F-01): Enforce `audio` capability ownership gate.
+    /// Non-`Controllable` entries NEVER mutate muted state in memory; `Controllable`
+    /// Linux entries invoke real `wpctl set-mute` and update exclusively from real
+    /// `wpctl get-volume` readback.
+    pub fn try_toggle_mute(&mut self) -> Result<bool, &'static str> {
+        let ownership = self
+            .capabilities
+            .get("audio")
+            .map(|c| c.ownership)
+            .unwrap_or(CapabilityOwnership::Unavailable);
+        if ownership != CapabilityOwnership::Controllable {
+            self.last_status_notice = Some(if ownership == CapabilityOwnership::Unavailable {
+                "音频服务不可达，请检查宿主设置".into()
+            } else {
+                "音频当前为只读（宿主托管），请前往系统设置调整".into()
+            });
+            self.bump();
+            return Err(if ownership == CapabilityOwnership::Unavailable {
+                "unavailable"
+            } else {
+                "readonly"
+            });
+        }
+        if !self.audio.service_online {
+            self.last_status_notice = Some("音频服务不可达，请检查宿主设置".into());
+            self.bump();
+            return Err("unavailable");
+        }
+        #[cfg(all(target_os = "linux", not(test)))]
+        {
+            let set_ok = Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                .status()
+                .is_ok_and(|s| s.success());
+            if !set_ok {
+                self.last_status_notice = Some("wpctl 静音切换失败，状态未变更".into());
+                self.bump();
+                return Err("wpctl_failed");
+            }
+            let Ok(out) = Command::new("wpctl")
+                .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                .output()
+            else {
+                self.last_status_notice = Some("wpctl 回读失败，状态未变更".into());
+                self.bump();
+                return Err("wpctl_readback_failed");
+            };
+            if !out.status.success() {
+                self.last_status_notice = Some("wpctl 回读失败，状态未变更".into());
+                self.bump();
+                return Err("wpctl_readback_failed");
+            }
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let muted = txt.contains("MUTED");
+            let vol = txt
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| (v * 100.0).round().clamp(0.0, 150.0) as u8)
+                .unwrap_or(self.audio.volume_pct);
+            let next_gen = self.audio.generation.saturating_add(1);
+            let sink = self.audio.active_sink.clone();
+            let _ = self.apply_audio_receipt(next_gen, vol, muted, sink);
+            return Ok(self.audio.muted);
+        }
+        #[cfg(not(all(target_os = "linux", not(test))))]
+        {
+            let next_gen = self.audio.generation.saturating_add(1);
+            let next_muted = !self.audio.muted;
+            let vol = self.audio.volume_pct;
+            let sink = self.audio.active_sink.clone();
+            let _ = self.apply_audio_receipt(next_gen, vol, next_muted, sink);
+            Ok(self.audio.muted)
+        }
+    }
+
+    /// PLAN-122 R2 (F-02): Enforce `input_source` capability ownership gate.
+    /// When `ReadOnly` / `Unavailable` (e.g. `fcitx5_present == false` in host-embedded mode),
+    /// NEVER fabricate `US -> 拼 -> 英` in memory; only switch when `Controllable` and sync
+    /// from real `fcitx5-remote -n` readback when Fcitx 5 is active.
+    pub fn try_cycle_input_source(&mut self) -> Result<&'static str, &'static str> {
+        let ownership = self
+            .capabilities
+            .get("input_source")
+            .map(|c| c.ownership)
+            .unwrap_or(CapabilityOwnership::Unavailable);
+        if ownership != CapabilityOwnership::Controllable {
+            self.last_status_notice = Some(
+                "输入源当前为宿主只读托管（未检测到 Fcitx 5），请在系统输入设置切换".into(),
+            );
+            self.bump();
+            return Err(if ownership == CapabilityOwnership::Unavailable {
+                "unavailable"
+            } else {
+                "readonly"
+            });
+        }
+        #[cfg(all(target_os = "linux", not(test)))]
+        if self.ime.fcitx5_available {
+            let ok = Command::new("fcitx5-remote")
+                .args(["-t"])
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                self.last_status_notice = Some("fcitx5-remote 切换失败，保持原输入源".into());
+                self.bump();
+                return Err("fcitx5_failed");
+            }
+            if let Ok(out) = Command::new("fcitx5-remote").args(["-n"]).output() {
+                if out.status.success() {
+                    let im = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    self.ime.scheme = if im.contains("pinyin") || im.contains("auto") {
+                        ImeScheme::ChinesePinyin
+                    } else {
+                        ImeScheme::UsKeyboard
+                    };
+                    self.bump();
+                    return Ok(self.ime.scheme.short_label());
+                }
+            }
+            self.last_status_notice = Some("fcitx5-remote 回读失败，保持原输入源".into());
+            self.bump();
+            return Err("fcitx5_readback_failed");
+        }
+        self.ime.cycle_scheme();
+        self.bump();
+        Ok(self.ime.scheme.short_label())
     }
 }
 

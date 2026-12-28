@@ -1008,7 +1008,7 @@ impl DesktopHostState {
                     return self.sync_focused_ime();
                 }
                 if let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = &kb {
-                    if self.tray.panel_open || self.tray.clock_popover_open {
+                    if self.tray.panel_open {
                         let cap_count = self.tray.capabilities.len().max(1);
                         match key {
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
@@ -1027,8 +1027,16 @@ impl DesktopHostState {
                                 return self.sync_focused_ime();
                             }
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
+                                let target = self
+                                    .tray
+                                    .capabilities
+                                    .values()
+                                    .nth(self.tray.selected_section)
+                                    .map(|c| c.settings_target.clone())
+                                    .unwrap_or_else(|| "os-config".into());
                                 self.close_tray_panels("key_enter");
-                                self.launch_named(&["os-config", "auto-os-config-front"], "settings");
+                                self.launch_named(&["os-config", "auto-os-config-front"], &target);
+                                self.emit_tray_trace("settings_deeplink", Some(&target));
                                 return self.sync_focused_ime();
                             }
                             _ => {}
@@ -1258,13 +1266,7 @@ impl DesktopHostState {
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::TrayInputCycle => {
-                self.tray.ime.cycle_scheme();
-                self.tray.bump();
-                if let Some(conn) = self.shell.as_mut() {
-                    conn.last_proj_fp = None;
-                }
-                self.sync_shell_projection(false);
-                self.emit_tray_trace("input_cycle", Some(self.tray.ime.scheme.short_label()));
+                self.handle_tray_input_cycle();
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::TrayOpenSettings(target) => {
@@ -1275,7 +1277,18 @@ impl DesktopHostState {
             }
             DesktopHostMsg::TrayPrivacyStop(kind) => {
                 let stopped = self.tray.stop_privacy_consumer(&kind);
-                if stopped > 0 {
+                if matches!(kind.as_str(), "screen_share" | "screen_sharing" | "share" | "sharing") {
+                    self.notifications
+                        .set_privacy_flag("screen_sharing", false, self.ws.current);
+                    self.widgets_host
+                        .set_privacy_flag("screen_sharing", false, self.ws.current, self.trace_ux);
+                    if conn_notes_visible(self) {
+                        self.push_notes_surface();
+                    }
+                }
+                if stopped > 0
+                    || matches!(kind.as_str(), "screen_share" | "screen_sharing" | "share" | "sharing")
+                {
                     if let Some(conn) = self.shell.as_mut() {
                         conn.last_proj_fp = None;
                     }
@@ -1285,23 +1298,20 @@ impl DesktopHostState {
                 return self.sync_focused_ime();
             }
             DesktopHostMsg::TrayToggleMute => {
-                if self.tray.audio.service_online {
-                    let next_gen = self.tray.audio.generation.saturating_add(1);
-                    let next_muted = !self.tray.audio.muted;
-                    let vol = self.tray.audio.volume_pct;
-                    let sink = self.tray.audio.active_sink.clone();
-                    let _ = self.tray.apply_audio_receipt(next_gen, vol, next_muted, sink);
-                    if let Some(conn) = self.shell.as_mut() {
-                        conn.last_proj_fp = None;
+                match self.tray.try_toggle_mute() {
+                    Ok(muted) => {
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                        self.sync_shell_projection(false);
+                        self.emit_tray_trace(
+                            "audio_mute_toggle",
+                            Some(if muted { "muted" } else { "unmuted" }),
+                        );
                     }
-                    self.sync_shell_projection(false);
-                    self.emit_tray_trace(
-                        "audio_mute_toggle",
-                        Some(if next_muted { "muted" } else { "unmuted" }),
-                    );
-                } else {
-                    self.tray.last_status_notice = Some("音频服务不可达，请检查宿主设置".into());
-                    self.emit_tray_trace("audio_unavailable", None);
+                    Err(reason) => {
+                        self.emit_tray_trace("audio_mute_denied", Some(reason));
+                    }
                 }
                 return self.sync_focused_ime();
             }
@@ -2334,12 +2344,67 @@ impl DesktopHostState {
         let vw = self.viewport.width;
         let vh = self.viewport.height;
         let card_w = 348.0_f32.min((vw - 24.0).max(240.0));
-        let card_h = if self.tray.clock_popover_open { 260.0 } else { 420.0 };
+        let card_h = if self.tray.clock_popover_open {
+            116.0
+        } else {
+            let mut h = 296.0_f32;
+            h += (self.tray.privacy_consumers.len() as f32) * 28.0;
+            if self.tray.pending_display_revert.is_some() {
+                h += 32.0;
+            }
+            if self.tray.last_status_notice.is_some() {
+                h += 28.0;
+            }
+            h.min((vh - 72.0).max(160.0))
+        };
         let left = (vw - card_w - 12.0).max(8.0);
         let right = left + card_w;
-        let bottom = (vh - 52.0).max(60.0);
+        let bottom = (vh - 80.0).max(60.0);
         let top = (bottom - card_h).max(8.0);
         x >= left && x <= right && y >= top && y <= bottom
+    }
+
+    fn handle_tray_input_cycle(&mut self) {
+        match self.tray.try_cycle_input_source() {
+            Ok(label) => {
+                if let Some(conn) = self.shell.as_mut() {
+                    conn.last_proj_fp = None;
+                }
+                self.sync_shell_projection(false);
+                self.emit_tray_trace("input_cycle", Some(label));
+            }
+            Err(reason) => {
+                self.emit_tray_trace("input_cycle_readonly", Some(reason));
+            }
+        }
+    }
+
+    fn sync_privacy_flag_across_surfaces(&mut self, flag: &str, on: bool) {
+        self.notifications
+            .set_privacy_flag(flag, on, self.ws.current);
+        self.widgets_host
+            .set_privacy_flag(flag, on, self.ws.current, self.trace_ux);
+        match flag {
+            "share" | "screen_share" | "screen_sharing" | "sharing" => {
+                if on {
+                    self.tray
+                        .set_privacy_consumer("screen_share", "host", "屏幕共享");
+                } else {
+                    let _ = self.tray.stop_privacy_consumer("screen_share");
+                }
+            }
+            "lock" | "locked" => {
+                self.tray.set_locked(on);
+            }
+            _ => {}
+        }
+        if conn_notes_visible(self) {
+            self.push_notes_surface();
+        }
+        if let Some(conn) = self.shell.as_mut() {
+            conn.last_proj_fp = None;
+        }
+        self.sync_shell_projection(false);
     }
 
     fn emit_tray_trace(&self, action: &str, detail: Option<&str>) {
@@ -2918,11 +2983,7 @@ impl DesktopHostState {
                     self.emit_notify_trace("notes_enabled", None, Some(if on { "1" } else { "0" }));
                 }
                 DesktopBusCmd::NotesPrivacy(flag, on) => {
-                    self.notifications
-                        .set_privacy_flag(&flag, on, self.ws.current);
-                    self.widgets_host
-                        .set_privacy_flag(&flag, on, self.ws.current, self.trace_ux);
-                    self.push_notes_surface();
+                    self.sync_privacy_flag_across_surfaces(&flag, on);
                     self.emit_notify_trace("privacy", None, Some(&format!("{flag}={on}")));
                 }
                 DesktopBusCmd::NotesAction(id, act) => {
@@ -3101,8 +3162,7 @@ impl DesktopHostState {
                         .dispatch_island_action(&act, self.ws.current, self.trace_ux);
                 }
                 DesktopBusCmd::IslandPrivacy(flag, on) => {
-                    self.widgets_host
-                        .set_privacy_flag(&flag, on, self.ws.current, self.trace_ux);
+                    self.sync_privacy_flag_across_surfaces(&flag, on);
                 }
                 DesktopBusCmd::WidgetUnmount(id) => {
                     self.widgets_host
@@ -3132,12 +3192,7 @@ impl DesktopHostState {
                     }
                 }
                 DesktopBusCmd::TrayInputCycle => {
-                    self.tray.ime.cycle_scheme();
-                    self.tray.bump();
-                    if let Some(conn) = self.shell.as_mut() {
-                        conn.last_proj_fp = None;
-                    }
-                    self.emit_tray_trace("input_cycle", Some(self.tray.ime.scheme.short_label()));
+                    self.handle_tray_input_cycle();
                 }
                 DesktopBusCmd::TrayClockToggle => {
                     if self.tray.clock_popover_open {
@@ -3464,7 +3519,7 @@ impl DesktopHostState {
                 tray_input_label: self.tray.ime.scheme.short_label().to_string(),
                 tray_status_summary: self.tray.tray_status_summary(),
                 tray_privacy_active: !self.tray.privacy_consumers.is_empty(),
-                tray_open: self.tray.panel_open || self.tray.clock_popover_open,
+                tray_open: self.tray.panel_open,
                 tray_has_battery: self.tray.has_battery,
                 fp,
             };
@@ -4379,9 +4434,6 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         };
         let accent = iced::Color::from_rgb8(59, 130, 246);
         let card_w = 348.0_f32.min((state.viewport.width - 24.0).max(240.0));
-        let card_h = if state.tray.clock_popover_open { 248.0 } else { 408.0 };
-        let left = (state.viewport.width - card_w - 12.0).max(8.0);
-        let top = (state.viewport.height - 52.0 - card_h).max(8.0);
 
         let mut body = iced::widget::Column::new().spacing(8);
         if state.tray.clock_popover_open {
@@ -4431,18 +4483,31 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 ]
                 .align_y(iced::Alignment::Center),
             );
+            let audio_ctrl = state
+                .tray
+                .capabilities
+                .get("audio")
+                .is_some_and(|c| c.ownership == crate::ui::desktop_tray::CapabilityOwnership::Controllable);
+            let input_ctrl = state
+                .tray
+                .capabilities
+                .get("input_source")
+                .is_some_and(|c| c.ownership == crate::ui::desktop_tray::CapabilityOwnership::Controllable);
             body = body.push(
                 iced::widget::row![
                     iced::widget::button(
-                        iced::widget::text(format!(
-                            "输入源: {}",
-                            state.tray.ime.scheme.short_label()
-                        ))
+                        iced::widget::text(if input_ctrl {
+                            format!("输入源: {}", state.tray.ime.scheme.short_label())
+                        } else {
+                            format!("输入源: {} (只读)", state.tray.ime.scheme.short_label())
+                        })
                         .size(12),
                     )
                     .on_press(DesktopHostMsg::TrayInputCycle),
                     iced::widget::button(
-                        iced::widget::text(if state.tray.audio.muted {
+                        iced::widget::text(if !audio_ctrl {
+                            format!("音频: {}% (只读)", state.tray.audio.volume_pct)
+                        } else if state.tray.audio.muted {
                             "取消静音".to_string()
                         } else {
                             format!("静音 ({}%)", state.tray.audio.volume_pct)
@@ -4525,11 +4590,13 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
             container(tray_card)
                 .width(Length::Fill)
                 .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right)
+                .align_y(iced::alignment::Vertical::Bottom)
                 .padding(iced::Padding {
-                    top,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left,
+                    top: 8.0,
+                    right: 12.0,
+                    bottom: 80.0,
+                    left: 8.0,
                 })
                 .into(),
         );
@@ -5749,12 +5816,31 @@ mod tests {
         h.raise_slot(1);
         assert_eq!(h.focus_slot(), Some(1));
         assert_eq!(h.tray.ime.scheme.short_label(), "US");
+        // SD-01 §1: bluetooth capability MUST be present alongside the 6 other capabilities (7 total).
+        assert!(h.tray.capabilities.contains_key("bluetooth"));
+        assert_eq!(h.tray.capabilities.len(), 7);
 
-        // Input cycle updates scheme and IME state cleanly.
+        // F-02: Under HostEmbeddedLinux with fcitx5_available == false (ReadOnly),
+        // TrayInputCycle MUST NOT fabricate US -> 拼!
+        let _ = h.update(DesktopHostMsg::TrayInputCycle);
+        assert_eq!(h.tray.ime.scheme.short_label(), "US");
+        assert!(h.tray.last_status_notice.as_deref().unwrap_or("").contains("只读"));
+
+        // F-01: Under ReadOnly / Unavailable audio, TrayToggleMute MUST NOT mutate muted state!
+        let before_muted = h.tray.audio.muted;
+        let _ = h.update(DesktopHostMsg::TrayToggleMute);
+        assert_eq!(h.tray.audio.muted, before_muted);
+
+        // When AunixStandalone (Controllable), both input cycle and audio toggle succeed honestly!
+        h.tray.session_mode = crate::ui::desktop_tray::SessionMode::AunixStandalone;
+        h.tray.audio.service_online = true;
+        h.tray.rebuild_capability_matrix();
         let _ = h.update(DesktopHostMsg::TrayInputCycle);
         assert_eq!(h.tray.ime.scheme.short_label(), "拼");
+        let _ = h.update(DesktopHostMsg::TrayToggleMute);
+        assert_eq!(h.tray.audio.muted, !before_muted);
 
-        // Open control center captures focus; Escape / dismiss restores focus to slot 1!
+        // Open control center captures focus; ArrowDown navigates; Escape / dismiss restores focus to slot 1!
         h.pre_tray_focus = h.focus_slot();
         h.tray.panel_open = true;
         assert!(h.has_panel());
@@ -5774,12 +5860,48 @@ mod tests {
         assert!(!h.tray.panel_open);
         assert_eq!(h.focus_slot(), Some(1));
 
-        // Clock popover open + outside click closes & restores focus!
+        // F-03: Clock popover open MUST NOT process ArrowDown (selected_section stays 1),
+        // and clicking above the compact clock card dismisses & restores focus!
         h.pre_tray_focus = h.focus_slot();
         h.tray.clock_popover_open = true;
-        h.cursor = (40.0, 40.0);
+        let _ = h.update(DesktopHostMsg::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown),
+            modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown),
+            physical_key: iced::keyboard::key::Physical::Code(
+                iced::keyboard::key::Code::ArrowDown,
+            ),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        }));
+        assert_eq!(h.tray.selected_section, 1);
+        // Point right above the compact clock card (y = 580 on 800px screen) is OUTSIDE!
+        assert!(!h.tray_card_contains(1100.0, 580.0));
+        h.cursor = (1100.0, 580.0);
         let _ = h.update(DesktopHostMsg::PointerPressed(MouseButton::Left));
         assert!(!h.tray.clock_popover_open);
         assert_eq!(h.focus_slot(), Some(1));
+
+        // F-03: Bidirectional privacy & lockscreen cross-sync across Tray + PLAN-121 + PLAN-119!
+        h.sync_privacy_flag_across_surfaces("share", true);
+        assert!(h.tray.privacy_consumers.iter().any(|c| c.kind == "screen_share"));
+        assert!(h.notifications.privacy.screen_sharing);
+        assert!(h.widgets_host.hub.island.flags.screen_sharing);
+        let _ = h.update(DesktopHostMsg::TrayPrivacyStop("screen_share".into()));
+        assert!(h.tray.privacy_consumers.is_empty());
+        assert!(!h.notifications.privacy.screen_sharing);
+        assert!(!h.widgets_host.hub.island.flags.screen_sharing);
+
+        // Lockscreen sync cancels active IME composition and closes panels!
+        let _ = h.tray.ime.process_key(1, "n");
+        assert!(!h.tray.ime.preedit.is_empty());
+        h.tray.panel_open = true;
+        h.sync_privacy_flag_across_surfaces("lock", true);
+        assert!(h.tray.lockscreen.locked);
+        assert!(!h.tray.panel_open);
+        assert!(h.tray.ime.preedit.is_empty());
+        assert!(h.notifications.privacy.locked);
+        assert!(h.widgets_host.hub.island.flags.locked);
     }
 }
