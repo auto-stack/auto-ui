@@ -1,5 +1,9 @@
 # auto-ui 计划管理
 
+## 联合 M8.5 · Station C-10 桌面双轨与 IDE 对齐
+
+[UI-298 · M8.5 Windows 桌面双轨相机与 IDE 诊断对齐](298-m85-windows-desktop-dual-track-and-ide-diagnostics.md) · **drafting · r1 待复核**（承接 `auto-lang/PLAN-1526` Station C `C-10` 阻断；与 `PLAN-1531` 并行独立）。
+
 ## 显示文字选择与复制
 
 [UI-293 · 普通显示文字默认可选](archive/293-default-display-text-selection.md) · **已归档 9/9**（实现 `f23e505f`、Windows 增量签收 `2f2d440fa`，[规范](../specs/ui/text-selection.md)，[复审](../reviews/plan-293.md)，[报告](../reports/plan-293.md)） · [设计](../design/autoui/display-text-selection-design.md) · [路线](../design/autoui/display-text-selection-roadmap.md#default)。承接 AutoOS ACS-20A，已完成 Spark Linux ARM64 与 Windows AMD64 签收；Aunix 纯 Wayland 与 `config_editor.at#L196` 人工拖选目视核验待对应宿主签收。
