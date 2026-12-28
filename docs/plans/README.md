@@ -2,7 +2,7 @@
 
 ## 联合 M8.5 · Station C-10 桌面双轨与 IDE 对齐
 
-[UI-298 · M8.5 Windows 桌面双轨相机与 IDE 诊断对齐](298-m85-windows-desktop-dual-track-and-ide-diagnostics.md) · **drafting · r1 待复核**（承接 `auto-lang/PLAN-1526` Station C `C-10` 阻断；与 `PLAN-1531` 并行独立）。
+[UI-298 · M8.5 Windows 桌面双轨相机与 IDE 诊断对齐](298-m85-windows-desktop-dual-track-and-ide-diagnostics.md) · **drafting · r2 已定稿（待开工）**（承接 `auto-lang/PLAN-1526` Station C `C-10` 阻断；与 `PLAN-1531` 并行独立）。
 
 ## 显示文字选择与复制
 

@@ -5,7 +5,7 @@ feature_name: m85-windows-desktop-dual-track-and-ide-diagnostics
 author: [Antigravity]
 created_at: 2026-12-28
 updated_at: 2026-12-28
-plan_revision: 1
+plan_revision: 2
 priority: P0
 milestone: v0.6-M8.5
 depends_on: [PLAN-169, PLAN-290, PLAN-294, PLAN-295]
@@ -74,15 +74,18 @@ total_steps: 7
 2. 修复真实根因（禁止绕过 `SendInput` 或在测试脚本中直接调用 `CameraComponent::on`）。
 3. 验收要求：`direct`、`rq`、`legacy-ui` 必须观察到真实按下/抬起事件、触发 `CameraComponent::on`、写出 `application-1.json` 并产生新的相机与客户区像素变化；`drop-input` 与 `hold-camera` 继续作为负控按预期拦截或拒绝。
 
-### 5.2 D2 · 桌面相机显式 AACE 双轨入口
+### 5.2 D2 · 桌面相机显式 AACE 双轨入口（r2 已定稿：沿用 `UI-290` / `M4CE/1`）
 
-1. 保持 `age_renderqueue` 默认无选项行为完全不变（RACE / `AgeSession::open_lighting_env_modules`，零 AACE 探测）。
-2. 为 `age_renderqueue`（`direct` 与 `client`/`rq`）增加显式 AACE 选择参数/配置（例如 `--ace-impl=auto` 配合显式准备的工具、前端包/Gen1 路径、预期 64 位摘要与私有状态目录；参数不全、相对路径、冲突或身份不符一律在建窗前 fail-closed 报错退出，零静默回落）。
-3. 在 `CameraSample` 上保留原有 RACE 构造函数，新增显式 AACE 构造路径，接入 `age-ace-session` 的受检事件与执行能力（优先评估 `UI-295` `m6_session` 已发布 ABC + 执行票据路径，其次核对 `M4CE/1` 受检事件约束）：
-   - 按钮点击先校验当前正文代、消息名、接收组件与执行票据，再由获准的 AACE 会话执行并读取更新后的 `pose`；
-   - 在 `application-*.json` 输出可核验的轨别见证字段（如 `impl`、`event_backend`、会话/发布 ABC 身份、预期与实际摘要、派发计数、`race_invocations` 必须为 `0`）；
-   - 关于 `CameraSample::projection` 对 `ace_av::age_package::observe_lighting_env` 的依赖：在 §10 复核确定最终方案——（A）若场景静态网格/相机表可从受检源与 AACE 执行得到的 `pose` 确定性投影且无隐藏 RACE 编译，需明确记录证明范围；或（B）若要求完整场景观察也由 AACE 已发布 ABC/宿主接口产出，则标记为语言仓接口依赖并协同补齐。严禁在 AACE 轨隐式调用 RACE 重编场景。
-4. 补齐篡改清单、错身份、缺前端包与断连的负控，确保不创建错误窗体、不遗留子进程与临时目录。
+依据 [age-checked-events.md](../specs/runtime/age-checked-events.md) 与 `auto-lang@3d81d94c18`（已为 `camera.at` 补齐 `MoveCamera` `M4CE/1` 受检事件检查）：
+
+1. 保持 `age_renderqueue` 默认无选项行为完全不变（RACE / `AgeSession::open_lighting_env_modules`，`event_backend = "race/ace-av"`，`m4ce_witness = false`，零 AACE 探测）。
+2. 为 `age_renderqueue`（`direct` 与 `client`/`rq`）增加显式 AACE 选择参数/配置（例如 `--ace-impl=auto` 配合显式准备的 `m4-checked-events` 工具路径、Gen1 目录、预期身份与私有状态目录；参数不全、相对路径、冲突、清单篡改或身份不符一律在建窗前 fail-closed 报错退出，零静默回落）。
+3. 在 `CameraSample` 上保留原有 RACE 构造函数，新增显式 AACE 构造路径：
+   - 先通过 `AgeSession::open_lighting_env_modules` 建立可运行会话，再通过 `AgeSession::attach_checked(Box::new(M4CheckedEvents::...))` 绑定 `M4CE/1` 生产方身份与 `m4ce-event/1` 检查版本（任一校验失败即中止建窗，绝不降级回 RACE）；
+   - `CameraSample::click()` 改经 `send_args_with_ticket(&self.message, &[], ticket)` 派发，入队前校验当前 `body_generation`、组件、无参 `MoveCamera` arity 与处理器存在性，再更新 `pose` 与场景相机；
+   - 在 `application-*.json` 输出可核验的轨别见证字段：`event_backend: "aace-checked/ace-av"`、`m4ce_witness: true`、`producer_identity`、`checked_component`、`checked_body_generation`、`dispatched_events`；
+   - **诚实边界声明**：场景观察 `CameraSample::projection`（`ace_av::age_package::observe_lighting_env`）在 M8.5 继续复用当前受检 `AgeSession` 运行时（不新增 M8.5 跨仓 ABC/ABI 协议扩展），完整 AACE 场景观察与照明环境 ABC 执行归 M9+。
+4. 补齐篡改清单、错身份、缺前端包/Gen1 与断连负控，确保不创建错误窗体、不遗留子进程与临时目录。
 
 ### 5.3 D3 · `auto-lsp` 跨目录与多布局双轨对齐
 
@@ -92,7 +95,7 @@ total_steps: 7
 2. **双轨诊断语法/配置一致（`flat` / `package` / `cross`）**：对照 `diagnostics.rs`（RACE）与 `m5_session.rs`（AACE `M5PS/1`）在 `use util: hello`、`use pac.util: hello`、`use pac.lib.util` 下的实际前端规则集与解析输入，区分：
    - 属于 `auto-lsp` 误拼包名/入口/快照或诊断路径选错的 bug → 在 `auto-lsp` 修复，确保合法多文件工程零误报、编辑 `util.at` 报出准确 UTF-16 范围并可修复清空；
    - 属于语言仓某语法配置（`rules-v1` 等）与 RACE 的真实支持边界差异 → 明确列出语法样例与两端错误码，按契约协调统一，不在 `auto-lsp` 中静默吞掉或改写错误码。
-3. **嵌套子目录（`nested`: `lib/util.at`）契约明确化**：`m4_project.rs` `from_documents` 当前按 `M4PC/1` 扁平文件名约束拒绝子目录（`m4.request/unsupported-path` / `m5.request/unsupported-path`），而 RACE 返回 `source.unsupported`。本案按 §10 复核二选一：① 若 M8.5 决定支持子目录工程，需协同 `auto-lang` 扩展 `M4PC/1`/`M5PS/1` 相对路径传输后再在 `auto-lsp` 放开；② 若 M8.5 维持单层扁平快照边界，则显式固化双轨一致的拒控码、文档契约与测试口径（保留未打开 `lib/util.at` 的符号解析正例），绝不隐式降级。
+3. **嵌套子目录（`nested`: `lib/util.at`）契约（r2 已定稿：维持 M8.5 单层扁平快照边界）**：已核实 `crates/auto-lsp/src/diagnostics.rs`（RACE `ace-core` `source::packages::binding` 的 `valid_id` 不含嵌套模块 ID）与 `crates/auto-lsp/src/m4_project.rs`（`M4PC/1`/`M5PS/1` 仅允许工作区根直接子文件的纯 `.at` 文件名）均不承载子目录模块路径；在 M8.5 冻结阶段跨语言语法与协议扩展嵌套路径会破坏冻结范围。因此 M8.5 维持单层扁平打开文档快照边界：双轨对已打开 `lib/util.at` 均显式拒绝/标为不支持（零静默降级），保留未打开 `lib/util.at` 的跨目录符号/悬停解析正例（`cross`），并将诊断与符号对齐聚焦在 `flat`、`direct`、`package`、`cross` 与 `dotted`。
 
 ### 5.4 D4 · `ui290_v01` 对齐 `PLAN-1482` 清单前移拒控
 
@@ -119,10 +122,10 @@ total_steps: 7
 | 用例 | 入口与环境 | 独立预期与负控 | 关联验收 |
 |---|---|---|---|
 | V-01 | Windows 空闲桌面运行 `verify_rq.py` / `verify_direct.py` 对 `direct`、`rq`、`legacy-ui`、`drop-input`、`hold-camera`、`disconnect`、`reject-age`、`compare`（默认 RACE） | `direct`/`rq`/`legacy-ui` 真实 `SendInput` 触发 `PointerPressed`/`PointerReleased` → `application-1.json` → 相机与客户区像素变化，`compare` 逐像素一致；`drop-input`/`hold-camera`/`reject-age`/`disconnect` 按预期拒控/收尾，`Job.active=0` | AC-01 |
-| V-02 | 同上脚本/入口在显式 AACE 轨运行 `direct`、`rq` 与 `compare`（对比同源 RACE 基准） | 携带 AACE 见证（`race_invocations=0`），`application-0/1.json` 姿态与相机矩阵、场景/客户区截图与 RACE 轨一致；缺参数、错摘要、篡改清单、错身份均在消费前拒绝且无窗体/子进程残留 | AC-02 |
-| V-03 | `cargo test --offline --locked -p auto-lsp`（含 `m4_aace_diagnostics`、`m5_aace_component_diagnostics`、`m6_aace_lsp_session`）+ 7 场景 × 双轨 stdio 矩阵（含中文/空格路径、CRLF、UTF-16 范围） | `LSP 12/12` 及原 M4/M5/M6 回归全过；`flat`/`direct`/`package`/`cross`/`dotted` 符号与诊断符合 §5.3 定稿契约；`nested` 按 §10 裁定严格对称；全部 `Job.active=0`、`snap_removed=true`、磁盘零修改 | AC-03 |
+| V-02 | 同上脚本/入口在显式 AACE 轨运行 `direct`、`rq` 与 `compare`（对比同源 RACE 基准） | 携带 `event_backend="aace-checked/ace-av"`、`m4ce_witness=true` 与身份/正文代/派发计数见证，`application-0/1.json` 姿态与相机矩阵、场景/客户区截图与 RACE 轨一致；缺参数、错摘要、篡改清单、错身份均在建窗前 fail-closed 拒绝且无窗体/子进程残留 | AC-02 |
+| V-03 | `cargo test --offline --locked -p auto-lsp`（含 `m4_aace_diagnostics`、`m5_aace_component_diagnostics`、`m6_aace_lsp_session`）+ 7 场景 × 双轨 stdio 矩阵（含中文/空格路径、CRLF、UTF-16 范围） | `LSP 12/12` 及原 M4/M5/M6 回归全过；`flat`/`direct`/`package`/`cross`/`dotted` 符号与诊断符合 §5.3 定稿契约；`nested` 按单层扁平契约双轨显式拒控/不支持且无降级；全部 `Job.active=0`、`snap_removed=true`、磁盘零修改 | AC-03 |
 | V-04 | `cargo test --offline --locked -p age-ace-session`（含 `UI-290` `m4_aace_checked_events`、`UI-295` `m6_aace_age_session` 与默认 RACE 用例） | `UI-290` 10/10（错身份与篡改清单分别命中精确拒控码）、`UI-295` 8/8、默认 RACE 61/61，零跳过、零残留 | AC-04 |
-| V-05 | 升基线至 `auto-ui/master@5cec99617+` 后复跑 `UI-291`、`UI-296`、`auto-ui-tools` 命名回归与无窗 RQ 队列测试 | 确认自 `05c8068f5` 至最新主线无回退：`UI-291` 10/10、`UI-296` 8/8、`tools` 2/2、无窗 RQ 3/3 | AC-05 |
+| V-05 | 基于 `auto-ui/master@6855e12f+`（`5cec99617` 之上）复跑 `UI-291`、`UI-296`、`auto-ui-tools` 命名回归与无窗 RQ 队列测试 | 确认自 `05c8068f5` 至 `6855e12f+` 无回退：`UI-291` 10/10、`UI-296` 8/8、`tools` 2/2、无窗 RQ 3/3 | AC-05 |
 | V-06 | 在 Spark 隔离 detached worktree 复跑非 Windows 受影响套件（`auto-lsp`、`age-ace-session`、`auto-ui-compiler` 命名集），输出交接清单给 `PLAN-1526` T-06/T-08 | 两端证据分列，记录最终 `auto-ui/master` 40 位提交、`Cargo.lock` 摘要与配套 `auto-lang` 提交，Spark `leftover_worktrees=0` | AC-06 |
 
 ## 7. 验收标准
@@ -131,15 +134,15 @@ total_steps: 7
 - AC-02（work / review，V-02）：显式 AACE 真窗 `direct`、`rq` 双轨对等通过，具备可核验 AACE 执行见证，错配置/篡改均 fail-closed，默认路径零变化。
 - AC-03（work / review，V-03）：`auto-lsp` 跨目录与多布局双轨符号/诊断按复核后的契约全部一致，`Job.active=0`、无快照残留、磁盘零修改。
 - AC-04（work / review，V-04）：`UI-290` 10/10、`UI-295` 8/8、默认 RACE 61/61，篡改清单与错身份拒控均保持精确断言。
-- AC-05（work / review，V-05）：新基线 `5cec99617+` 上受影响 `UI-291`/`UI-296`/`tools`/RQ 套件零回退。
+- AC-05（work / review，V-05）：新基线 `6855e12f+` 上受影响 `UI-291`/`UI-296`/`tools`/RQ 套件零回退。
 - AC-06（review / merge，V-06）：独立复审通过，零临时 hack、零未批准延后、零新增警告，正式提交合入 `auto-ui/master` 并移交 `PLAN-1526` 复验；本案不单独宣布 Station C `C-10` 或 `C-12` 通过。
 
 ## 8. 执行步骤
 
-- [ ] T-01（work，待用户复核 r1 与 §10，V-01 / AC-01）在 Windows 建立 `D:/autostack/.wt/ui-298/auto-ui`（`plan-298-dev`）及 `D:/autostack/plan-artifacts/ui-plan-298/`，核对 `5cec99617+` 基线与 `PLAN-1526` 兄弟 `auto-lang` 候选，复现 D1/D3/D4 基线失败。
+- [ ] T-01（work，r2 已定稿待开工，V-01 / AC-01）在 Windows 建立 `D:/autostack/.wt/ui-298/auto-ui`（`plan-298-dev`）及 `D:/autostack/plan-artifacts/ui-plan-298/`，核对 `6855e12f+` 基线与 `PLAN-1526` 兄弟 `auto-lang` 候选，复现 D1/D3/D4 基线失败。
 - [ ] T-02（work，依赖 T-01，V-01 / AC-01）定位并修复 D1 旧桌面窗口点击未派发根因，完成 RACE 轨 `direct`/`rq`/`legacy-ui` 与负控、`compare` 闭环取证。
-- [ ] T-03（work，依赖 T-02 与 §10.1 裁定，V-02 / AC-02）实现 D2 桌面相机显式 AACE 双轨入口与见证输出，完成双轨真窗对等与 fail-closed 负控验证。
-- [ ] T-04（work，依赖 T-01 与 §10.2 裁定，V-03 / AC-03）修复 D3 `auto-lsp` 跨目录/多布局符号解析与诊断一致性，落实 `nested` 边界契约并跑通 7 场景 × 双轨矩阵。
+- [ ] T-03（work，依赖 T-02，V-02 / AC-02）按 §5.2 定稿实现 D2 `open_lighting_env_modules` + `attach_checked`（`M4CE/1`）+ `send_args_with_ticket` 显式 AACE 桌面相机双轨入口与见证输出，完成双轨真窗对等与 fail-closed 负控验证。
+- [ ] T-04（work，依赖 T-01，V-03 / AC-03）按 §5.3 定稿修复 D3 `auto-lsp` 跨目录/多布局符号解析与诊断一致性，固化 `nested` 单层扁平边界并跑通 7 场景 × 双轨矩阵。
 - [ ] T-05（work，依赖 T-01，V-04、V-05 / AC-04、AC-05）对齐 D4 `ui290_v01` 对 `PLAN-1482` 的前移拒控断言，复跑 `UI-290`/`291`/`295`/`296`/`tools`/RQ 与默认 RACE。
 - [ ] T-06（review，依赖 T-02～T-05，V-01～V-06 / AC-01～AC-05）独立复审 diff、负控有效性、警告与 `SD-298-01..03`，并在 Spark 隔离 detached worktree 补跑非 Windows 受影响套件。
 - [ ] T-07（merge，依赖 T-06，V-06 / AC-06）合入 `auto-ui/master`，推送并归档本计划（`docs/plans/archive/`），按守卫清理 worktree 与临时材料，向 `PLAN-1526` 提供正式提交 SHA 与复验说明。
@@ -148,11 +151,12 @@ total_steps: 7
 
 - 2026-12-28 · stage: new · PLAN-298 r1 · outcome: pass（计划起草）· next: 用户复核 §4～§10 后进入 work。本轮仅完成取号与设计起草，未修改任何代码或测试。
 - 证据来源：`PLAN-1526` Windows 实测 `D:/autostack/plan-artifacts/plan-1526/sdkwork/desktop4/summary.json`（`auto-ui@05c8068f5`，3/8）及 `sdkwork/c10-r8/audit.json`（`auto-lang@fee692ff36` / `auto-ui@05c8068f5`，`UI-290` 9/10，IDE 14 轮 9/14 断言通过）。
+- 2026-12-28 · stage: review-plan · PLAN-298 r2 · outcome: pass（决策定稿）· next: 可在 Windows `D:/autostack/.wt/ui-298/auto-ui` 启动 `work`（T-01）。用户授权「你酌情决定」，已对照源码核验（`camera.at`、`age_session_core.rs`、`auto-lang@3d81d94c18`、`diagnostics.rs`、`m4_project.rs` 及 `05c8068f5..5cec99617` diff）锁定 §10 三项设计决策，零剩余未决设计问题。
 
-## 10. 待澄清事项
+## 10. 已裁定事项（原待澄清）
 
-复核阶段请确认以下三项设计决策后进入 `work`：
+以下三项设计决策已在 r2 依据实仓源码与 M8.5 冻结规则全部裁定，**无剩余未决设计问题**：
 
-1. **D2 `CameraSample::projection`（`observe_lighting_env`）在 AACE 轨的实现边界**：确认是（A）由 AACE `m6_session` 已发布 ABC / 受检事件执行点击并更新 `pose`，驱动确定性静态网格/相机投影（需如实标注场景观察来源），还是（B）要求语言仓同步导出 AACE 版 `observe_lighting_env` 观察接口后再接入。
-2. **D3 `nested` 子目录（`lib/util.at`）诊断契约**：确认是（A）由 `auto-lang` 同步扩展 `M4PC/1`/`M5PS/1` 支持相对路径快照（需跨仓协同），还是（B）M8.5 维持单层扁平快照边界，双轨统一拒控码与提示，仅要求 `flat`/`direct`/`package`/`cross`/`dotted` 符号与诊断完全对齐。
-3. **基线升级确认**：确认以当前 `auto-ui/master@5cec99617+`（已包含 `05c8068f5` 之后的 PLAN-119～123 等提交）作为 M8.5 Station C 统一 `auto-ui` 基线，并在合入后由 Spark 复核受影响套件，由 `PLAN-1526` T-08 统一重锁同版提交。
+1. **D2 `CameraSample` 显式 AACE 边界 → 方案 A（沿用 `UI-290` / `M4CE/1` + `auto-lang@3d81d94c18`）**：默认省略路径保持 100% RACE（`event_backend="race/ace-av"`，`m4ce_witness=false`）；显式 AACE 路径使用 `open_lighting_env_modules` + `attach_checked(Box::new(M4CheckedEvents::...))` + `send_args_with_ticket`，并在 `application-*.json` 输出 `event_backend="aace-checked/ace-av"` 与 `m4ce_witness=true` 等见证；`observe_lighting_env` 场景观察在 M8.5 诚实保留于当前受检 `AgeSession` 运行时（不新增跨仓 ABC/ABI 协议），完整照明环境 ABC 执行归 M9+。
+2. **D3 `nested` 子目录（`lib/util.at`）契约 → 方案 B（维持单层扁平快照边界）**：`diagnostics.rs` 的 RACE `valid_id` 与 `m4_project.rs` 的 `M4PC/1`/`M5PS/1` 扁平纯文件名规则均不支持嵌套模块 ID，避免在 M8.5 冻结期跨语法与协议扩面。双轨对已打开 `lib/util.at` 均显式拒绝/标为不支持（零静默降级），保留未打开 `lib/util.at` 的跨目录符号/悬停正例（`cross`），集中对齐 `flat`/`direct`/`package`/`cross`/`dotted`。
+3. **基线升级 → 确认采用 `auto-ui/master@6855e12f+`（基于 `5cec99617`）**：实查 `git diff --stat 05c8068f5..5cec99617` 在 `auto-lsp`、`age-ace-session`、`age_renderqueue.rs`、`camera_sample.rs`、`fixtures/plan169` 均为 0 行改动，仅 `desktop_protocol` 3 文件 `+66/-6`。在 T-05/T-06 完成 Windows 与 Spark ARM64 回归确认后，由 `PLAN-1526` T-08 统一重锁同版提交。
