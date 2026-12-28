@@ -168,4 +168,8 @@ type Counter is Widget {
 
 ## AutoOS PLAN-119
 
-[可交互小组件、活动岛与共享业务状态](../auto-os/docs/plans/119-desktop-ux-03-widgets-island.md) 由 AutoOS 登记。AutoUI 在同组 `os-119-dev` 实现四源 `view mini` 校验与共享业务状态（时钟/待办/音乐/系统监视器）、幂等修订回执、桌面层可遮挡小组件与活动岛仲裁/隐私/代次释放（`ui::desktop_widgets`、`desktop_widgets_host.rs`、`desktop_rq.rs`），AutoOS 负责 Auto Shell 源、宿主装配与实测。
+[可交互小组件、活动岛与共享业务状态](../auto-os/docs/plans/archive/119-desktop-ux-03-widgets-island.md) 由 AutoOS 登记（Linux r2 已归档）。AutoUI 实现四源 `view mini` AST 校验与共享业务状态（时钟/待办/音乐/系统监视器）、幂等修订回执、桌面层可遮挡小组件与活动岛仲裁/隐私/代次释放（`ui::desktop_widgets`、`desktop_widgets_host.rs`、`desktop_rq.rs`），AutoOS 负责 Auto Shell 源、宿主装配与实测。
+
+## AutoOS PLAN-120
+
+[虚拟桌面、窗口管理与切换动效](../auto-os/docs/plans/120-desktop-ux-04-workspaces-motion.md) 由 AutoOS 登记。AutoUI 在同组 `os-120-dev` 实现命名工作区模板/复制/安全迁移删除/隐私隔离会话恢复、冻结 MRU 切换器与旧代次拒收、标题栏双击/抓点拖拽还原/边吸附预览/网格与主从实排、三指手势与可中断动效降级阶梯及单调切换测点（`ui::desktop_ux04`、`desktop_workspaces.rs`、`desktop_rq.rs`、`desktop_host.rs`），AutoOS 负责 Auto Shell 源、宿主装配与实测。

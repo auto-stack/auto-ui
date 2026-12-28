@@ -11,7 +11,8 @@ const CONTROL: f32 = 38.;
 pub(super) struct VirtualWindow {
     slot: u64,
     pub(super) rect: Rectangle,
-    restore: Option<Rectangle>,
+    pub(super) restore: Option<Rectangle>,
+    pub(super) floating_rect: Option<Rectangle>,
     pub(super) minimized: bool,
     closing: Option<Instant>,
     incoming: Option<mpsc::Receiver<RqClient>>,
@@ -73,6 +74,7 @@ impl VirtualWindow {
                 height: h + BAR,
             },
             restore: None,
+            floating_rect: None,
             minimized: false,
             closing: None,
             client: None,
@@ -376,7 +378,10 @@ impl SpawnedApp {
 
     pub(super) fn visible(&self, ws: &Workspaces) -> bool {
         self.window.as_ref().is_none_or(|w| {
-            self.workspace == ws.current && !ws.show_desktop && !w.minimized && w.closing.is_none()
+            (self.workspace == ws.current || self.all_workspaces)
+                && !ws.show_desktop
+                && !w.minimized
+                && w.closing.is_none()
         })
     }
 }
@@ -451,13 +456,157 @@ impl DesktopHostState {
             return;
         }
         if self.focus_slot() != Some(slot) {
+            let t0 = self.ws.elapsed_ms();
             let mut app = self.spawned.remove(i);
-            self.ws.current = app.workspace;
+            let old_ws = self.ws.current;
+            if !app.all_workspaces {
+                self.ws.current = app.workspace;
+            }
             self.ws.show_desktop = false;
             if let Some(w) = &mut app.window {
                 w.minimized = false;
             }
             self.spawned.push(app);
+            let kind = if old_ws != self.ws.current {
+                crate::ui::desktop_ux04::TransitionKind::WorkspaceSwitch
+            } else {
+                crate::ui::desktop_ux04::TransitionKind::WindowSwitch
+            };
+            let tid = self.ws.transition.start(kind, old_ws, self.ws.current, Some(slot));
+            let t1 = self.ws.elapsed_ms();
+            if metrics() || self.trace_ux {
+                eprintln!(
+                    "[ux-motion] {}",
+                    serde_json::json!({
+                        "action": "window_focus",
+                        "tid": tid,
+                        "slot": slot,
+                        "from_ws": old_ws,
+                        "to_ws": self.ws.current,
+                        "duration_ms": self.ws.transition.duration_ms,
+                        "reduced_motion": self.ws.transition.reduced_motion,
+                        "t_input_ms": t0,
+                        "t_compose_ms": t1,
+                    })
+                );
+            }
+        }
+        self.sync_shell_projection(false);
+    }
+
+    /// PLAN-120 §5.2: Taskbar click on currently focused front window minimizes it;
+    /// otherwise raises/restores it without reordering the taskbar.
+    pub(super) fn focus_or_toggle_taskbar_slot(&mut self, slot: u64) {
+        if self.focus_slot() == Some(slot) {
+            self.minimize_slot(slot);
+        } else {
+            self.raise_slot(slot);
+        }
+    }
+
+    /// PLAN-120 §5.3: Apply real pixel-rounded Grid / Master-Stack / Free layout
+    /// to visible windows in the current workspace, preserving & restoring floating_rect.
+    pub(super) fn apply_workspace_layout(&mut self, mode_str: &str) {
+        let Some(mode) = crate::ui::desktop_ux04::LayoutMode::parse(mode_str) else {
+            return;
+        };
+        let area = self.window_area();
+        let area_f = crate::ui::desktop_ux04::RectF::new(area.x, area.y, area.width, area.height);
+        let cur_ws = self.ws.current;
+        self.ws.ux04_workspaces.set_layout_mode(cur_ws, mode, None);
+        self.layout = mode.as_str().to_string();
+
+        if mode == crate::ui::desktop_ux04::LayoutMode::Free {
+            for item in &mut self.spawned {
+                if !item.visible(&self.ws) {
+                    continue;
+                }
+                if let Some(w) = item.window.as_mut() {
+                    w.restore = None;
+                    if let Some(saved) = w.floating_rect.take() {
+                        w.rect = saved;
+                        w.fit(area);
+                    }
+                }
+            }
+        } else {
+            let slots: Vec<u64> = self
+                .spawned
+                .iter()
+                .filter(|s| s.visible(&self.ws))
+                .filter_map(|s| s.record.slot)
+                .collect();
+            let ratio = self
+                .ws
+                .ux04_workspaces
+                .meta(cur_ws)
+                .map_or(0.55, |m| m.master_ratio);
+            let rects = crate::ui::desktop_ux04::compute_tiling_rects(area_f, &slots, mode, ratio);
+            for (slot, rf) in rects {
+                if let Some(w) = self.win(slot) {
+                    if w.floating_rect.is_none() {
+                        w.floating_rect = Some(w.restore.unwrap_or(w.rect));
+                    }
+                    w.restore = None;
+                    w.rect = Rectangle {
+                        x: rf.x,
+                        y: rf.y,
+                        width: rf.width,
+                        height: rf.height,
+                    };
+                    w.fit(area);
+                }
+            }
+        }
+        if self.trace_ux || metrics() {
+            eprintln!(
+                "[ux-motion] {}",
+                serde_json::json!({
+                    "action": "layout_apply",
+                    "ws": cur_ws,
+                    "layout": self.layout,
+                })
+            );
+        }
+        self.sync_shell_projection(false);
+    }
+
+    pub(super) fn snap_slot(&mut self, slot: u64, zone_name: &str) {
+        let area = self.window_area();
+        let area_f = crate::ui::desktop_ux04::RectF::new(area.x, area.y, area.width, area.height);
+        let Some(w) = self.win(slot) else {
+            return;
+        };
+        match zone_name {
+            "free" | "restore" => {
+                if let Some(old) = w.restore.take().or_else(|| w.floating_rect.take()) {
+                    w.rect = old;
+                    w.fit(area);
+                }
+            }
+            "left" | "right" | "max" | "maximize" => {
+                let zone = match zone_name {
+                    "left" => crate::ui::desktop_ux04::SnapZone::LeftHalf,
+                    "right" => crate::ui::desktop_ux04::SnapZone::RightHalf,
+                    _ => crate::ui::desktop_ux04::SnapZone::Maximize,
+                };
+                if w.restore.is_none() {
+                    w.restore = Some(w.rect);
+                }
+                let r = crate::ui::desktop_ux04::compute_snap_rect(area_f, zone);
+                w.rect = Rectangle {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                };
+                if zone != crate::ui::desktop_ux04::SnapZone::Maximize {
+                    // Keep `restore` only for maximize fit() semantics; store snapped restore in floating_rect
+                    w.floating_rect = w.restore.take();
+                }
+                w.fit(area);
+            }
+            _ => {}
         }
         self.sync_shell_projection(false);
     }
@@ -583,11 +732,30 @@ impl DesktopHostState {
         }
         let slot = match capture {
             Some(Capture::Drag(slot, dx, dy)) => {
+                let area_f = crate::ui::desktop_ux04::RectF::new(
+                    area.x,
+                    area.y,
+                    area.width,
+                    area.height,
+                );
+                if matches!(event, Some((_, false))) {
+                    // Commit edge snap preview on release if hovering snap zone (§5.3).
+                    if let Some(zone) = self.snap_preview.take() {
+                        let zone_name = match zone {
+                            crate::ui::desktop_ux04::SnapZone::LeftHalf => "left",
+                            crate::ui::desktop_ux04::SnapZone::RightHalf => "right",
+                            crate::ui::desktop_ux04::SnapZone::Maximize => "max",
+                        };
+                        self.snap_slot(slot, zone_name);
+                    }
+                    return true;
+                }
                 if let Some(w) = self.win(slot) {
                     w.rect.x = px - dx;
                     w.rect.y = py - dy;
                     w.fit(area);
                 }
+                self.snap_preview = crate::ui::desktop_ux04::detect_snap_zone(area_f, px, py);
                 return true;
             }
             Some(Capture::Resize(slot, dx, dy)) => {
@@ -626,9 +794,65 @@ impl DesktopHostState {
                     w.fit(area);
                 } else if right <= 3. * CONTROL {
                     self.minimize_slot(slot);
-                } else if w.restore.is_none() {
-                    self.capture = Some(Capture::Drag(slot, x, py - r.y));
-                    return true;
+                } else {
+                    // PLAN-120 §5.3: Titlebar double-click toggles maximize/restore;
+                    // dragging a maximized/snapped window restores while preserving grab point.
+                    let now = Instant::now();
+                    let is_dbl = self
+                        .last_title_click
+                        .is_some_and(|(prev_slot, prev_at)| {
+                            prev_slot == slot && now.duration_since(prev_at).as_millis() <= 450
+                        });
+                    if is_dbl {
+                        if let Some(w) = self.win(slot) {
+                            if let Some(old) = w.restore.take().or_else(|| w.floating_rect.take()) {
+                                w.rect = old;
+                            } else {
+                                w.restore = Some(r);
+                            }
+                            w.fit(area);
+                        }
+                        self.last_title_click = None;
+                        self.capture = Some(Capture::Chrome);
+                    } else {
+                        let drag_cap = if let Some(w) = self.win(slot) {
+                            if let Some(saved) = w.restore.take().or_else(|| w.floating_rect.take()) {
+                                let cur_f = crate::ui::desktop_ux04::RectF::new(
+                                    r.x, r.y, r.width, r.height,
+                                );
+                                let saved_f = crate::ui::desktop_ux04::RectF::new(
+                                    saved.x,
+                                    saved.y,
+                                    saved.width,
+                                    saved.height,
+                                );
+                                let area_f = crate::ui::desktop_ux04::RectF::new(
+                                    area.x,
+                                    area.y,
+                                    area.width,
+                                    area.height,
+                                );
+                                let (restored, ndx, ndy) = crate::ui::desktop_ux04::grab_restore_rect(
+                                    cur_f, saved_f, px, py, area_f,
+                                );
+                                w.rect = Rectangle {
+                                    x: restored.x,
+                                    y: restored.y,
+                                    width: restored.width,
+                                    height: restored.height,
+                                };
+                                w.fit(area);
+                                Capture::Drag(slot, ndx, ndy)
+                            } else {
+                                Capture::Drag(slot, x, py - r.y)
+                            }
+                        } else {
+                            Capture::Drag(slot, x, py - r.y)
+                        };
+                        self.last_title_click = Some((slot, now));
+                        self.capture = Some(drag_cap);
+                        return true;
+                    }
                 }
                 self.capture = Some(Capture::Chrome);
             }

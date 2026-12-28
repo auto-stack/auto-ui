@@ -136,6 +136,13 @@ pub(crate) enum DesktopBusCmd {
     /// Bar settings button / desktop menu (`open_settings`).
     OpenSettings,
     WorkspaceAdd,
+    WorkspaceTemplate(String),
+    WorkspaceRename(usize, String),
+    WorkspaceDuplicate(usize),
+    WorkspaceDelete(usize),
+    WorkspaceDnd(usize, String),
+    WinPinAll(u64, bool),
+    WinSnap(u64, String),
     Workspace(usize),
     MoveTo(u64, usize),
     ShowDesktop(bool),
@@ -225,8 +232,45 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         (Some("refresh_desktop_icons"), _) => DesktopBusCmd::RefreshDesktopIcons,
         (Some("shutdown"), _) => DesktopBusCmd::Shutdown,
         (Some("summon"), Some("launcher")) => DesktopBusCmd::SummonLauncher,
-        (Some("layout_toggle"), Some(kind)) if !kind.is_empty() => {
+        (Some("layout_toggle"), Some(kind)) | (Some("layout"), Some(kind)) if !kind.is_empty() => {
             DesktopBusCmd::LayoutToggle(kind.to_string())
+        }
+        (Some("workspace_template"), Some(tpl)) if !tpl.is_empty() => {
+            DesktopBusCmd::WorkspaceTemplate(tpl.to_string())
+        }
+        (Some("workspace_rename"), Some(ws)) => {
+            if let (Some(id), Some(name)) = (positive(ws), parts.next()) {
+                DesktopBusCmd::WorkspaceRename(id, name.to_string())
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
+        (Some("workspace_duplicate"), Some(ws)) => positive(ws)
+            .map(DesktopBusCmd::WorkspaceDuplicate)
+            .unwrap_or(DesktopBusCmd::Other),
+        (Some("workspace_delete"), Some(ws)) => positive(ws)
+            .map(DesktopBusCmd::WorkspaceDelete)
+            .unwrap_or(DesktopBusCmd::Other),
+        (Some("workspace_dnd"), Some(ws)) => {
+            if let (Some(id), Some(pref)) = (positive(ws), parts.next()) {
+                DesktopBusCmd::WorkspaceDnd(id, pref.to_string())
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
+        (Some("win_pin_all"), Some(w)) => {
+            if let (Some(id), Some(flag)) = (positive(w), parts.next()) {
+                DesktopBusCmd::WinPinAll(id as u64, flag == "1" || flag == "true")
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
+        (Some("win_snap"), Some(w)) => {
+            if let (Some(id), Some(zone)) = (positive(w), parts.next()) {
+                DesktopBusCmd::WinSnap(id as u64, zone.to_string())
+            } else {
+                DesktopBusCmd::Other
+            }
         }
         (Some("open_settings"), _) => DesktopBusCmd::OpenSettings,
         (Some("desktop_icon_drag_start"), Some(id)) if !id.is_empty() => {
@@ -469,6 +513,7 @@ use desktop_workspaces::Workspaces;
 
 struct SpawnedApp {
     workspace: usize,
+    all_workspaces: bool,
     window: Option<VirtualWindow>,
     surface: Option<surface_io::Surface>,
     record: AceAppRecord,
@@ -510,6 +555,8 @@ pub(crate) struct DesktopHostState {
     wallpaper: Option<String>,
     grid: DesktopGridState,
     widgets_host: DesktopWidgetsHost,
+    last_title_click: Option<(u64, std::time::Instant)>,
+    snap_preview: Option<crate::ui::desktop_ux04::SnapZone>,
     picker: Option<WallpaperPicker>,
     picker_pending: bool,
     context_pending: bool,
@@ -652,6 +699,8 @@ impl DesktopHostState {
             wallpaper,
             grid,
             widgets_host,
+            last_title_click: None,
+            snap_preview: None,
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -1928,6 +1977,22 @@ impl DesktopHostState {
             }
             match cmd {
                 DesktopBusCmd::WorkspaceAdd => self.add_workspace(),
+                DesktopBusCmd::WorkspaceTemplate(tpl) => {
+                    let t = match tpl.as_str() {
+                        "work" => crate::ui::desktop_ux04::WorkspaceTemplate::Work,
+                        "leisure" => crate::ui::desktop_ux04::WorkspaceTemplate::Leisure,
+                        _ => crate::ui::desktop_ux04::WorkspaceTemplate::Blank,
+                    };
+                    self.create_workspace_template(t, None);
+                }
+                DesktopBusCmd::WorkspaceRename(id, name) => self.rename_workspace(id, &name),
+                DesktopBusCmd::WorkspaceDuplicate(id) => self.duplicate_workspace(id),
+                DesktopBusCmd::WorkspaceDelete(id) => self.delete_workspace_safe(id),
+                DesktopBusCmd::WorkspaceDnd(id, pref) => {
+                    let _ = self.ws.ux04_workspaces.set_dnd_pref(id, &pref);
+                }
+                DesktopBusCmd::WinPinAll(slot, on) => self.pin_slot_all_workspaces(slot, on),
+                DesktopBusCmd::WinSnap(slot, zone) => self.snap_slot(slot, &zone),
                 DesktopBusCmd::Workspace(id) => self.select_workspace(id, false),
                 DesktopBusCmd::MoveTo(slot, id) => self.move_slot(slot, id),
                 DesktopBusCmd::ShowDesktop(show) => self.select_workspace(self.ws.current, show),
@@ -1953,7 +2018,11 @@ impl DesktopHostState {
                     }
                 }
                 DesktopBusCmd::FocusWid(wid) => {
-                    self.raise_slot(wid);
+                    if source == CHROME_WID {
+                        self.focus_or_toggle_taskbar_slot(wid);
+                    } else {
+                        self.raise_slot(wid);
+                    }
                 }
                 DesktopBusCmd::CloseWid(wid) => {
                     self.close_slot(wid);
@@ -1993,11 +2062,9 @@ impl DesktopHostState {
                     self.launch_named(&["launcher", "028-launcher"], "launcher");
                 }
                 DesktopBusCmd::LayoutToggle(kind) => {
-                    if self.layout != kind {
-                        self.layout = kind;
-                        if let Some(conn) = self.shell.as_mut() {
-                            conn.last_proj_fp = None;
-                        }
+                    self.apply_workspace_layout(&kind);
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
                     }
                 }
                 DesktopBusCmd::OpenSettings => {
@@ -2434,6 +2501,7 @@ impl DesktopHostState {
         eprintln!("[session] ace dispatched app={id} pid={pid} slot={slot} entry={entry_display}");
         self.spawned.push(SpawnedApp {
             workspace: self.ws.current,
+            all_workspaces: false,
             window,
             surface: surface_io::Surface::attach(&mut child, id, &self.registry),
             record: AceAppRecord {
@@ -3032,6 +3100,35 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
         layers.push(rqhost::ime_listener(state.focused_ime_request()));
     }
 
+    if let Some(zone) = state.snap_preview {
+        let area = state.window_area();
+        let area_f = crate::ui::desktop_ux04::RectF::new(area.x, area.y, area.width, area.height);
+        let r = crate::ui::desktop_ux04::compute_snap_rect(area_f, zone);
+        let snap_box = container(iced::widget::Space::new().width(r.width).height(r.height))
+            .style(|_| container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgba(
+                    0.25, 0.56, 0.98, 0.22,
+                ))),
+                border: iced::Border {
+                    color: iced::Color::from_rgba(0.35, 0.68, 1.0, 0.75),
+                    width: 2.0,
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            });
+        layers.push(
+            container(snap_box)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(iced::Padding {
+                    top: r.y.max(0.0),
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: r.x.max(0.0),
+                })
+                .into(),
+        );
+    }
     if let Some(island) = state.widgets_host.island_view(state.config.dark_theme) {
         layers.push(island);
     }
@@ -3126,6 +3223,8 @@ impl DesktopHostState {
             wallpaper: None,
             grid: DesktopGridState::for_test(Size::new(1280., 800.)),
             widgets_host: DesktopWidgetsHost::boot(&[], true, 1, false),
+            last_title_click: None,
+            snap_preview: None,
             picker: None,
             picker_pending: false,
             context_pending: false,
@@ -3159,6 +3258,7 @@ impl DesktopHostState {
         let window = VirtualWindow::new(slot, self.viewport, self.window_area(), id);
         self.spawned.push(SpawnedApp {
             workspace: self.ws.current,
+            all_workspaces: false,
             window: Some(window),
             surface: None,
             record: AceAppRecord {
@@ -3802,6 +3902,59 @@ mod tests {
         state.ws.consume_release(MouseButton::Left);
         assert!(state.ws.take_release(MouseButton::Left));
         assert!(!state.ws.take_release(MouseButton::Left));
+    }
+
+    #[test]
+    fn ux04_host_tiling_snap_grab_restore_workspace_lifecycle_and_taskbar_toggle() {
+        let mut host = DesktopHostState::test_host();
+        host.test_app(1, "011-calculator");
+        host.test_app(2, "015-notes");
+        host.test_app(3, "012-clock");
+
+        // Apply real grid layout -> all 3 windows repositioned non-overlapping inside area
+        host.apply_workspace_layout("grid");
+        assert_eq!(host.layout, "grid");
+        let r1 = host.win(1).unwrap().rect;
+        let r2 = host.win(2).unwrap().rect;
+        assert!(r1.x + r1.width <= r2.x + 1.0 || r1.y + r1.height <= r2.y + 1.0);
+
+        // Apply master-stack -> master wider than stack
+        host.apply_workspace_layout("master-stack");
+        assert_eq!(host.layout, "master-stack");
+        let m = host.win(1).unwrap().rect;
+        let s = host.win(2).unwrap().rect;
+        assert!(m.width > s.width);
+
+        // Restore free layout recovers floating rects
+        host.apply_workspace_layout("free");
+        assert_eq!(host.layout, "free");
+
+        // Edge snap left/right & taskbar click-front-minimizes
+        host.snap_slot(1, "left");
+        assert_eq!(host.win(1).unwrap().rect.width, 640.0);
+        host.raise_slot(1);
+        assert_eq!(host.focus_slot(), Some(1));
+        host.focus_or_toggle_taskbar_slot(1);
+        assert!(host.win(1).unwrap().minimized);
+        host.focus_or_toggle_taskbar_slot(1);
+        assert!(!host.win(1).unwrap().minimized);
+
+        // Workspace template, rename, duplicate (no window clone!), pin-all-workspaces, safe delete
+        host.create_workspace_template(
+            crate::ui::desktop_ux04::WorkspaceTemplate::Work,
+            Some("工作现场"),
+        );
+        assert_eq!(host.ws.count, 2);
+        host.pin_slot_all_workspaces(1, true);
+        host.select_workspace(2, false);
+        assert!(host.spawned.iter().find(|a| a.record.slot == Some(1)).unwrap().visible(&host.ws));
+        host.duplicate_workspace(2);
+        assert_eq!(host.ws.count, 3);
+        assert_eq!(host.spawned.len(), 3); // duplicate NEVER cloned windows!
+        host.move_slot(2, 2);
+        host.delete_workspace_safe(2);
+        assert_eq!(host.ws.count, 2);
+        assert!(host.spawned.iter().any(|a| a.record.slot == Some(2) && a.workspace != 2));
     }
 
     #[test]

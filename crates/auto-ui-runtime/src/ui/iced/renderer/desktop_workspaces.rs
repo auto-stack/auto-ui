@@ -64,13 +64,47 @@ pub(super) struct Workspaces {
     // after focus moved, or returns to that client before delivering it.
     composing: bool,
     cancelled: bool,
+    pub(super) ux04_workspaces: crate::ui::desktop_ux04::WorkspaceRegistry,
+    pub(super) transition: crate::ui::desktop_ux04::TransitionState,
+    pub(super) swipe: crate::ui::desktop_ux04::SwipeGestureState,
+    pub(super) boot_instant: std::time::Instant,
+}
+
+fn resolve_workspaces_store_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("AUTO_DESKTOP_WORKSPACES_FILE") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(p) = std::env::var("AUTO_DESKTOP_LAYOUT_FILE") {
+        let pb = PathBuf::from(p.trim());
+        if let Some(parent) = pb.parent() {
+            return Some(parent.join("desktop-workspaces.json"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return Some(PathBuf::from(home).join(".autoos").join("desktop-workspaces.json"));
+        }
+    }
+    None
 }
 
 impl Default for Workspaces {
     fn default() -> Self {
+        let ux04_workspaces = crate::ui::desktop_ux04::WorkspaceRegistry::open(
+            if cfg!(test) {
+                None
+            } else {
+                resolve_workspaces_store_path()
+            },
+        );
+        let count = ux04_workspaces.doc.workspaces.len().max(1);
+        let current = ux04_workspaces.doc.active_workspace_id.clamp(1, count);
         Self {
-            current: 1,
-            count: 1,
+            current,
+            count,
             show_desktop: false,
             switcher: None,
             chrome_open: false,
@@ -85,11 +119,18 @@ impl Default for Workspaces {
             pending_releases: 0,
             composing: false,
             cancelled: false,
+            ux04_workspaces,
+            transition: crate::ui::desktop_ux04::TransitionState::default(),
+            swipe: crate::ui::desktop_ux04::SwipeGestureState::default(),
+            boot_instant: std::time::Instant::now(),
         }
     }
 }
 
 impl Workspaces {
+    pub(super) fn elapsed_ms(&self) -> f64 {
+        self.boot_instant.elapsed().as_secs_f64() * 1000.0
+    }
     pub(super) fn consume_release(&mut self, button: MouseButton) {
         self.pending_releases |= 1 << button as u8;
     }
@@ -335,6 +376,23 @@ impl Workspaces {
     }
 
     pub(super) fn entries(&self) -> Vec<ShellWorkspace> {
+        if !self.ux04_workspaces.doc.workspaces.is_empty()
+            && self.ux04_workspaces.doc.workspaces.len() == self.count
+        {
+            return self
+                .ux04_workspaces
+                .doc
+                .workspaces
+                .iter()
+                .map(|w| ShellWorkspace {
+                    id: w.id,
+                    name: w.name.clone(),
+                    current: w.id == self.current,
+                    label: w.id.to_string(),
+                    more: String::new(),
+                })
+                .collect();
+        }
         (1..=self.count)
             .map(|id| ShellWorkspace {
                 id,
@@ -347,6 +405,11 @@ impl Workspaces {
     }
 
     fn neighbor(&self, right: bool) -> Option<usize> {
+        if !self.ux04_workspaces.doc.workspaces.is_empty()
+            && self.ux04_workspaces.doc.workspaces.len() == self.count
+        {
+            return self.ux04_workspaces.neighbor_id(self.current, right);
+        }
         if right {
             self.current.checked_add(1).filter(|n| *n <= self.count)
         } else {
@@ -403,22 +466,123 @@ impl DesktopHostState {
     }
 
     pub(super) fn add_workspace(&mut self) {
+        self.create_workspace_template(crate::ui::desktop_ux04::WorkspaceTemplate::Blank, None);
+    }
+
+    pub(super) fn create_workspace_template(
+        &mut self,
+        template: crate::ui::desktop_ux04::WorkspaceTemplate,
+        custom_name: Option<&str>,
+    ) {
         if self.opts.native_windows {
             return;
         }
-        if let Some(n) = self.ws.count.checked_add(1) {
-            self.ws.count = n;
+        let id = self
+            .ws
+            .ux04_workspaces
+            .create_workspace(template, custom_name);
+        self.ws.count = self.ws.ux04_workspaces.doc.workspaces.len();
+        if self.trace_ux {
+            eprintln!(
+                "[ux-motion] {}",
+                serde_json::json!({
+                    "action": "workspace_create",
+                    "id": id,
+                    "count": self.ws.count,
+                })
+            );
+        }
+        self.sync_shell_projection(false);
+    }
+
+    pub(super) fn rename_workspace(&mut self, id: usize, name: &str) {
+        if self.ws.ux04_workspaces.rename(id, name) {
+            self.sync_shell_projection(false);
+        }
+    }
+
+    pub(super) fn duplicate_workspace(&mut self, source_id: usize) {
+        if self.opts.native_windows {
+            return;
+        }
+        if self
+            .ws
+            .ux04_workspaces
+            .duplicate_layout_only(source_id)
+            .is_some()
+        {
+            self.ws.count = self.ws.ux04_workspaces.doc.workspaces.len();
+            self.sync_shell_projection(false);
+        }
+    }
+
+    pub(super) fn delete_workspace_safe(&mut self, id: usize) {
+        if self.opts.native_windows {
+            return;
+        }
+        let slots: Vec<u64> = self
+            .spawned
+            .iter()
+            .filter(|a| a.workspace == id && a.available())
+            .filter_map(|a| a.record.slot)
+            .collect();
+        match self.ws.ux04_workspaces.plan_delete(id, &slots) {
+            crate::ui::desktop_ux04::DeleteWorkspacePlan::LastWorkspaceBlocked => return,
+            crate::ui::desktop_ux04::DeleteWorkspacePlan::EmptyImmediate { .. } => {
+                self.ws.count = self.ws.ux04_workspaces.doc.workspaces.len();
+                self.ws.current = self.ws.ux04_workspaces.doc.active_workspace_id;
+            }
+            crate::ui::desktop_ux04::DeleteWorkspacePlan::ConfirmMigrate { .. } => {
+                if let Some((_del, target_ws, move_slots)) =
+                    self.ws.ux04_workspaces.confirm_delete()
+                {
+                    for s in move_slots {
+                        self.move_slot(s, target_ws);
+                    }
+                    self.ws.count = self.ws.ux04_workspaces.doc.workspaces.len();
+                    self.ws.current = self.ws.ux04_workspaces.doc.active_workspace_id;
+                }
+            }
+        }
+        self.sync_shell_projection(false);
+    }
+
+    pub(super) fn pin_slot_all_workspaces(&mut self, slot: u64, on: bool) {
+        if let Some(item) = self
+            .spawned
+            .iter_mut()
+            .find(|a| a.record.slot == Some(slot) && a.available())
+        {
+            item.all_workspaces = on;
             self.sync_shell_projection(false);
         }
     }
 
     pub(super) fn select_workspace(&mut self, id: usize, show_desktop: bool) {
-        if self.opts.native_windows || !(1..=self.ws.count).contains(&id) {
+        let valid_id = self
+            .ws
+            .ux04_workspaces
+            .doc
+            .workspaces
+            .iter()
+            .any(|w| w.id == id)
+            || (1..=self.ws.count).contains(&id);
+        if self.opts.native_windows || !valid_id {
             return;
         }
+        let t0 = self.ws.elapsed_ms();
+        let old_ws = self.ws.current;
         self.cancel_capture();
         self.ws.current = id;
         self.ws.show_desktop = show_desktop;
+        self.ws.ux04_workspaces.doc.active_workspace_id = id;
+        let _ = self.ws.ux04_workspaces.save();
+        let tid = self.ws.transition.start(
+            crate::ui::desktop_ux04::TransitionKind::WorkspaceSwitch,
+            old_ws,
+            id,
+            None,
+        );
         self.grid
             .sync_context(self.ws.current, &self.config.wallpaper_path, self.trace_ux);
         let occ = self.occluding_window_rects();
@@ -433,10 +597,35 @@ impl DesktopHostState {
         );
         self.push_desktop_surface();
         self.sync_shell_projection(false);
+        let t1 = self.ws.elapsed_ms();
+        if self.trace_ux || std::env::var_os("AUTO_OS_RQ_METRICS").is_some() {
+            eprintln!(
+                "[ux-motion] {}",
+                serde_json::json!({
+                    "action": "workspace_switch",
+                    "tid": tid,
+                    "from_ws": old_ws,
+                    "to_ws": id,
+                    "show_desktop": show_desktop,
+                    "duration_ms": self.ws.transition.duration_ms,
+                    "reduced_motion": self.ws.transition.reduced_motion,
+                    "t_input_ms": t0,
+                    "t_compose_ms": t1,
+                })
+            );
+        }
     }
 
     pub(super) fn move_slot(&mut self, slot: u64, target: usize) {
-        if self.opts.native_windows || !(1..=self.ws.count).contains(&target) {
+        let valid_target = self
+            .ws
+            .ux04_workspaces
+            .doc
+            .workspaces
+            .iter()
+            .any(|w| w.id == target)
+            || (1..=self.ws.count).contains(&target);
+        if self.opts.native_windows || !valid_target {
             return;
         }
         let Some(i) = self
@@ -447,6 +636,15 @@ impl DesktopHostState {
             return;
         };
         self.cancel_capture();
+        // PLAN-120 §5.3: Cancel active IME composition before moving a window.
+        self.ws.cancel_composition();
+        if let Some(c) = self.spawned[i]
+            .window
+            .as_mut()
+            .and_then(|w| w.client.as_mut())
+        {
+            c.forward_input(|wid| InputMsg::ImeCancelled { wid });
+        }
         // Global back-to-front order filtered by workspace is its per-desk MRU.
         let mut item = self.spawned.remove(i);
         item.workspace = target;
