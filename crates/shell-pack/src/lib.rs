@@ -966,6 +966,9 @@ pub enum NotificationCenterMsg {
     Close,
     Dismiss(String),
     ClearAll,
+    UndoClear,
+    FilterAll,
+    FilterUnread,
     OpenSource(String),
     SendCmd(String),
 }
@@ -1037,8 +1040,15 @@ impl Component for NotificationCenter {
             NotificationCenterMsg::Escape => {
                 self.on(NotificationCenterMsg::Close);
             }
-            NotificationCenterMsg::OpenSource(app) => {
-                if app != ("".to_string().as_str()) { self.on(NotificationCenterMsg::SendCmd(format!("{}{}", "activate\t", app))); self.visible = "0".to_string(); };
+            NotificationCenterMsg::FilterAll => {
+                self.on(NotificationCenterMsg::SendCmd("notes_filter\tall".to_string()));
+            }
+            NotificationCenterMsg::FilterUnread => {
+                self.on(NotificationCenterMsg::SendCmd("notes_filter\tunread".to_string()));
+            }
+            NotificationCenterMsg::OpenSource(id) => {
+                if id != ("".to_string().as_str()) { self.on(NotificationCenterMsg::SendCmd(format!("{}{}", "notes_open\t", id))); };
+                self.on(NotificationCenterMsg::Close);
             }
             NotificationCenterMsg::RebuildNotes => {
                 self.rows = vec![];
@@ -1050,6 +1060,9 @@ impl Component for NotificationCenter {
             NotificationCenterMsg::SendCmd(rec) => {
                 if (self.__desktop_cmd.as_str()) != ("".to_string().as_str()) { self.__desktop_cmd = format!("{}{}", self.__desktop_cmd, "\n"); };
                 self.__desktop_cmd = format!("{}{}", self.__desktop_cmd, rec);
+            }
+            NotificationCenterMsg::UndoClear => {
+                self.on(NotificationCenterMsg::SendCmd("notes_undo".to_string()));
             }
             NotificationCenterMsg::Init => {
                 self.visible = "0".to_string();
@@ -1067,13 +1080,16 @@ impl Component for NotificationCenter {
             "Close" => { self.on(NotificationCenterMsg::Close); true }
             "Dismiss" => match arg { Some(a) => { self.on(NotificationCenterMsg::Dismiss(a.to_string())); true }, None => false }
             "ClearAll" => { self.on(NotificationCenterMsg::ClearAll); true }
+            "UndoClear" => { self.on(NotificationCenterMsg::UndoClear); true }
+            "FilterAll" => { self.on(NotificationCenterMsg::FilterAll); true }
+            "FilterUnread" => { self.on(NotificationCenterMsg::FilterUnread); true }
             "OpenSource" => match arg { Some(a) => { self.on(NotificationCenterMsg::OpenSource(a.to_string())); true }, None => false }
             "SendCmd" => match arg { Some(a) => { self.on(NotificationCenterMsg::SendCmd(a.to_string())); true }, None => false }
             _ => false,
         }
     }
     fn view(&self) -> View<Self::Msg> {
-        if self.visible == "1" { View::MouseArea { content: Box::new(View::col().style("w-full h-full items-center").child(View::row().style("w-80").child(View::MouseArea { content: Box::new(View::col().style("w-full bg-card/80 border rounded-xl shadow-xl overflow-hidden").child(View::row().style("flex items-center px-4 py-3 border-b").child(View::text_styled("通知".to_string(), "text-foreground text-sm font-semibold")).child(View::button("\u{EE01}x\u{EE02}".to_string()).style("ml-auto h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Close).build()).child(View::button("全部清除").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::ClearAll).build()).build().with_overflow_scroll()).child(View::col().style(if self.nrows == 0 { "w-full".to_string() } else { "w-full max-h-[${.__panel_max_h}px] overflow-y-auto".to_string() }.as_str()).child(if self.nrows == 0 { View::col().style("w-full flex flex-col items-center py-5 bg-card rounded-xl").child(View::text_styled("暂无通知".to_string(), "text-muted-foreground text-sm")).build().with_overflow_scroll() } else { View::Empty }).child(View::col().children(self.rows.iter().map(|r| { View::MouseArea { content: Box::new(View::row().style("flex items-center gap-3 px-4 py-2 border-b cursor-pointer").child(if r["kind"].as_str().unwrap_or_default() == "success" { View::image_styled("lucide:check".to_string(), "h-4 w-4 text-success") } else { if r["kind"].as_str().unwrap_or_default() == "error" { View::image_styled("lucide:circle-alert".to_string(), "h-4 w-4 text-error") } else { View::image_styled("lucide:info".to_string(), "h-4 w-4 text-muted-foreground") } }).child(View::col().style("flex-1 gap-0").child(View::text_styled(format!("{}", r["msg"].as_str().unwrap_or_default().to_string()), "text-foreground text-sm")).child(View::text_styled(format!("{}", r["at"].as_str().unwrap_or_default().to_string()), "text-muted-foreground text-xs")).build().with_overflow_scroll()).child(View::button("×").style("h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Dismiss(r["id"].as_str().unwrap_or_default().to_string())).build()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::OpenSource(r["app"].as_str().unwrap_or_default().to_string())), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: None } }).collect::<Vec<_>>()).build()).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::RebuildNotes), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-80 pt-3 pr-3").ok() }).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::Close), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-screen h-screen").ok() } } else { View::col().style("w-full h-full").build().with_overflow_scroll() }
+        if self.visible == "1" { View::MouseArea { content: Box::new(View::col().style("w-full h-full items-center").child(View::row().style("w-80").child(View::MouseArea { content: Box::new(View::col().style("w-full bg-card/80 border rounded-xl shadow-xl overflow-hidden").child(View::row().style("flex items-center px-4 py-3 border-b").child(View::text_styled("通知".to_string(), "text-foreground text-sm font-semibold")).child(View::button("\u{EE01}x\u{EE02}".to_string()).style("ml-auto h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Close).build()).child(View::button("全部").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::FilterAll).build()).child(View::button("未读").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::FilterUnread).build()).child(View::button("撤销").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::UndoClear).build()).child(View::button("全部清除").style("h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::ClearAll).build()).build().with_overflow_scroll()).child(View::col().style(if self.nrows == 0 { "w-full".to_string() } else { "w-full max-h-[${.__panel_max_h}px] overflow-y-auto".to_string() }.as_str()).child(if self.nrows == 0 { View::col().style("w-full flex flex-col items-center py-5 bg-card rounded-xl").child(View::text_styled("暂无通知".to_string(), "text-muted-foreground text-sm")).build().with_overflow_scroll() } else { View::Empty }).child(View::col().children(self.rows.iter().map(|r| { View::MouseArea { content: Box::new(View::row().style("flex items-center gap-3 px-4 py-2 border-b cursor-pointer").child(if r["kind"].as_str().unwrap_or_default() == "success" { View::image_styled("lucide:check".to_string(), "h-4 w-4 text-success") } else { if r["kind"].as_str().unwrap_or_default() == "error" { View::image_styled("lucide:circle-alert".to_string(), "h-4 w-4 text-error") } else { View::image_styled("lucide:info".to_string(), "h-4 w-4 text-muted-foreground") } }).child(View::col().style("flex-1 gap-0").child(View::text_styled(format!("{}", r["msg"].as_str().unwrap_or_default().to_string()), "text-foreground text-sm")).child(View::text_styled(format!("{}", r["at"].as_str().unwrap_or_default().to_string()), "text-muted-foreground text-xs")).build().with_overflow_scroll()).child(View::button("×").style("h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10").on_click(|_| NotificationCenterMsg::Dismiss(r["id"].as_str().unwrap_or_default().to_string())).build()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::OpenSource(r["id"].as_str().unwrap_or_default().to_string())), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: None } }).collect::<Vec<_>>()).build()).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::RebuildNotes), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-80 pt-3 pr-3").ok() }).build().with_overflow_scroll()).build().with_overflow_scroll()), on_enter: None, on_exit: None, on_double_click: None, on_click: Some(NotificationCenterMsg::Close), on_context_menu: None, on_release: None, on_move: None, logical_extent: None, style: auto_ui_runtime::ui::style::Style::parse("w-screen h-screen").ok() } } else { View::col().style("w-full h-full").build().with_overflow_scroll() }
     }
 
     fn key_bindings(&self) -> std::collections::HashMap<String, String> {

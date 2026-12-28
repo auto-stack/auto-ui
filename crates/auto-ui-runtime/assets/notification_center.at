@@ -30,9 +30,9 @@
 // 消费者唯一：宿主 renderer 的 toggle_notification_center /
 // refresh_notification_panel / 通知面板键盘订阅。
 widget NotificationCenter {
-    // PLAN-014 W-08：OpenSource 整行点击跳来源（activate 两臂复用，
-    // 零新动词）；SendCmd 总线写单点（同 shell.at）。
-    msg { Init, RebuildNotes, Escape, Close, Dismiss(str), ClearAll, OpenSource(str), SendCmd(str) }
+    // PLAN-121 (UX-05): OpenSource emits notes_open + idempotent notes_close;
+    // FilterAll/FilterUnread/UndoClear expose single-source filtering & bounded undo.
+    msg { Init, RebuildNotes, Escape, Close, Dismiss(str), ClearAll, UndoClear, FilterAll, FilterUnread, OpenSource(str), SendCmd(str) }
 
     model {
         // ---- 接缝状态（desktop 宿主注入）----
@@ -68,12 +68,11 @@ widget NotificationCenter {
             // （真实链验证机制——mt-auto/填充条/col-reverse 在真实 Stack
             // 子层不可依赖，复验三连贴顶 0 实证）。卡片守卫 = 内层
             // mouse-area 幂等动作（卡片本体内点不关闭）。----
-            mouse-area (onclick: .Close) {
-                style: "w-full h-full"
+            mouse-area (onclick: .Close, style: "w-screen h-screen") {
                 col {
-                    style: "w-full h-full justify-start"
+                    style: "w-full h-full items-center"
                     row {
-                        style: "w-full justify-end"
+                        style: "w-80"
                         // PLAN-010 N6d：卡片守卫——onclick 幂等动作
                         // （RebuildNotes 纯重算）吞掉卡片本体内点。
                         mouse-area (onclick: .RebuildNotes, style: "w-80 pt-3 pr-3") {
@@ -90,6 +89,18 @@ widget NotificationCenter {
                                         onclick: .Close
                                         style: "ml-auto h-7 w-7 px-0 text-xs text-muted-foreground rounded hover:bg-primary/10"
                                     }
+                                    button "全部" {
+                                        onclick: .FilterAll
+                                        style: "h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10"
+                                    }
+                                    button "未读" {
+                                        onclick: .FilterUnread
+                                        style: "h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10"
+                                    }
+                                    button "撤销" {
+                                        onclick: .UndoClear
+                                        style: "h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10"
+                                    }
                                     button "全部清除" {
                                         onclick: .ClearAll
                                         style: "h-7 px-2 text-xs text-muted-foreground rounded hover:bg-primary/10"
@@ -100,13 +111,13 @@ widget NotificationCenter {
                                 // max-h + overflow-y-auto（028-launcher T38
                                 // 先例）——条目多时列表滚动，卡片恒为紧凑卡。
                                 col {
-                                    style: "w-full max-h-[${.__panel_max_h}px] overflow-y-auto"
+                                    style: if .nrows == 0 { "w-full" } else { "w-full max-h-[${.__panel_max_h}px] overflow-y-auto" }
                                     if .nrows == 0 {
                                         col {
                                             // PLAN-013 W3：补 w-full——容器无宽则收缩
                                             // 到内容宽，items-center 居中退化无效
                                             // （用户实机截图：文案贴左）。
-                                            style: "w-full flex flex-col items-center py-8"
+                                            style: "w-full flex flex-col items-center py-5 bg-card rounded-xl"
                                             text "暂无通知" { style: "text-muted-foreground text-sm" }
                                         }
                                     }
@@ -114,7 +125,7 @@ widget NotificationCenter {
                                         // PLAN-014 W-08：整行点击跳来源
                                         // （mouse-area 承载；× 钮在 iced 捕获
                                         // press 不冒泡——桌面格双击+菜单先例）。
-                                        mouse-area (onclick: .OpenSource(r.app)) {
+                                        mouse-area (onclick: .OpenSource(r.id)) {
                                             row {
                                                 style: "flex items-center gap-3 px-4 py-2 border-b cursor-pointer"
                                                 if r.kind == "success" {
@@ -189,19 +200,31 @@ widget NotificationCenter {
             .SendCmd("notes_dismiss\t" + id)
         }
 
-        // 全部清除：写上行总线。
+        // 全部清除：按当前过滤快照清除可清项（不误删进行中/需处理）。
         .ClearAll -> {
             .SendCmd("notes_clear")
         }
 
-        // PLAN-014 W-08：整行点击跳来源 app——activate 两臂（宿主：未运行
-        // 启动 / 运行聚焦，472 语义零新动词）；app = ""（宿主内部通知/旧
-        // 历史槽）no-op。跳转即收面板（激活面不被面板遮挡）。
-        .OpenSource(app) -> {
-            if app != "" {
-                .SendCmd("activate\t" + app)
-                .visible = "0"
+        // 撤销上次过滤清除（短时窗口按 ID+版本合并）。
+        .UndoClear -> {
+            .SendCmd("notes_undo")
+        }
+
+        .FilterAll -> {
+            .SendCmd("notes_filter\tall")
+        }
+
+        .FilterUnread -> {
+            .SendCmd("notes_filter\tunread")
+        }
+
+        // PLAN-121 (UX-05)：整行点击显式标记已读 + 宿主解析原区/原窗/原文档跳转
+        // （无来源或失效来源给出明确解释）并统一经幂等 Close 复位宿主可见性与铃铛。
+        .OpenSource(id) -> {
+            if id != "" {
+                .SendCmd("notes_open\t" + id)
             }
+            .Close()
         }
 
         // PLAN-014 W-02：追加语义单点（同 shell.at SendCmd）。
@@ -213,18 +236,13 @@ widget NotificationCenter {
         }
 
         // Esc 关闭：自隐（未读已在打开时清零，关闭不加未读——visible 门控）。
-        .Escape -> {
-            if .visible == "1" {
-                .visible = "0"
-            }
-        }
+        .Escape -> { .Close() }
 
-        // PLAN-012 W2：× / scrim 外点关闭——与 Esc 同一自隐臂语义
-        // （不加未读、不动历史；宿主 notification_visible 直读 visible，
-        // __wm_notes_visible 投影随动 → 铃铛高亮同步回落）。
+        // UX-01：独立编译面不能直接写宿主可见性。关闭时回传一次，释放输入。
         .Close -> {
             if .visible == "1" {
                 .visible = "0"
+                .SendCmd("notes_close")
             }
         }
     }

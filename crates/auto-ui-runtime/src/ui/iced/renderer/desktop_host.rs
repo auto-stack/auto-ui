@@ -126,6 +126,16 @@ pub(crate) enum DesktopBusCmd {
     /// The dashboard's own close control (`dashboard_close`).
     DashboardClose,
     NotesToggle,
+    NotesDismiss(u64),
+    NotesClear,
+    NotesUndo,
+    NotesMarkRead(u64),
+    NotesMarkAllRead,
+    NotesOpen(u64),
+    NotesFilter(String),
+    NotesEnabled(bool),
+    NotesPrivacy(String, bool),
+    NotesAction(u64, String),
     Shutdown,
     /// The shell changed the desktop icon list or layout and asks for a re-push.
     RefreshDesktopIcons,
@@ -196,6 +206,9 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         "show_desktop" => return DesktopBusCmd::ShowDesktop(true),
         "showdesk_return" => return DesktopBusCmd::ShowDesktop(false),
         "notes_close" => return DesktopBusCmd::NotesClose,
+        "notes_clear" => return DesktopBusCmd::NotesClear,
+        "notes_undo" => return DesktopBusCmd::NotesUndo,
+        "notes_mark_all_read" => return DesktopBusCmd::NotesMarkAllRead,
         "desktop_edit_toggle" => return DesktopBusCmd::DesktopEditToggle,
         "desktop_edit_commit" => return DesktopBusCmd::DesktopEditCommit,
         "desktop_edit_cancel" => return DesktopBusCmd::DesktopEditCancel,
@@ -246,6 +259,35 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
         (Some("dashboard_toggle"), _) => DesktopBusCmd::DashboardToggle,
         (Some("dashboard_close"), _) => DesktopBusCmd::DashboardClose,
         (Some("notes_toggle"), _) => DesktopBusCmd::NotesToggle,
+        (Some("notes_dismiss"), Some(id)) => id
+            .parse::<u64>()
+            .map(DesktopBusCmd::NotesDismiss)
+            .unwrap_or(DesktopBusCmd::Other),
+        (Some("notes_mark_read"), Some(id)) => id
+            .parse::<u64>()
+            .map(DesktopBusCmd::NotesMarkRead)
+            .unwrap_or(DesktopBusCmd::Other),
+        (Some("notes_open"), Some(id)) => id
+            .parse::<u64>()
+            .map(DesktopBusCmd::NotesOpen)
+            .unwrap_or(DesktopBusCmd::Other),
+        (Some("notes_filter"), Some(mode)) => DesktopBusCmd::NotesFilter(mode.to_string()),
+        (Some("notes_enabled"), Some(val)) => {
+            DesktopBusCmd::NotesEnabled(val == "1" || val == "true")
+        }
+        (Some("notes_privacy"), Some(flag)) => {
+            let on = parts
+                .next()
+                .is_some_and(|v| v == "1" || v == "true");
+            DesktopBusCmd::NotesPrivacy(flag.to_string(), on)
+        }
+        (Some("notes_action"), Some(id)) => {
+            if let (Ok(nid), Some(act)) = (id.parse::<u64>(), parts.next()) {
+                DesktopBusCmd::NotesAction(nid, act.to_string())
+            } else {
+                DesktopBusCmd::Other
+            }
+        }
         (Some("refresh_desktop_icons"), _) => DesktopBusCmd::RefreshDesktopIcons,
         (Some("shutdown"), _) => DesktopBusCmd::Shutdown,
         (Some("summon"), Some("launcher")) => DesktopBusCmd::SummonLauncher,
@@ -616,6 +658,8 @@ pub(crate) struct DesktopHostState {
     wallpaper: Option<String>,
     grid: DesktopGridState,
     widgets_host: DesktopWidgetsHost,
+    notifications: crate::ui::desktop_notifications::NotificationCenterHost,
+    pre_notes_focus: Option<u64>,
     launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine,
     last_title_click: Option<(u64, std::time::Instant)>,
     snap_preview: Option<crate::ui::desktop_ux04::SnapZone>,
@@ -693,6 +737,15 @@ impl DesktopHostState {
         let ws = Workspaces::default();
         let widgets_host =
             DesktopWidgetsHost::boot(&registry, config.dark_theme, ws.current, opts.fullscreen);
+        let mut notifications = crate::ui::desktop_notifications::NotificationCenterHost::load_or_init(
+            crate::ui::desktop_notifications::default_notifications_path(),
+        );
+        for w in &ws.ux04_workspaces.doc.workspaces {
+            notifications.set_workspace_dnd(
+                w.id,
+                crate::ui::desktop_notifications::WorkspaceDndPref::parse_str(&w.dnd_pref),
+            );
+        }
         let mut launcher_search = crate::ui::desktop_ux04::LauncherSearchEngine::with_defaults();
         for e in &registry {
             if !launcher_search.entries.iter().any(|x| x.id == e.id) {
@@ -779,6 +832,8 @@ impl DesktopHostState {
             wallpaper,
             grid,
             widgets_host,
+            notifications,
+            pre_notes_focus: None,
             launcher_search,
             last_title_click: None,
             snap_preview: None,
@@ -916,6 +971,38 @@ impl DesktopHostState {
                     return self.sync_focused_ime();
                 }
                 if let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = &kb {
+                    if conn_notes_visible(self) {
+                        let now_s = chrono::Utc::now().timestamp().max(0) as u64;
+                        match key {
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
+                                let sel = self.notifications.move_selection(1, now_s);
+                                self.emit_notify_trace("key_nav", sel, None);
+                                return self.sync_focused_ime();
+                            }
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => {
+                                let sel = self.notifications.move_selection(-1, now_s);
+                                self.emit_notify_trace("key_nav", sel, None);
+                                return self.sync_focused_ime();
+                            }
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Delete) => {
+                                if let Some(sel_id) = self.notifications.selected_item_id(now_s) {
+                                    if self.notifications.dismiss_item(sel_id, now_s) {
+                                        self.push_notes_surface();
+                                        self.sync_shell_projection(false);
+                                        self.emit_notify_trace("key_delete", Some(sel_id), None);
+                                    }
+                                }
+                                return self.sync_focused_ime();
+                            }
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
+                                if let Some(sel_id) = self.notifications.selected_item_id(now_s) {
+                                    self.open_notification_item(sel_id);
+                                }
+                                return self.sync_focused_ime();
+                            }
+                            _ => {}
+                        }
+                    }
                     if matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape))
                         && self.widgets_host.hub.island.expanded
                     {
@@ -1804,21 +1891,140 @@ impl DesktopHostState {
         self.push_dashboard_surface();
     }
 
-    /// Notification-centre content. The host keeps no notification list yet,
-    /// so the face gets an empty list and its "nothing here" state.
+    /// Notification-centre content: single-source projection from `self.notifications`.
+    /// Opening the panel NEVER clears unread count (PLAN-121 AC-02).
     fn push_notes_surface(&mut self) {
         let visible = self.shell.as_ref().map_or(false, |c| c.notes_visible);
-        let snap = NotesSnapshot {
-            hosted: true,
-            visible,
-            panel_max_h: (self.window_area().height - 48.0).max(160.0) as u32,
-            ..Default::default()
-        };
+        let now_s = chrono::Utc::now().timestamp().max(0) as u64;
+        let panel_max_h = (self.window_area().height - 48.0).max(160.0) as u32;
+        let snap = self
+            .notifications
+            .build_notes_snapshot(visible, panel_max_h, now_s);
         let mut buf = Vec::new();
         snap.wire_encode(&mut buf);
         if let Some(conn) = self.shell.as_mut() {
             conn.send_projection_push(shell_face::NOTIFICATION_CENTER, buf);
         }
+    }
+
+    pub(super) fn emit_notify_trace(
+        &self,
+        action: &str,
+        item_id: Option<u64>,
+        detail: Option<&str>,
+    ) {
+        if !self.trace_ux {
+            return;
+        }
+        let visible = conn_notes_visible(self);
+        eprintln!(
+            "[ux-notify] {}",
+            serde_json::json!({
+                "action": action,
+                "item_id": item_id,
+                "detail": detail,
+                "visible": visible,
+                "bell_highlighted": visible,
+                "unread": self.notifications.unread_count(),
+                "badge": self.notifications.badge_text(),
+                "count": self.notifications.doc.items.len(),
+                "focus": self.focus_slot(),
+                "ws": self.ws.current,
+                "expand_ms": self.notifications.panel_expand_ms(),
+                "elapsed_ms": self.ws.elapsed_ms(),
+            })
+        );
+    }
+
+    pub(super) fn close_notes_panel(&mut self, reason: &str) {
+        let was_visible = conn_notes_visible(self);
+        if !was_visible {
+            // Idempotent close: repeated/stale notes_close NEVER re-opens the panel!
+            self.emit_notify_trace("close_idempotent_noop", None, Some(reason));
+            return;
+        }
+        if let Some(conn) = self.shell.as_mut() {
+            conn.notes_visible = false;
+            conn.last_proj_fp = None;
+        }
+        self.push_notes_surface();
+        if let Some(prev_slot) = self.pre_notes_focus.take() {
+            if self
+                .spawned
+                .iter()
+                .any(|s| s.record.slot == Some(prev_slot) && s.available())
+            {
+                self.raise_slot(prev_slot);
+            }
+        }
+        self.sync_shell_projection(false);
+        self.emit_notify_trace("close", None, Some(reason));
+    }
+
+    fn open_notification_item(&mut self, id: u64) {
+        let live_windows: Vec<crate::ui::desktop_notifications::LiveWindowRef> = self
+            .spawned
+            .iter()
+            .filter(|s| s.available())
+            .filter_map(|s| {
+                let slot = s.record.slot?;
+                Some(crate::ui::desktop_notifications::LiveWindowRef {
+                    app_id: s.record.app.clone(),
+                    slot,
+                    generation: u64::from(s.record.generation),
+                    workspace_id: s.workspace,
+                    doc_ref: s.doc_title.clone(),
+                })
+            })
+            .collect();
+        let reg_apps: BTreeSet<String> = self.registry.iter().map(|e| e.id.clone()).collect();
+        let resolution = self.notifications.open_item(id, &live_windows, &reg_apps);
+        // Clear pre_notes_focus before closing if we are intentionally jumping to another target.
+        let jumped = matches!(
+            resolution,
+            Some(
+                crate::ui::desktop_notifications::JumpResolution::FocusWindow { .. }
+                    | crate::ui::desktop_notifications::JumpResolution::LaunchApp { .. }
+            )
+        );
+        if jumped {
+            self.pre_notes_focus = None;
+        }
+        self.close_notes_panel("open_source");
+        match resolution {
+            Some(crate::ui::desktop_notifications::JumpResolution::FocusWindow {
+                workspace_id,
+                slot,
+                ..
+            }) => {
+                if workspace_id != self.ws.current {
+                    self.select_workspace(workspace_id, false);
+                }
+                self.raise_slot(slot);
+                self.emit_notify_trace("jump_focus", Some(id), Some(&format!("ws={workspace_id},slot={slot}")));
+            }
+            Some(crate::ui::desktop_notifications::JumpResolution::LaunchApp {
+                app_id,
+                workspace_id,
+                ..
+            }) => {
+                if workspace_id != self.ws.current {
+                    self.select_workspace(workspace_id, false);
+                }
+                let (status, detail) = self.launch_or_activate(&app_id);
+                self.launcher_receipt(&app_id, status, &detail, None);
+                self.emit_notify_trace("jump_launch", Some(id), Some(&app_id));
+            }
+            Some(crate::ui::desktop_notifications::JumpResolution::MissingSource {
+                explanation,
+                ..
+            }) => {
+                self.emit_notify_trace("jump_missing_source", Some(id), Some(&explanation));
+            }
+            None => {}
+        }
+        self.push_notes_surface();
+        self.sync_shell_projection(false);
     }
 
     /// Dashboard (desktop widgets) content: one card per registry app that
@@ -2121,7 +2327,11 @@ impl DesktopHostState {
                     self.sync_shell_projection(false);
                 }
                 DesktopBusCmd::WorkspaceDnd(id, pref) => {
-                    let _ = self.ws.ux04_workspaces.set_dnd_pref(id, &pref);
+                    if self.ws.ux04_workspaces.set_dnd_pref(id, &pref) {
+                        let parsed =
+                            crate::ui::desktop_notifications::WorkspaceDndPref::parse_str(&pref);
+                        self.notifications.set_workspace_dnd(id, parsed);
+                    }
                 }
                 DesktopBusCmd::ActivateNew(id) => {
                     let multi = self.launcher_search.can_open_new_instance(&id);
@@ -2179,6 +2389,8 @@ impl DesktopHostState {
                     self.ws.transition.reduced_motion = on;
                     self.widgets_host
                         .set_privacy_flag("reduced", on, self.ws.current, self.trace_ux);
+                    self.notifications
+                        .set_privacy_flag("reduced", on, self.ws.current);
                 }
                 DesktopBusCmd::Workspace(id) => self.select_workspace(id, false),
                 DesktopBusCmd::MoveTo(slot, id) => self.move_slot(slot, id),
@@ -2186,9 +2398,98 @@ impl DesktopHostState {
                 DesktopBusCmd::Chrome(open) => self.ws.chrome_open = open,
                 DesktopBusCmd::Switcher => self.summon_switcher(),
                 DesktopBusCmd::NotesClose => {
-                    if conn_notes_visible(self) {
-                        self.dismiss_panel();
+                    self.close_notes_panel("bus_notes_close");
+                }
+                DesktopBusCmd::NotesDismiss(id) => {
+                    let now_s = chrono::Utc::now().timestamp().max(0) as u64;
+                    if self.notifications.dismiss_item(id, now_s) {
+                        self.push_notes_surface();
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                        self.emit_notify_trace("dismiss", Some(id), None);
                     }
+                }
+                DesktopBusCmd::NotesClear => {
+                    let now_s = chrono::Utc::now().timestamp().max(0) as u64;
+                    let removed = self.notifications.clear_filtered_snapshot(now_s);
+                    self.push_notes_surface();
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                    self.emit_notify_trace(
+                        "clear",
+                        None,
+                        Some(&format!("removed={}", removed.len())),
+                    );
+                }
+                DesktopBusCmd::NotesUndo => {
+                    let now_s = chrono::Utc::now().timestamp().max(0) as u64;
+                    let restored = self.notifications.undo_clear(now_s);
+                    self.push_notes_surface();
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                    self.emit_notify_trace("undo", None, Some(&format!("restored={restored}")));
+                }
+                DesktopBusCmd::NotesMarkRead(id) => {
+                    if self.notifications.mark_read(id) {
+                        self.push_notes_surface();
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.last_proj_fp = None;
+                        }
+                        self.emit_notify_trace("mark_read", Some(id), None);
+                    }
+                }
+                DesktopBusCmd::NotesMarkAllRead => {
+                    let marked = self.notifications.mark_all_read();
+                    self.push_notes_surface();
+                    if let Some(conn) = self.shell.as_mut() {
+                        conn.last_proj_fp = None;
+                    }
+                    self.emit_notify_trace("mark_all_read", None, Some(&format!("marked={marked}")));
+                }
+                DesktopBusCmd::NotesOpen(id) => {
+                    self.open_notification_item(id);
+                }
+                DesktopBusCmd::NotesFilter(mode) => {
+                    match mode.as_str() {
+                        "all" => {
+                            self.notifications.filter = Default::default();
+                        }
+                        "unread" => {
+                            self.notifications.filter.unread_only = true;
+                        }
+                        _ if mode.starts_with("source:") => {
+                            let s = mode["source:".len()..].trim().to_string();
+                            self.notifications.filter.source = if s.is_empty() { None } else { Some(s) };
+                        }
+                        _ if mode.starts_with("ws:") => {
+                            self.notifications.filter.workspace_id =
+                                mode["ws:".len()..].trim().parse::<usize>().ok();
+                        }
+                        _ => {}
+                    }
+                    self.push_notes_surface();
+                    self.emit_notify_trace("filter", None, Some(&mode));
+                }
+                DesktopBusCmd::NotesEnabled(on) => {
+                    self.notifications.set_notes_enabled(on);
+                    self.push_notes_surface();
+                    self.emit_notify_trace("notes_enabled", None, Some(if on { "1" } else { "0" }));
+                }
+                DesktopBusCmd::NotesPrivacy(flag, on) => {
+                    self.notifications
+                        .set_privacy_flag(&flag, on, self.ws.current);
+                    self.widgets_host
+                        .set_privacy_flag(&flag, on, self.ws.current, self.trace_ux);
+                    self.push_notes_surface();
+                    self.emit_notify_trace("privacy", None, Some(&format!("{flag}={on}")));
+                }
+                DesktopBusCmd::NotesAction(id, act) => {
+                    let _ = self.notifications.forward_reminder_intent(id, &act, None);
+                    self.push_notes_surface();
+                    self.emit_notify_trace("action", Some(id), Some(&act));
                 }
                 DesktopBusCmd::Activate(id) => {
                     if source == BG_WID && self.grid.is_editing() {
@@ -2237,12 +2538,17 @@ impl DesktopHostState {
                     self.push_desktop_surface();
                 }
                 DesktopBusCmd::NotesToggle => {
-                    if let Some(conn) = self.shell.as_mut() {
-                        conn.notes_visible = !conn.notes_visible;
-                    }
-                    self.push_notes_surface();
-                    if let Some(conn) = self.shell.as_mut() {
-                        conn.last_proj_fp = None;
+                    let currently_open = conn_notes_visible(self);
+                    if currently_open {
+                        self.close_notes_panel("bell_toggle");
+                    } else {
+                        self.pre_notes_focus = self.focus_slot();
+                        if let Some(conn) = self.shell.as_mut() {
+                            conn.notes_visible = true;
+                            conn.last_proj_fp = None;
+                        }
+                        self.push_notes_surface();
+                        self.emit_notify_trace("open", None, Some("bell_toggle"));
                     }
                 }
                 DesktopBusCmd::SummonLauncher => {
@@ -2545,7 +2851,7 @@ impl DesktopHostState {
             })
             .collect::<Vec<_>>();
         let fp = format!(
-            "{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
+            "{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
             identities,
             self.ws.current,
             self.ws.count,
@@ -2560,6 +2866,8 @@ impl DesktopHostState {
             self.layout,
             conn_dashboard_visible(self),
             conn_notes_visible(self),
+            self.notifications.revision(),
+            self.notifications.unread_count(),
             (self.context_pending, self.popover_start.is_some()),
             self.picker.is_some(),
             self.ws.active
@@ -2598,6 +2906,11 @@ impl DesktopHostState {
         );
         let min_bucket = (now.timestamp().max(0) / 60) as u64;
 
+        let now_epoch_s = now.timestamp().max(0) as u64;
+        let shell_notes = self.notifications.shell_notes(now_epoch_s);
+        let notes_unread = self.notifications.unread_count();
+        let notes_badge = self.notifications.badge_text();
+
         let Some(conn) = self.shell.as_mut() else {
             return;
         };
@@ -2610,7 +2923,7 @@ impl DesktopHostState {
                 wins,
                 workspaces,
                 mru,
-                notes: Vec::new(),
+                notes: shell_notes,
                 meta: format!(
                     "{}\t{}",
                     if self.layout.is_empty() {
@@ -2622,8 +2935,8 @@ impl DesktopHostState {
                 ),
                 running_csv,
                 focused_app,
-                notes_unread: 0,
-                notes_badge: String::new(),
+                notes_unread,
+                notes_badge,
                 notes_visible: conn.notes_visible,
                 dock_pinned_csv,
                 dock_pinned: dock_pins,
@@ -2834,6 +3147,8 @@ impl DesktopHostState {
             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
         let mut changed = false;
         let mut launches = Vec::new();
+        let mut app_bus_records: Vec<(crate::ui::desktop_notifications::AppSenderIdentity, String)> =
+            Vec::new();
         let mut still_running = Vec::with_capacity(self.spawned.len());
         #[cfg(windows)]
         let mut idx = 0usize;
@@ -2854,6 +3169,18 @@ impl DesktopHostState {
                             c.forward_focus(item.record.slot == old_focus);
                         }
                         changed = true;
+                    }
+                    if !window.pending_bus.is_empty() {
+                        let sender = crate::ui::desktop_notifications::AppSenderIdentity {
+                            app_id: item.record.app.clone(),
+                            slot: item.record.slot.unwrap_or(0),
+                            generation: u64::from(item.record.generation),
+                            workspace_id: item.workspace,
+                            trusted_surface: false,
+                        };
+                        for rec in window.pending_bus.drain(..) {
+                            app_bus_records.push((sender.clone(), rec));
+                        }
                     }
                 }
             }
@@ -2904,6 +3231,34 @@ impl DesktopHostState {
         }
 
         self.spawned = still_running;
+        if !app_bus_records.is_empty() {
+            let now_s = chrono::Utc::now().timestamp().max(0) as u64;
+            let mut notes_changed = false;
+            for (sender, record) in app_bus_records {
+                match self
+                    .notifications
+                    .ingest_app_bus(&sender, &record, self.ws.current, now_s)
+                {
+                    Ok(Some(nid)) => {
+                        notes_changed = true;
+                        self.emit_notify_trace("app_notify", Some(nid), Some(&sender.app_id));
+                    }
+                    Ok(None) => {}
+                    Err(reason) => {
+                        self.emit_notify_trace("app_notify_rejected", None, Some(&reason));
+                    }
+                }
+            }
+            if notes_changed {
+                if conn_notes_visible(self) {
+                    self.push_notes_surface();
+                }
+                if let Some(conn) = self.shell.as_mut() {
+                    conn.last_proj_fp = None;
+                }
+                changed = true;
+            }
+        }
         if changed && self.ws.switcher.is_some() {
             self.finish_switcher(None);
         }
@@ -3516,6 +3871,8 @@ impl DesktopHostState {
             wallpaper: None,
             grid: DesktopGridState::for_test(Size::new(1280., 800.)),
             widgets_host: DesktopWidgetsHost::boot(&[], true, 1, false),
+            notifications: crate::ui::desktop_notifications::NotificationCenterHost::new_in_memory(),
+            pre_notes_focus: None,
             launcher_search: crate::ui::desktop_ux04::LauncherSearchEngine::with_defaults(),
             last_title_click: None,
             snap_preview: None,

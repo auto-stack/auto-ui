@@ -23,6 +23,7 @@ pub(super) struct VirtualWindow {
     last_visible_sent: Option<bool>,
     last_scale_sent: Option<f32>,
     bm_realloc_gen: u32,
+    pub(super) pending_bus: Vec<String>,
 }
 
 fn workspace(view: Size, bar: Option<Rectangle>) -> Rectangle {
@@ -85,6 +86,7 @@ impl VirtualWindow {
             last_visible_sent: None,
             last_scale_sent: None,
             bm_realloc_gen: 0,
+            pending_bus: Vec::new(),
         };
         win.fit(area);
         win
@@ -349,6 +351,7 @@ impl VirtualWindow {
                 RqEvent::SetCursor { kind } => c.cursor_kind = kind,
                 RqEvent::ImeRequest { enabled } => c.ime_applied = enabled,
                 RqEvent::Reclaimed { .. } => ended = true,
+                RqEvent::DesktopBus { record, .. } => self.pending_bus.push(record),
                 _ => {}
             }
         }

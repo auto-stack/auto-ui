@@ -2382,6 +2382,9 @@ pub struct NodeDesktopBridge {
     /// 追加赋值使载荷只增；桥只把**新增尾巴**解析成通知记录入队，避免重复
     /// 投递（事件道没有 legacy 的宿主清空回写）。
     checked_toast_watermark: std::collections::BTreeMap<usize, usize>,
+    /// PLAN-121 (UX-05): Per-instance byte watermark for `__desktop_cmd`
+    /// uplinks (`notify\t...`, `log\t...`) drained via `Component::drain_desktop_commands`.
+    desktop_cmd_watermark: std::collections::BTreeMap<usize, usize>,
     field_names: Vec<String>,
     /// 证据：dispatch 轨迹（instance, msg, 状态快照）与错误。
     pub dispatch_log: Vec<(usize, String, Vec<(String, String)>)>,
@@ -4485,6 +4488,7 @@ impl NodeDesktopBridge {
             last_texts: vec![per_node_texts.first().cloned().unwrap_or_default(); instances],
             last_states,
             checked_toast_watermark: std::collections::BTreeMap::new(),
+            desktop_cmd_watermark: std::collections::BTreeMap::new(),
             field_names,
             dispatch_log: Vec::new(),
             tick_accum_ms: Vec::new(),
@@ -4632,6 +4636,7 @@ impl NodeDesktopBridge {
             last_texts: vec![initial_texts; instances],
             last_states,
             checked_toast_watermark: std::collections::BTreeMap::new(),
+            desktop_cmd_watermark: std::collections::BTreeMap::new(),
             field_names,
             dispatch_log: Vec::new(),
             tick_accum_ms: Vec::new(),
@@ -5133,6 +5138,7 @@ impl NodeDesktopBridge {
             last_texts,
             last_states,
             checked_toast_watermark: std::collections::BTreeMap::new(),
+            desktop_cmd_watermark: std::collections::BTreeMap::new(),
             field_names,
             dispatch_log: Vec::new(),
             tick_accum_ms: Vec::new(),
@@ -8744,6 +8750,55 @@ impl Component for AceNodeDesktopWindow {
 
     fn uses_generic_surface_client(&self) -> bool {
         false
+    }
+
+    fn drain_desktop_commands(&mut self) -> Vec<String> {
+        with_bridge(|bridge| {
+            let mut out = Vec::new();
+            let count = bridge
+                .identities
+                .len()
+                .max(bridge.last_states.len())
+                .max(bridge.instances);
+            for instance in 0..count {
+                let row = bridge
+                    .states(instance)
+                    .or_else(|| bridge.last_states.get(instance).cloned())
+                    .unwrap_or_default();
+                let Some((_, AceStateValue::Str(payload))) =
+                    row.iter().find(|(k, _)| k == "__desktop_cmd")
+                else {
+                    continue;
+                };
+                if payload.is_empty() {
+                    bridge.desktop_cmd_watermark.insert(instance, 0);
+                    continue;
+                }
+                let wm = bridge
+                    .desktop_cmd_watermark
+                    .get(&instance)
+                    .copied()
+                    .unwrap_or(0);
+                let tail = if payload.len() >= wm {
+                    &payload[wm..]
+                } else {
+                    payload.as_str()
+                };
+                if !tail.is_empty() {
+                    bridge
+                        .desktop_cmd_watermark
+                        .insert(instance, payload.len());
+                    for line in tail.lines() {
+                        let rec = line.trim();
+                        if !rec.is_empty() {
+                            out.push(rec.to_string());
+                        }
+                    }
+                }
+            }
+            out
+        })
+        .unwrap_or_default()
     }
 
     fn take_focus_request(&mut self) -> Option<crate::ui::component::FocusRequest> {

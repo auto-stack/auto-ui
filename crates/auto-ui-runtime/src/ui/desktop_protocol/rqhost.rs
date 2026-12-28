@@ -661,6 +661,8 @@ pub enum RqEvent {
     SetCursor { kind: u8 },
     /// Client requested writing UTF-8 text to the host OS clipboard (PLAN-261 / B06).
     ClipboardWrite { text: String },
+    /// PLAN-121 (UX-05): App DesktopBus uplink forwarded for authenticated host ingestion.
+    DesktopBus { wid: u64, record: String },
 }
 
 /// 帧版本观测（P031-R2 e2e 断言锚点）：revision 前进 = 客户端内容
@@ -1035,11 +1037,10 @@ fn apply_actions(
                 }
                 events.push(RqEvent::Reclaimed { wid });
             }
-            // PLAN-030 增臂（master 调和补面）：desktop.* 命令上行——
-            // 执行体是桌面宿主的 DesktopBus broker 臂；rqhost 客户端为
-            // 普通 app（非特权 shell），v1 不执行仅观测行留痕。
-            HostAction::DesktopBus { record, .. } => {
-                eprintln!("[rqhost] desktop-bus 上行（普通 app 不执行）: {record}");
+            // PLAN-121 (UX-05): Forward app DesktopBus records to host for
+            // authenticated sender/verb verification instead of dropping them.
+            HostAction::DesktopBus { wid, record } => {
+                events.push(RqEvent::DesktopBus { wid, record });
             }
             // PLAN-690 T-02/T-05：App 派生窗口控制下行——事件转 daemon
             // update 臂（window::run → IMM / view 态；apply_actions 无
@@ -1588,6 +1589,9 @@ fn pump_one_client(
                             }));
                     }
                 }
+            }
+            RqEvent::DesktopBus { record, .. } => {
+                eprintln!("[rqhost] desktop-bus 上行（独立 rqhost 观测）: {record}");
             }
         }
     }

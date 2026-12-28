@@ -836,10 +836,11 @@ impl<S: FrameSource> ClientPump<S> {
                         Err(e) => eprintln!("[rq-client] 位图段开段失败（通道降级）: {e:?}"),
                     }
                 }
-                // Active 首帧：让宿主握手后立刻有内容可合成。
+                // Active 首帧：让宿主握手后立刻有内容可合成，并上行 Init 期 `__desktop_cmd`（PLAN-121）。
                 if app.state == AppState::Active {
                     app.clear_v2_dedup();
                     self.push_frame();
+                    self.drain_desktop_bus();
                 }
                 None
             }

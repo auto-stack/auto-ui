@@ -858,10 +858,8 @@ impl DesktopHostState {
                 }));
             }
         } else if conn_notes_visible(self) {
-            if let Some(conn) = self.shell.as_mut() {
-                conn.notes_visible = false;
-            }
-            self.push_notes_surface();
+            self.close_notes_panel("dismiss");
+            return;
         } else if conn_dashboard_visible(self) {
             self.set_dashboard_visible(false);
         }

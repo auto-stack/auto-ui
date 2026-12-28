@@ -712,6 +712,103 @@ mod desktop_interactions {
     }
 
     #[test]
+    fn notification_row_click_emits_notes_open_and_idempotent_notes_close() {
+        let face = shell_face::NOTIFICATION_CENTER;
+        let g = geom();
+        let surface = mount_face("notification_center", g.viewport_w, g.viewport_h).unwrap();
+        let mut faces = ShellFaces::from_faces(g, vec![(face, surface)]);
+        let mut payload = Vec::new();
+        NotesSnapshot {
+            hosted: true,
+            visible: true,
+            panel_max_h: 400,
+            note_ids: vec!["42".into()],
+            note_kinds: vec!["info".into()],
+            note_msgs: vec!["● 本地曲库为空".into()],
+            note_ats: vec!["11:30".into()],
+            note_apps: vec!["020-music-player".into()],
+            wm_notes_unread: 1,
+            events: vec![ShellEvent::RebuildNotes],
+            ..Default::default()
+        }
+        .wire_encode(&mut payload);
+        assert!(faces.apply_projection(face, &payload));
+        let panel = faces.render(face).unwrap();
+
+        // Filter & undo controls emit expected DesktopBus verbs without closing the panel.
+        press(&mut faces, face, &panel, "未读", MouseButton::Left);
+        assert_eq!(faces.drain_commands(face), ["notes_filter\tunread"]);
+        let panel = faces.render(face).unwrap();
+        press(&mut faces, face, &panel, "撤销", MouseButton::Left);
+        assert_eq!(faces.drain_commands(face), ["notes_undo"]);
+        let panel = faces.render(face).unwrap();
+
+        // Row click emits BOTH notes_open\t42 AND idempotent notes_close (fixing DEBT-025).
+        press(&mut faces, face, &panel, "● 本地曲库为空", MouseButton::Left);
+        assert_eq!(
+            faces.drain_commands(face),
+            ["notes_open\t42", "notes_close"]
+        );
+
+        // Subsequent outside click after already closed emits ZERO duplicate notes_close.
+        faces.render(face).unwrap();
+        faces.on_input(
+            face,
+            &InputMsg::PointerPressed {
+                wid: 4,
+                x: 16.0,
+                y: 760.0,
+                button: MouseButton::Left,
+                modifiers: 0,
+            },
+        );
+        assert!(faces.drain_commands(face).is_empty());
+    }
+
+    #[test]
+    fn shell_bell_button_toggles_notes_and_displays_badge() {
+        let mut faces = desktop_faces();
+        let proj = ShellProjection {
+            notes_unread: 1,
+            notes_badge: "1".into(),
+            notes_visible: false,
+            ..Default::default()
+        };
+        let mut payload = Vec::new();
+        proj.wire_encode(&mut payload);
+        assert!(faces.apply_projection(shell_face::SHELL, &payload));
+        faces.apply_clock(shell_face::SHELL, "11:39", "12/28");
+        let bar = faces.render(shell_face::SHELL).unwrap();
+        let (bx, by) = point(&bar, "1").expect("bell unread badge '1' must be rendered");
+        eprintln!("[shell-pack] bell badge '1' (with clock) at ({bx:.1}, {by:.1})");
+        // Badge sits at top-right (-top-1 -right-1) of the 44x44 bell button;
+        // click the bell button center (left of the badge, vertically centered on bar).
+        let (click_x, click_y) = (bx - 28.0, by + 24.0);
+        eprintln!("[shell-pack] clicking bell at ({click_x:.1}, {click_y:.1})");
+        faces.on_input(
+            shell_face::SHELL,
+            &InputMsg::PointerPressed {
+                wid: 2,
+                x: click_x,
+                y: click_y,
+                button: MouseButton::Left,
+                modifiers: 0,
+            },
+        );
+        faces.on_input(
+            shell_face::SHELL,
+            &InputMsg::PointerReleased {
+                wid: 2,
+                x: click_x,
+                y: click_y,
+                button: MouseButton::Left,
+                modifiers: 0,
+            },
+        );
+        assert_eq!(faces.drain_commands(shell_face::SHELL), ["notes_toggle"]);
+    }
+
+    #[test]
     fn switcher_highlight_tracks_pick_click_and_escape() {
         let mut faces = desktop_faces();
         let initial = project_switcher(&mut faces, ShellEvent::RebuildMru);
