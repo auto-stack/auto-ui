@@ -16679,10 +16679,13 @@ fn collect_local_elems(
             }
             Expr::Bina(l, op, r) if matches!(op, Op::And | Op::Or) => {
                 let op_str = if matches!(op, Op::And) { "&&" } else { "||" };
-                format!(
-                    "{} {op_str} {}",
+                render_binary(
+                    l,
+                    op,
+                    r,
+                    op_str,
                     self.cond_expr_rust(l),
-                    self.cond_expr_rust(r)
+                    self.cond_expr_rust(r),
                 )
             }
             _ => {
@@ -17311,7 +17314,7 @@ fn collect_local_elems(
                     Op::Not => "!",
                     _ => "?",
                 };
-                format!("{} {} {}", left_str, op_str, right_str)
+                render_binary(left, op, right, op_str, left_str, right_str)
             }
             Expr::Unary(op, operand) => {
                 let val = self.ast_expr_to_rust_with_value_params(operand, value_params);
@@ -19036,11 +19039,6 @@ fn collect_local_elems(
                     Op::Not => "!",
                     _ => "?",
                 };
-                let my_prec = bin_op_precedence(op);
-                // Plan 407: wrap children in parens when needed.
-                // Left child: needs parens if lower precedence.
-                // Right child: needs parens if lower OR EQUAL precedence
-                //   (left-associative: a % (b*c) ≠ (a%b)*c at same precedence).
                 let is_val_arith = matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod);
                 let left_str = if is_val_arith
                     && left_str.trim().starts_with("__at_idx(")
@@ -19062,17 +19060,7 @@ fn collect_local_elems(
                 } else {
                     right_str
                 };
-                let left_wrapped = if bin_child_needs_parens(left, my_prec) {
-                    format!("({})", left_str)
-                } else {
-                    left_str
-                };
-                let right_wrapped = if bin_child_needs_parens_side(right, my_prec, true) {
-                    format!("({})", right_str)
-                } else {
-                    right_str
-                };
-                format!("{} {} {}", left_wrapped, op_str, right_wrapped)
+                render_binary(left, op, right, op_str, left_str, right_str)
             }
             Expr::Call(call) => {
                 // PLAN-052：router 内建——push 应用/请求路由，param 读参数表
@@ -20439,8 +20427,28 @@ fn bin_op_precedence(op: &auto_val::Op) -> u8 {
     }
 }
 
-fn bin_child_needs_parens(expr: &auto_ui_dialect::ir::Expr, parent_prec: u8) -> bool {
-    bin_child_needs_parens_side(expr, parent_prec, false)
+/// Apply the same grouping after each emitter has converted its operands
+/// (ordinary expressions, condition truthiness, or value-parameter lookups).
+fn render_binary(
+    left: &auto_ui_dialect::ir::Expr,
+    op: &auto_val::Op,
+    right: &auto_ui_dialect::ir::Expr,
+    token: &str,
+    lhs: String,
+    rhs: String,
+) -> String {
+    let prec = bin_op_precedence(op);
+    let lhs = if bin_child_needs_parens_side(left, prec, false) {
+        format!("({lhs})")
+    } else {
+        lhs
+    };
+    let rhs = if bin_child_needs_parens_side(right, prec, true) {
+        format!("({rhs})")
+    } else {
+        rhs
+    };
+    format!("{lhs} {token} {rhs}")
 }
 
 fn bin_child_needs_parens_side(
@@ -23896,6 +23904,34 @@ fn main() {{}}
             "store struct must not recurse into itself: {}",
             store_code
         );
+    }
+
+    #[test]
+    fn boolean_grouping_is_preserved_in_conditions_and_value_closures() {
+        use auto_ui_dialect::ir::Expr;
+        use auto_val::Op;
+        let gen = RustGenerator::new();
+        let bin = |lhs, op, rhs| Expr::Bina(Box::new(lhs), op, Box::new(rhs));
+        let a = Expr::Ident("a".into());
+        let b = Expr::Ident("b".into());
+        let c = Expr::Ident("c".into());
+        let cases = [
+            (
+                bin(bin(a.clone(), Op::Or, b.clone()), Op::And, c.clone()),
+                "(a || b) && c",
+            ),
+            (
+                bin(a.clone(), Op::And, bin(b.clone(), Op::Or, c.clone())),
+                "a && (b || c)",
+            ),
+            // A tighter child already has the right grouping in Rust.
+            (bin(a, Op::Or, bin(b, Op::And, c)), "a || b && c"),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(gen.cond_expr_rust(&expr), expected);
+            assert_eq!(gen.ast_expr_to_rust(&expr), expected);
+            assert_eq!(gen.ast_expr_to_rust_with_value_params(&expr, &[]), expected);
+        }
     }
 
     #[test]
