@@ -3385,6 +3385,17 @@ pub fn code_editor(key: &str, config: &CodeEditorConfig) -> Arc<CodeEditorCore> 
         with_font_system(|fs| core.apply_config(config, fs));
         return core;
     }
+    if m5::was_closed(key) {
+        drop(map);
+        // A stale view can outlive its managed document for one frame.
+        // Supply an inert, unregistered editor. A new document_open clears
+        // the close marker and allocates its own generation.
+        let core = Arc::new(with_font_system(|fs| {
+            CodeEditorCore::new(key, CodeEditorConfig::default(), fs)
+        }));
+        core.mark_disposed();
+        return core;
+    }
     // LRU sweep: only unmanaged entries participate. Explicitly opened
     // documents are pinned by the managed registration and never evicted
     // by view churn; unmanaged consumers keep the 32-entry bound.

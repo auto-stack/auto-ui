@@ -29,6 +29,11 @@ lazy_static::lazy_static! {
     /// Registered documents (managed by explicit open/close) and their
     /// current metadata. Presence here pins the registry entry against the
     /// unmanaged LRU sweep.
+    // A render submitted just before close can request the same editor again.
+    // Keep only keys (never cores or document text) until the next managed
+    // open. Limit the history to the existing unmanaged registry capacity.
+    static ref CLOSED_DOCUMENTS: std::sync::Mutex<std::collections::VecDeque<String>> =
+        std::sync::Mutex::new(std::collections::VecDeque::new());
     static ref DOC_META: std::sync::Mutex<HashMap<String, DocMeta>> =
         std::sync::Mutex::new(HashMap::new());
 }
@@ -77,6 +82,10 @@ struct SaveMemo {
     bytes_written: u64,
     path: String,
     mode: String,
+}
+
+pub(super) fn was_closed(key: &str) -> bool {
+    CLOSED_DOCUMENTS.lock().unwrap().iter().any(|k| k == key)
 }
 
 /// Whether a normalized registry key belongs to an explicitly managed doc.
@@ -271,6 +280,7 @@ pub fn document_open(key: &str, meta_json: &str) -> bool {
     let gen = json_i64(request.get("gen")).unwrap_or(0);
     let path = json_str(&request, "path").unwrap_or("").to_string();
     let normalized = normalize_payload_key(key);
+    CLOSED_DOCUMENTS.lock().unwrap().retain(|k| k != &normalized);
     let core = ensure_core(key);
     let mut metas = DOC_META.lock().unwrap();
     let existing = metas.get(&normalized).map(|m| (m.doc_id, m.gen));
@@ -318,7 +328,20 @@ pub fn document_close(key: &str) -> bool {
             }
         }
     }
-    if let Some(core) = CODE_EDITORS.lock().unwrap().remove(&normalized) {
+    let core = {
+        let mut editors = CODE_EDITORS.lock().unwrap();
+        if removed {
+            let mut closed = CLOSED_DOCUMENTS.lock().unwrap();
+            if closed.len() >= super::CODE_EDITOR_LRU_CAP {
+                closed.pop_front();
+            }
+            closed.push_back(normalized.clone());
+        }
+        editors.remove(&normalized)
+    };
+    if let Some(core) = core {
+        // Avoid holding the registry while cancelling the worker and LSP.
+        core.mark_disposed();
         removed = true;
         *core.ape.lock().unwrap() = super::ape::EditorHighlight::default();
         core.clear_search_session();
@@ -1862,6 +1885,23 @@ mod tests {
         assert!(!CODE_EDITORS.lock().unwrap().contains_key(&normalized));
         assert!(weak.upgrade().is_none(), "last release must drop the core");
         assert!(!document_close(key));
+    }
+
+    #[test]
+    fn plan039_late_view_cannot_reactivate_closed_parser() {
+        let key = "close-late-039";
+        let normalized = normalize_payload_key(key);
+        assert!(document_open(key, r#"{"doc_id":88,"gen":1}"#));
+        let old = get_core(key).unwrap();
+        assert!(document_close(key));
+        assert!(old.is_disposed());
+        let config = CodeEditorConfig { lang: "ape:.rs".into(), ..CodeEditorConfig::default() };
+        let late = super::super::code_editor(&normalized, &config);
+        assert!(late.is_disposed());
+        assert!(get_core(key).is_none());
+        assert!(document_open(key, r#"{"doc_id":89,"gen":2}"#));
+        assert!(!get_core(key).unwrap().is_disposed());
+        assert!(document_close(key));
     }
 
     #[test]
