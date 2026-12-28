@@ -312,6 +312,40 @@ fn default_max_len() -> usize {
     48
 }
 
+/// TextureRect fitting in logical UI coordinates, inside a two-pixel inset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextureFit2d {
+    #[default]
+    Square,
+    Contain,
+    Stretch,
+}
+
+impl TextureFit2d {
+    fn is_square(&self) -> bool {
+        *self == Self::Square
+    }
+
+    fn destination(self, rect: UiRect2d, src: [u32; 4]) -> Option<[f32; 4]> {
+        let (iw, ih) = (rect.w - 4.0, rect.h - 4.0);
+        let (w, h) = match self {
+            Self::Square => {
+                let side = iw.min(ih).max(4.0);
+                (side, side)
+            }
+            _ if iw <= 0.0 || ih <= 0.0 => return None,
+            Self::Contain => {
+                let (sw, sh) = (src[2] as f32, src[3] as f32);
+                let scale = (iw / sw).min(ih / sh);
+                (sw * scale, sh * scale)
+            }
+            Self::Stretch => (iw, ih),
+        };
+        Some([rect.x + (rect.w - w) * 0.5, rect.y + (rect.h - h) * 0.5, w, h])
+    }
+}
+
 /// Specific UI widget or layout container variant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -372,6 +406,8 @@ pub enum ControlKind2d {
         bg_style: Option<StyleBox2d>,
     },
     TextureRect {
+        #[serde(default, skip_serializing_if = "TextureFit2d::is_square")]
+        fit: TextureFit2d,
         atlas: String,
         rect: [u32; 4],
         #[serde(default = "default_white4")]
@@ -773,6 +809,9 @@ pub struct UiSkin2d {
 /// Complete declarative 2D UI tree with theme, layout solver, focus router, and draw emitter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiTree2d {
+    /// Reject bad visible TextureRect bindings before drawing, including dynamic changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_textures: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<UiSkin2d>,
     #[serde(default)]
@@ -793,6 +832,7 @@ pub struct UiTree2d {
 impl UiTree2d {
     pub fn new(root: ControlNode2d, theme: UiTheme2d) -> Self {
         Self {
+            strict_textures: false,
             skin: None,
             theme,
             root,
@@ -839,6 +879,39 @@ impl UiTree2d {
             }
         }
         res
+    }
+
+    /// Check the original source region before any scroll clipping or GPU submission.
+    pub fn validate_textures(
+        &self,
+        layout: &UiLayoutResult,
+        atlas_sizes: &BTreeMap<String, [u32; 2]>,
+    ) -> Result<(), String> {
+        if !self.strict_textures {
+            return Ok(());
+        }
+        for id in &layout.draw_order {
+            let Some(ControlKind2d::TextureRect { atlas, rect, .. }) =
+                self.find(id).map(|node| &node.kind)
+            else {
+                continue;
+            };
+            let Some(bounds) = layout.rects.get(id) else { continue };
+            if let Some(&[x, y, w, h]) = layout.clip_rects.get(id) {
+                if w <= 0.0 || h <= 0.0 || bounds.x + bounds.w <= x || bounds.x >= x + w
+                    || bounds.y + bounds.h <= y || bounds.y >= y + h
+                {
+                    continue;
+                }
+            }
+            let Some(&[w, h]) = atlas_sizes.get(atlas) else {
+                return Err(format!("texture_rect {id:?}: missing atlas {atlas:?}, rect {rect:?}"));
+            };
+            crate::renderer::frame_uv(*rect, w, h, false).map_err(|reason| {
+                format!("texture_rect {id:?}: atlas {atlas:?} ({w}x{h}), rect {rect:?}: {reason}")
+            })?;
+        }
+        Ok(())
     }
 
     pub fn ensure_focus(&mut self, layout: &UiLayoutResult) {
@@ -1534,17 +1607,15 @@ impl UiTree2d {
                     atlas,
                     rect: sr,
                     tint,
+                    fit,
                 } => {
                     if !atlas.is_empty() && sr[2] > 0 && sr[3] > 0 {
-                        let pad = 2.0;
-                        let side = (rect.w - pad * 2.0).min(rect.h - pad * 2.0).max(4.0);
-                        let dx = rect.x + (rect.w - side) * 0.5;
-                        let dy = rect.y + (rect.h - side) * 0.5;
+                        let Some(dst_px) = fit.destination(rect, *sr) else { continue };
                         sprites.push(UiSpriteDraw {
                             node_id: node.id.clone(),
                             atlas: atlas.clone(),
                             rect: *sr,
-                            dst_px: [dx, dy, side, side],
+                            dst_px,
                             color: *tint,
                             clip_rect: clip,
                         });
@@ -2647,6 +2718,70 @@ mod tests {
         assert!(texts.iter().any(|t| t.bbcode.contains("Start Game") && t.bbcode.contains(">")));
     }
 
+    fn texture_tree() -> UiTree2d {
+        serde_json::from_value(serde_json::json!({
+            "root": {"id": "preview", "anchor": "full_rect",
+                     "kind": {"type": "texture_rect", "atlas": "map", "rect": [1, 0, 8, 4]}}
+        })).unwrap()
+    }
+
+    #[test]
+    fn texture_fit_preserves_legacy_json_and_rejects_unknown_modes() {
+        let tree = texture_tree();
+        let layout = tree.compute_layout([160.0, 100.0]);
+        let sprite = &tree.build_draw_list_with_sprites(&layout).1[0];
+        assert_eq!(sprite.dst_px, [32.0, 2.0, 96.0, 96.0]);
+        assert!(tree.validate_textures(&layout, &BTreeMap::new()).is_ok());
+        let mut doc = serde_json::to_value(&tree).unwrap();
+        assert!(doc.get("strict_textures").is_none());
+        assert!(doc["root"]["kind"].get("fit").is_none());
+        doc["root"]["kind"]["fit"] = "square".into();
+        assert_eq!(tree, serde_json::from_value::<UiTree2d>(doc.clone()).unwrap());
+        doc["root"]["kind"]["fit"] = "cover".into();
+        assert!(serde_json::from_value::<UiTree2d>(doc).is_err());
+    }
+
+    #[test]
+    fn texture_fit_recomputes_destination_after_dynamic_rebind() {
+        let mut doc = serde_json::to_value(texture_tree()).unwrap();
+        doc["root"]["kind"]["fit"] = "contain".into();
+        let mut tree: UiTree2d = serde_json::from_value(doc).unwrap();
+        let layout = tree.compute_layout([160.0, 100.0]);
+        let dst = |ui: &UiTree2d| ui.build_draw_list_with_sprites(&layout).1[0].dst_px;
+        assert_eq!(dst(&tree), [2.0, 11.0, 156.0, 78.0]);
+        assert!(tree.set_texture("preview", "second", [2, 1, 4, 8]));
+        assert_eq!(dst(&tree), [56.0, 2.0, 48.0, 96.0]);
+        let mut doc = serde_json::to_value(&tree).unwrap();
+        assert_eq!(doc["root"]["kind"]["fit"], "contain");
+        doc["root"]["kind"]["fit"] = "stretch".into();
+        let tree: UiTree2d = serde_json::from_value(doc).unwrap();
+        assert_eq!(dst(&tree), [2.0, 2.0, 156.0, 96.0]);
+        let tiny = tree.compute_layout([4.0, 4.0]);
+        assert!(tree.build_draw_list_with_sprites(&tiny).1.is_empty());
+    }
+
+    #[test]
+    fn texture_fit_strict_checks_visible_original_region_before_clipping() {
+        let mut tree = texture_tree();
+        tree.strict_textures = true;
+        let mut layout = tree.compute_layout([160.0, 100.0]);
+        let sizes = BTreeMap::from([("map".to_string(), [9, 4])]);
+        tree.validate_textures(&layout, &sizes).unwrap();
+        assert!(tree.set_texture("preview", "other", [0, 0, 8, 4]));
+        let err = tree.validate_textures(&layout, &sizes).unwrap_err();
+        assert!(err.contains("preview") && err.contains("other"));
+        layout.clip_rects.insert("preview".into(), [0.0, 0.0, 60.0, 100.0]);
+        for rect in [[2, 0, 8, 4], [u32::MAX, 0, 2, 1], [0, 0, 0, 0]] {
+            tree.set_texture("preview", "map", rect);
+            let err = tree.validate_textures(&layout, &sizes).unwrap_err();
+            assert!(err.contains("9x4") && err.contains(&format!("{rect:?}")));
+        }
+        layout.clip_rects.insert("preview".into(), [160.0, 0.0, 5.0, 5.0]);
+        tree.validate_textures(&layout, &sizes).unwrap();
+        tree.root.visible = false;
+        tree.validate_textures(&tree.compute_layout([160.0, 100.0]), &sizes).unwrap();
+    }
+
     #[test]
     fn ui_layout_texture_rect_and_item_slot_emit_sprites_and_clicks() {
         let root = ControlNode2d::new(
@@ -2659,6 +2794,7 @@ mod tests {
             ControlNode2d::new(
                 "portrait",
                 ControlKind2d::TextureRect {
+                    fit: TextureFit2d::Square,
                     atlas: "actors".into(),
                     rect: [0, 128, 104, 120],
                     tint: [1.0; 4],

@@ -1647,6 +1647,7 @@ impl Window2dSession {
                 ([vw, vh], 0.0, 0.0, 1.0, 1.0)
             };
             let layout = tree.compute_layout(ui_vp);
+            tree.validate_textures(&layout, &atlas_sizes)?;
             let (mut polys, mut sprites, mut texts) = tree.build_draw_list_with_sprites(&layout);
             if ox.abs() > 1e-4 || oy.abs() > 1e-4 || (sx - 1.0).abs() > 1e-4 || (sy - 1.0).abs() > 1e-4 {
                 for p in &mut polys {
@@ -2179,6 +2180,7 @@ impl Window2dSession {
             for sp in &overlay_sprites {
                 let mut dst = sp.dst_px;
                 let mut rect = sp.rect;
+                let mut clipped_uv = None;
                 if let Some([cx, cy, cw, ch]) = sp.clip_rect {
                     let x0 = dst[0].max(cx);
                     let y0 = dst[1].max(cy);
@@ -2191,15 +2193,32 @@ impl Window2dSession {
                     let v0 = ((y0 - dst[1]) / dst[3].max(1.0)).clamp(0.0, 1.0);
                     let u1 = ((x1 - dst[0]) / dst[2].max(1.0)).clamp(0.0, 1.0);
                     let v1 = ((y1 - dst[1]) / dst[3].max(1.0)).clamp(0.0, 1.0);
-                    let rx = rect[0] + (rect[2] as f32 * u0).round() as u32;
-                    let ry = rect[1] + (rect[3] as f32 * v0).round() as u32;
-                    let rw = (rect[2] as f32 * (u1 - u0)).round().max(1.0) as u32;
-                    let rh = (rect[3] as f32 * (v1 - v0)).round().max(1.0) as u32;
-                    rect = [rx, ry, rw, rh];
+                    // Rounding each clipped edge to whole texels can sample the
+                    // adjacent region on small, scaled-up images.
+                    use agp::gameplay2d::ui_layout::{ControlKind2d, TextureFit2d};
+                    let precise = self.ui_tree.as_ref().is_some_and(|tree| {
+                        matches!(tree.find(&sp.node_id).map(|n| &n.kind),
+                            Some(ControlKind2d::TextureRect { fit, .. })
+                                if tree.strict_textures || *fit != TextureFit2d::Square)
+                    });
+                    if precise {
+                        clipped_uv = Some([u0, v0, u1, v1]);
+                    } else {
+                        let rx = rect[0].saturating_add((rect[2] as f32 * u0).round() as u32);
+                        let ry = rect[1].saturating_add((rect[3] as f32 * v0).round() as u32);
+                        let rw = (rect[2] as f32 * (u1 - u0)).round().max(1.0) as u32;
+                        let rh = (rect[3] as f32 * (v1 - v0)).round().max(1.0) as u32;
+                        rect = [rx, ry, rw, rh];
+                    }
                     dst = [x0, y0, x1 - x0, y1 - y0];
                 }
                 if let Some(&dims) = atlas_sizes.get(&sp.atlas) {
-                    if let Ok(uv) = frame_uv(rect, dims[0], dims[1], false) {
+                    if let Ok(mut uv) = frame_uv(rect, dims[0], dims[1], false) {
+                        if let Some([u0, v0, u1, v1]) = clipped_uv {
+                            let [x, y, r, b] = uv;
+                            uv = [x + u0 * (r - x), y + v0 * (b - y),
+                                  x + u1 * (r - x), y + v1 * (b - y)];
+                        }
                         ui_fx.push(SpriteFxCmd {
                             center: [dst[0] + dst[2] * 0.5, dst[1] + dst[3] * 0.5],
                             size: [dst[2], dst[3]],
