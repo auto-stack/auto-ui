@@ -35,7 +35,7 @@ pub(super) fn language(id: &str) -> &str {
         "ape:.rs" => "rust",
         "ape:.ts" | "ape:.tsx" => "typescript",
         "ape:.js" | "ape:.jsx" => "javascript",
-        _ => id,
+        _ => super::autoedit::bundle_language(id).unwrap_or(id),
     }
 }
 
@@ -490,17 +490,30 @@ pub(super) fn event(
     let mut reg = registry().lock().unwrap();
     reg.retire(catalog);
     let key = normalize_payload_key(key);
-    let Some(doc) = reg.docs.get(&key) else {
+    let Some(doc) = reg.docs.get(&key).cloned() else {
         return false;
     };
     if !doc.matches(path) || language(&core.config().lang) != doc.scope.language {
         return false;
     }
-    let Some(session) = reg.sessions.get(&doc.scope) else {
+    let Some(session) = reg.sessions.get_mut(&doc.scope) else {
         return false;
     };
     if kind != DocumentEventKind::DidClose && !eligible(core) {
         return false;
+    }
+    // The frontend cancels polling on edits. Retire its old one-shot slots
+    // now so a later explicit command cannot consume a prior response.
+    if matches!(
+        kind,
+        DocumentEventKind::DidChange | DocumentEventKind::DidClose
+    ) {
+        let current = (core.instance_gen(), core.revision());
+        session.pending.retain(|(name, _), pending| {
+            name != &key
+                || (kind != DocumentEventKind::DidClose
+                    && (pending.instance, pending.revision) == current)
+        });
     }
     session.event(
         &doc.path,
@@ -518,6 +531,12 @@ pub(super) fn eligible(core: &CodeEditorCore) -> bool {
         && core.doc_snapshot().len_bytes() <= ape_parser::MAX_APG_INCREMENTAL_BYTES
 }
 
+// A file may become read-only while a response is in flight. Re-check
+// its current permissions on every format poll, including the final one.
+pub(super) fn readonly(core: &CodeEditorCore, path: &str) -> bool {
+    core.is_readonly() || std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
+}
+
 /// None: local only. Some(null): pending, render local until the next tick.
 /// Every returned payload belongs to this document instance and revision.
 pub(super) fn poll(
@@ -527,8 +546,18 @@ pub(super) fn poll(
     path: &str,
     query: Query,
 ) -> Option<Value> {
-    if !eligible(core) || (matches!(query, Query::Format(..)) && core.is_readonly()) {
+    if !eligible(core) {
         return None;
+    }
+    if matches!(query, Query::Format(..)) && readonly(core, path) {
+        let mut reg = registry().lock().unwrap();
+        let key = normalize_payload_key(key);
+        if let Some(scope) = reg.docs.get(&key).map(|doc| doc.scope.clone()) {
+            if let Some(session) = reg.sessions.get_mut(&scope) {
+                session.pending.remove(&(key, query.provider()));
+            }
+        }
+        return Some(json!({"ok":false,"err":"readonly"}));
     }
     let mut reg = registry().lock().unwrap();
     reg.retire(catalog);
@@ -828,6 +857,22 @@ mod tests {
             request("status", &pkg_dir, &file, "auto")["workspace"],
             root.canonicalize().unwrap().to_str().unwrap()
         );
+        std::fs::write(&file, "fn helper() {}").unwrap();
+        let normal = std::fs::metadata(&file).unwrap().permissions();
+        let mut ro = normal.clone();
+        ro.set_readonly(true);
+        std::fs::set_permissions(&file, ro).unwrap();
+        let blocked = poll(
+            &catalog,
+            &core,
+            "test-plan039",
+            file.to_str().unwrap(),
+            Query::Format(4, true),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, normal).unwrap();
+        assert_eq!(blocked["err"], "readonly");
+        assert_eq!(check("status")["pid"], 0);
         assert_eq!(check("disable")["enabled"], false);
         assert_eq!(check("enable")["enabled"], true);
         let revoked = store
