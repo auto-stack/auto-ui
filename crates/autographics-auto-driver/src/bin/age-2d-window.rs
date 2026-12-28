@@ -208,6 +208,7 @@ struct Window2dApp {
     gamepad: Box<dyn GamepadBackend>,
     last_tick: std::time::Instant,
     cursor_pos: [f32; 2],
+    cursor_active: bool,
     focused: bool,
     fault_shown: bool,
     render_error: Option<String>,
@@ -248,7 +249,16 @@ impl ApplicationHandler for Window2dApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let before = self.session.fixed_clock_state();
-        if self.session.has_world_input() {
+        match &event {
+            WindowEvent::CursorMoved { .. } => self.cursor_active = self.focused,
+            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. }
+            | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                self.cursor_active = false;
+            }
+            _ => {}
+        }
+        let browse = self.session.has_browse_camera();
+        if browse || self.session.has_world_input() {
             use WorldPointer as P;
             let pointer = match &event {
                 WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. }
@@ -258,10 +268,23 @@ impl ApplicationHandler for Window2dApp {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor_pos = [position.x as f32, position.y as f32];
-                    if self.focused { self.session.ui_hover(self.cursor_pos); }
+                    if self.focused {
+                        if browse {
+                            self.session.ui_pointer_move(self.cursor_pos);
+                        } else {
+                            self.session.ui_hover(self.cursor_pos);
+                        }
+                    }
                     Some(P::Move { position: self.cursor_pos })
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+                    // Keep ordinary clicks, item slots and drag/drop on the
+                    // regular UI path, including clicks that change zones.
+                    (MouseButton::Left, _) if browse => {
+                        if !self.focused { return; }
+                        let _ = self.session.world_pointer(P::Cancel);
+                        None
+                    }
                     (MouseButton::Left, ElementState::Pressed) => Some(P::LeftDown),
                     (MouseButton::Left, ElementState::Released) => Some(P::LeftUp),
                     (MouseButton::Middle, ElementState::Pressed) => Some(P::MiddleDown),
@@ -276,12 +299,23 @@ impl ApplicationHandler for Window2dApp {
                 WindowEvent::KeyboardInput { event, is_synthetic, .. }
                     if event.physical_key == PhysicalKey::Code(KeyCode::Escape) => {
                     if *is_synthetic || event.repeat || event.state != ElementState::Pressed { return; }
-                    Some(P::Cancel)
+                    if browse {
+                        if !self.focused { return; }
+                        let _ = self.session.world_pointer(P::Cancel);
+                        None // Continue to the session's ordinary key_esc callback.
+                    } else {
+                        Some(P::Cancel)
+                    }
                 }
                 _ => None,
             };
             if let Some(input) = pointer {
                 if self.focused {
+                    // A zone transition deliberately forgets the last drag.
+                    // A stationary cursor is still a valid wheel or pan anchor.
+                    if browse && self.cursor_active && matches!(input, P::MiddleDown | P::Wheel { .. }) {
+                        let _ = self.session.world_pointer(P::Move { position: self.cursor_pos });
+                    }
                     if let Err(e) = self.session.world_pointer(input) { eprintln!("{e}"); }
                     if before != self.session.fixed_clock_state() {
                         self.last_tick = std::time::Instant::now();
@@ -579,6 +613,7 @@ fn window_app(session: Window2dSession) -> Window2dApp {
         gamepad: default_gamepad_backend(),
         last_tick: std::time::Instant::now(),
         cursor_pos: [0.0, 0.0],
+        cursor_active: false,
         focused: true,
         fault_shown: false,
         render_error: None,

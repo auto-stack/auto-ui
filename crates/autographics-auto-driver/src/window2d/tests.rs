@@ -3,6 +3,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "fixed_replay_tests.rs"]
 mod fixed_replay_tests;
+#[path = "browse_tests.rs"]
+mod browse_tests;
+#[path = "zone_tests.rs"]
+mod zone_tests;
 
     #[test]
     fn window2d_loads_merges_colliders_and_jumps_fence() {

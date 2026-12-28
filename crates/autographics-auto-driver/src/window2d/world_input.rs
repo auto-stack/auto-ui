@@ -1,5 +1,5 @@
 //! Opt-in presentation controller. Only released construction anchors enter the simulation.
-use super::super::builder_hud;
+use super::super::{browse, builder_hud};
 use super::super::{
     compute_stretch_viewport, frame_uv, TileMapV2Camera, Window2dSession, WorldDisplayConfig,
 };
@@ -139,30 +139,16 @@ impl WorldController {
 
     fn clamp(&self, cam: &mut TileMapV2Camera, tile: [f32; 2], visible: [f32; 4]) {
         let [left, top, right, bottom] = self.config.bounds;
-        let fit = |v: f32, span: f32, min: f32, max: f32| {
-            if span >= max - min {
-                (min + max - span) * 0.5
-            } else {
-                v.clamp(min, max - span)
-            }
-        };
-        // The map fills the physical target. Only its unobscured portion
-        // must fit: clamping the entire target strands cells behind black bars.
-        let [x, y, w, h] = visible;
-        let dx = x * cam.width;
-        let dy = y * cam.height;
-        cam.left = fit(
-            cam.left + dx,
-            w * cam.width,
-            left as f32 * tile[0],
-            right as f32 * tile[0],
-        ) - dx;
-        cam.top = fit(
-            cam.top + dy,
-            h * cam.height,
-            top as f32 * tile[1],
-            bottom as f32 * tile[1],
-        ) - dy;
+        browse::clamp(
+            cam,
+            visible,
+            [
+                left as f32 * tile[0],
+                top as f32 * tile[1],
+                right as f32 * tile[0],
+                bottom as f32 * tile[1],
+            ],
+        );
     }
 }
 
@@ -250,7 +236,7 @@ fn crosses_ui(from: [f32; 2], to: [f32; 2], rect: UiRect2d, clip: Option<[f32; 4
 }
 
 impl Window2dSession {
-    fn world_visible_fraction(&self) -> [f32; 4] {
+    pub(in crate::window2d) fn world_visible_fraction(&self) -> [f32; 4] {
         let [w, h] = self.viewport.map(|v| v.max(1) as f32);
         let [x, y, rw, rh] = compute_stretch_viewport(
             self.base_viewport,
@@ -324,6 +310,10 @@ impl Window2dSession {
     }
 
     pub fn world_resize(&mut self, size: [u32; 2]) {
+        if self.has_browse_camera() {
+            self.resize_browse_camera(size);
+            return;
+        }
         let Some(world) = self.fixed.as_mut().and_then(|f| f.world.as_mut()) else {
             return;
         };
@@ -341,11 +331,18 @@ impl Window2dSession {
         world.clamp(&mut self.cam, [grid.tile_w, grid.tile_h], visible);
     }
 
-    fn world_ui_hit(&self, px: [f32; 2], previous: Option<[f32; 2]>) -> bool {
+    pub(in crate::window2d) fn world_ui_hit(
+        &self,
+        px: [f32; 2],
+        previous: Option<[f32; 2]>,
+    ) -> bool {
         let Some(tree) = &self.ui_tree else {
             return false;
         };
-        if tree.active_modal().is_some() || tree.has_focused_line_edit() {
+        if tree.active_modal().is_some()
+            || tree.has_focused_line_edit()
+            || (self.has_browse_camera() && tree.dragging_slot.is_some())
+        {
             return true;
         }
         let (vp, point) = self.logical_ui_viewport_and_point(px);
@@ -379,6 +376,9 @@ impl Window2dSession {
     }
 
     pub fn world_pointer(&mut self, event: WorldPointer) -> Result<(), String> {
+        if self.has_browse_camera() {
+            return self.browse_pointer(event);
+        }
         use WorldPointer::*;
         let f = self.fixed.as_mut().ok_or("world_input requires fixed_v1")?;
         let world = f.world.as_mut().ok_or("world_input is disabled")?;
@@ -477,23 +477,12 @@ impl Window2dSession {
             MiddleUp => world.pan = None,
             Move { .. } if world.pan.is_some() => {
                 let before = world.pan.replace(px).unwrap();
-                cam.left += (before[0] - px[0]) / w * cam.width;
-                cam.top += (before[1] - px[1]) / h * cam.height;
+                browse::pan(cam, [w, h], before, px);
                 world.clamp(cam, tile, visible);
             }
             Wheel { lines } if world.pan.is_none() && world.stroke.anchors.is_empty() => {
-                if !lines.is_finite() {
-                    return Err("invalid wheel delta".into());
-                }
-                let zoom = (world.zoom * 1.25f32.powf(lines.clamp(-32.0, 32.0)))
-                    .clamp(world.config.min_zoom, world.config.max_zoom);
-                if zoom != world.zoom {
-                    let ratio = world.zoom / zoom;
-                    cam.width *= ratio;
-                    cam.height *= ratio;
-                    cam.left = point[0] - uv[0] * cam.width;
-                    cam.top = point[1] - uv[1] * cam.height;
-                    world.zoom = zoom;
+                let limits = [world.config.min_zoom, world.config.max_zoom];
+                if browse::zoom_at(cam, uv, &mut world.zoom, lines, limits)? {
                     world.clamp(cam, tile, visible);
                     if world.builder.is_some() {
                         return self.world_pointer(Move { position: px });

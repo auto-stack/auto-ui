@@ -43,6 +43,9 @@ impl Window2dSession {
                 continue;
             }
             match action {
+                Game2dAction::WorldPointer { event } if self.has_browse_camera() => {
+                    self.world_pointer(*event)?;
+                }
                 Game2dAction::AdvanceTicks { .. } | Game2dAction::QueueCommand(_)
                 | Game2dAction::Pause | Game2dAction::Resume | Game2dAction::SingleStep
                 | Game2dAction::WorldPointer { .. }
@@ -768,6 +771,9 @@ impl Window2dSession {
                     let _ = self.ui_confirm()?;
                 }
                 Game2dAction::UiClick { px } => {
+                    if self.has_browse_camera() {
+                        self.world_pointer(WorldPointer::Cancel)?;
+                    }
                     let _ = self.ui_click(*px)?;
                 }
                 Game2dAction::UiSetText { id, text } => {
