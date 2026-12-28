@@ -185,3 +185,31 @@ pilot, its supported scalar fields, literal storage keys, one-line computed
 expressions and the tested emitter format. It does not change other backends
 or select a desktop default. See `test_bindings.py`, `guest_tests.rs` and the
 real-component self-check in `tools/ac-desktop`.
+
+## Static AC desktop and A2R grouping
+
+The [Calc pilot](../../../tools/ac-desktop/README.md) selects the static
+path by default when passed an AC tool. The preceding loadable experiment
+remains opt-in via `--dynamic`. The static path accepts the original project.
+It derives message, field, computed, view, input and key declarations from
+the Auto sources and verifies the theme package inventory. It generates
+typed AutoUI builders directly. It requires neither A2R application emission
+nor an existing generated Rust file. Native handlers, projections and
+arithmetic come from the AC compiler. Link the verified ac.static/1 inventory
+at build time. No application DLL is written or loaded at startup.
+
+The host owns one active root per static image. First dispatch and stale
+clones obtain the complete app state. Ordinary dispatch reads the fields
+selected by the AC bitmap in receipt order. Compare actual values before
+invalidating projections whose expanded dependencies intersect the change.
+A stale clone must also invalidate shared cached values. An unchanged
+storage version avoids all key reads. When it advances, compare stored
+values and atomically merge changed keys. Reinitialize every owned key on
+root replacement, including absent ones.
+
+For A2R, binary operators in conditional expressions and Value closures
+must preserve AST grouping through the same operand rendering rules used
+for ordinary expressions. In particular `(a || b) && c` must retain its
+left grouping and negation must apply to the entire selected expression.
+This applies before the product assembly script. The generator, static
+binding and real component tests exercise these separate contracts.
