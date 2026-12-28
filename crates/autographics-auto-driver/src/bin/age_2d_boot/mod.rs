@@ -429,7 +429,7 @@ pub(super) fn run(args: &CliArgs) -> Result<(), String> {
         return Err(e);
     }
     if let Some(app) = &mut boot.running {
-        finish_fixed(&mut app.session, args)?;
+        app.finish(args)?;
     }
     Ok(())
 }

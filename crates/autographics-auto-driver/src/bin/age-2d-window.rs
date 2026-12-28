@@ -210,6 +210,17 @@ struct Window2dApp {
     cursor_pos: [f32; 2],
     focused: bool,
     fault_shown: bool,
+    render_error: Option<String>,
+}
+
+impl Window2dApp {
+    fn finish(&mut self, args: &CliArgs) -> Result<(), String> {
+        let fixed = finish_fixed(&mut self.session, args);
+        match self.render_error.take() {
+            Some(error) => Err(error),
+            None => fixed,
+        }
+    }
 }
 
 impl ApplicationHandler for Window2dApp {
@@ -510,9 +521,21 @@ impl ApplicationHandler for Window2dApp {
 
                 if let (Some(gpu), Some(target)) = (&self.gpu, &mut self.target) {
                     let format = target.format();
-                    let _ = target.present_frame(gpu, |view| {
-                        let _ = self.session.render_to_view(gpu, format, view);
-                    });
+                    if self.session.ui_tree.as_ref().is_some_and(|tree| tree.strict_textures) {
+                        let result = target.try_present_frame::<Box<dyn std::error::Error>>(gpu, |view| {
+                            self.session.render_to_view(gpu, format, view)?;
+                            Ok(())
+                        });
+                        if let Err(error) = result {
+                            self.render_error.get_or_insert_with(|| error.to_string());
+                            event_loop.exit();
+                            return;
+                        }
+                    } else {
+                        let _ = target.present_frame(gpu, |view| {
+                            let _ = self.session.render_to_view(gpu, format, view);
+                        });
+                    }
                 }
                 if let Some(win) = &self.window {
                     win.request_redraw();
@@ -558,6 +581,7 @@ fn window_app(session: Window2dSession) -> Window2dApp {
         cursor_pos: [0.0, 0.0],
         focused: true,
         fault_shown: false,
+        render_error: None,
     }
 }
 
@@ -593,7 +617,7 @@ fn main() {
         let event_loop = EventLoop::new().expect("EventLoop");
         let mut app = window_app(session);
         event_loop.run_app(&mut app).expect("run_app");
-        if let Err(e) = finish_fixed(&mut app.session, &args) {
+        if let Err(e) = app.finish(&args) {
             eprintln!("error: {e}");
             std::process::exit(1);
         }
