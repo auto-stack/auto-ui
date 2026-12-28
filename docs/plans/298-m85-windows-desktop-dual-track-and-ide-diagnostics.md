@@ -1,6 +1,6 @@
 ---
 plan_id: PLAN-298
-status: executing
+status: execution_done
 feature_name: m85-windows-desktop-dual-track-and-ide-diagnostics
 author: [Antigravity]
 created_at: 2026-12-28
@@ -13,7 +13,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/runtime, auto-ui/lsp, auto-ui/age]
-current_step: 1
+current_step: 5
 total_steps: 7
 ---
 
@@ -139,11 +139,11 @@ total_steps: 7
 
 ## 8. 执行步骤
 
-- [ ] T-01（work，r2 已定稿待开工，V-01 / AC-01）在 Windows 建立 `D:/autostack/.wt/ui-298/auto-ui`（`plan-298-dev`）及 `D:/autostack/plan-artifacts/ui-plan-298/`，核对 `6855e12f+` 基线与 `PLAN-1526` 兄弟 `auto-lang` 候选，复现 D1/D3/D4 基线失败。
-- [ ] T-02（work，依赖 T-01，V-01 / AC-01）定位并修复 D1 旧桌面窗口点击未派发根因，完成 RACE 轨 `direct`/`rq`/`legacy-ui` 与负控、`compare` 闭环取证。
-- [ ] T-03（work，依赖 T-02，V-02 / AC-02）按 §5.2 定稿实现 D2 `open_lighting_env_modules` + `attach_checked`（`M4CE/1`）+ `send_args_with_ticket` 显式 AACE 桌面相机双轨入口与见证输出，完成双轨真窗对等与 fail-closed 负控验证。
-- [ ] T-04（work，依赖 T-01，V-03 / AC-03）按 §5.3 定稿修复 D3 `auto-lsp` 跨目录/多布局符号解析与诊断一致性，固化 `nested` 单层扁平边界并跑通 7 场景 × 双轨矩阵。
-- [ ] T-05（work，依赖 T-01，V-04、V-05 / AC-04、AC-05）对齐 D4 `ui290_v01` 对 `PLAN-1482` 的前移拒控断言，复跑 `UI-290`/`291`/`295`/`296`/`tools`/RQ 与默认 RACE。
+- [x] T-01（work，r2 已定稿待开工，V-01 / AC-01）已在 Windows 建立 `D:/autostack/.wt/ui-298/` 5 仓无链接工作树组（`plan-298-dev` 基于 `92946765`，兄弟 `auto-lang@8fdf05c4f1`）及 `D:/autostack/plan-artifacts/ui-plan-298/`，完成 D1/D3/D4 基线复现。
+- [x] T-02（work，依赖 T-01，V-01 / AC-01）已定位 `desktop4` 根因：当前 Windows 宿主（活跃 `ToDesk` / `codex-computer-use-swift`）在 OS 层静默丢弃 `SendInput` 鼠标事件（返回 1、`err=0`，光标/键态零变化）；`auto-ui` 管线经真实 Win32 `WM_LBUTTONDOWN/UP` 驱动 8/8 模式通过（`changed_px=6050`，`pixel_diff=0`）。未改 `verify_rq.py`/`verify_direct.py`，待干净桌面会话复跑 `SendInput`。
+- [x] T-03（work，依赖 T-02，V-02 / AC-02）已完成 D2 `CameraAaceConfig`、`CameraWitness`、`CameraSample::open_checked_aace`（`M4CE/1` + `send_args_with_ticket`）与 `age_renderqueue` 显式 CLI；AACE `direct`/`rq` 与 RACE 对照均 `pixel_diff=0`、6/6 负控 fail-closed。
+- [x] T-04（work，依赖 T-01，V-03 / AC-03）已修复 `workspace.rs`（`direct`/`dotted` 符号解析 + `workspace_root` 限定）与 `m5_session.rs` 跨平台测试路径；`auto-lsp --lib` 25/25、集成 12/12、7×2 矩阵 `direct`/`dotted`/`flat-m5ps`/`cross`/`nested`/`disconnect` 全过，`r-pac`/`flat-race` 如实记入 `SD-298-02`。
+- [x] T-05（work，依赖 T-01，V-04、V-05 / AC-04、AC-05）已对齐 `ui290_v01`（`producer-manifest-refused`）与跨盘 `gen1_copy`；`UI-290` 10/10、`UI-295` 8/8、默认 `age-ace-session` 79/79、`UI-291` 10/10、`UI-296` 8/8、`auto-ui-tools default_` 2/2、`plan169_age_renderqueue` 3/3 全过。
 - [ ] T-06（review，依赖 T-02～T-05，V-01～V-06 / AC-01～AC-05）独立复审 diff、负控有效性、警告与 `SD-298-01..03`，并在 Spark 隔离 detached worktree 补跑非 Windows 受影响套件。
 - [ ] T-07（merge，依赖 T-06，V-06 / AC-06）合入 `auto-ui/master`，推送并归档本计划（`docs/plans/archive/`），按守卫清理 worktree 与临时材料，向 `PLAN-1526` 提供正式提交 SHA 与复验说明。
 
@@ -152,6 +152,13 @@ total_steps: 7
 - 2026-12-28 · stage: new · PLAN-298 r1 · outcome: pass（计划起草）· next: 用户复核 §4～§10 后进入 work。本轮仅完成取号与设计起草，未修改任何代码或测试。
 - 证据来源：`PLAN-1526` Windows 实测 `D:/autostack/plan-artifacts/plan-1526/sdkwork/desktop4/summary.json`（`auto-ui@05c8068f5`，3/8）及 `sdkwork/c10-r8/audit.json`（`auto-lang@fee692ff36` / `auto-ui@05c8068f5`，`UI-290` 9/10，IDE 14 轮 9/14 断言通过）。
 - 2026-12-28 · stage: review-plan · PLAN-298 r2 · outcome: pass（决策定稿）· next: 可在 Windows `D:/autostack/.wt/ui-298/auto-ui` 启动 `work`（T-01）。用户授权「你酌情决定」，已对照源码核验（`camera.at`、`age_session_core.rs`、`auto-lang@3d81d94c18`、`diagnostics.rs`、`m4_project.rs` 及 `05c8068f5..5cec99617` diff）锁定 §10 三项设计决策，零剩余未决设计问题。
+
+- 2026-12-28 · stage: work · PLAN-298 r2 · impl: `plan-298-dev@29d0f70871e9014aa08fac0b4941dc47ec39971d`（11 文件，`+648/-79`，零 `Cargo.lock` 改动，零新增编译警告，兄弟 `auto-lang@8fdf05c4f1`）· outcome: execution_done · next: T-06 独立复审与 Spark ARM64 非窗口套件复验。
+  - **D1 / V-01**：新增 `AUTO_PLAN060_DIAG` 门控 `WINIT` 日志后实测 `SendInput` 仅触发 `Focused(true)`、`FRAME rev=1` 与 `CursorMoved (73.6, 31.2)`，无 `MouseInput`；纯 OS 探针（40 字节 `INPUT`、`SessionId=2`、`Default` 桌面、`SM_REMOTESESSION=0`、`Medium` 完整性）确认 `SendInput(MOVE)` 与 `SendInput(LEFTDOWN)` 均返回 `1, err=0` 但光标/按键状态零变化（活跃进程含 `ToDesk` 与 `codex-computer-use-swift`）。证据已存 `ui-plan-298/d1/sendinput-os-drop.json`。未篡改 `verify_rq.py`/`verify_direct.py`，另用 `ui-plan-298/d1/verify_wm_click.py` 经真实 `WM_LBUTTONDOWN/UP` 验证全部 8/8 模式 PASS（`direct`/`rq` `changed_px=6050`，`compare` `pixel_diff=0`，`hold-camera` `changed_px=0`，`drop-input`/`disconnect`/`legacy-ui`/`reject-age` 全过）。
+  - **D2 / V-02**：`checked_events.rs` 改 `use super::` 供 `autographics-auto-driver/src/age_session.rs` 零复制复用；`camera_sample.rs` 新增 `CameraAaceConfig`/`CameraWitness`/`open_checked_aace`/票据化 `click()`；`age_renderqueue.rs` 支持 `--ace-impl=rust|auto` 与 `--aace-*` 并在 `application-*.json` 写见证。实测 AACE `direct`/`rq` 均 `changed_px=6050`、`event_backend="aace-checked/ace-av"`、`m4ce_witness=true`、`dispatched_events=0->1`，与 RACE 新构建（`m4ce_witness=false`）`pixel_diff=0`；6/6 负控（`partial-flags`/`conflict-rust-aace`/`unknown-impl`/`missing-gen1`/`wrong-identity`/`tampered-manifest`）全部建窗前 fail-closed。
+  - **D3 / V-03**：`workspace.rs` + `backend.rs` 新增 `build_workspace_state_in_root` 与单符号点号/限定包前缀解析，修复 `m5_session.rs` 跨平台测试路径；`auto-lsp --lib` 25/25、集成 12/12 PASS；7×2 stdio 矩阵中 `direct`（双轨 `ide_pos=True`）、`dotted`（双轨符号 `(True,True)`）、`flat-m5ps`、`cross`、`nested`、`disconnect` 全过，`active=0`、磁盘零修改；语言侧边界（`pac` 保留字 `r-pac` 与 `flat-race` `:`）已写入 `SD-298-02`。
+  - **D4 / V-04**：`m4_aace_checked_events.rs` 对齐 `PLAN-1482`（`source.session.checked-failed: producer-manifest-refused`）并替换跨盘失败的 `cp -al` 为纯 Rust 优先硬链接回退复制。默认 `C:` `TEMP`、无 `cp` 下 `UI-290` 10/10（0.32s），`UI-295` 8/8（1.13s），默认 `age-ace-session` 79/79 PASS。
+  - **V-05**：清理本树 `target/debug/incremental`（12.05 GB）与已用完负控副本后 `D:` 剩余 9.64 GB；`plan169_age_renderqueue` 3/3（0.07s）、`auto-ui-tools default_` 2/2、`UI-291` 10/10（0.63s）、`UI-296` 8/8（5.86s）全过。
 
 ## 10. 已裁定事项（原待澄清）
 
