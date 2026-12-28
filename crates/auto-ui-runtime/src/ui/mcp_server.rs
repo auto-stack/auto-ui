@@ -1601,14 +1601,19 @@ fn tool_definitions() -> Vec<serde_json::Value> {
         json!({
             "name": "autoui_editor_state",
             "title": "Editor Core Probe",
-            "description": "Read the autodown editor shell's live core state: current text, focused block, table geometry (runtime layout — locate column boundaries before an editor_drag), and settled column-width overrides (assert drag effects). Read-only; pairs with the key_press / editor_drag actions.",
+            "description": "Read the current CodeEditor paint by code_editor_key, or the live AutoDown text, focused block, table geometry and settled column widths by element_id. This observation never requests a new parse or an editor action.",
             "inputSchema": {
                 "type": "object",
-                "required": ["element_id"],
+                "oneOf": [{"required": ["element_id"]}, {"required": ["code_editor_key"]}],
                 "properties": {
                     "element_id": {
                         "type": "string",
-                        "description": "The editor element ID (its vnode_N from autoui_snapshot)"
+                        "description": "The AutoDown editor element ID (vnode_N from autoui_snapshot)"
+                    },
+                    "code_editor_key": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Live CodeEditor storage key, e.g. AutoEdit's active_key. Returns paint source, revision, visible token spans and painted run count."
                     }
                 }
             },
@@ -1822,6 +1827,21 @@ fn tool_editor_state(
     shared_handle: &SharedStateHandle,
     args: serde_json::Value,
 ) -> serde_json::Value {
+    // This read-only route works in a clean installation without an APE
+    // directory override. Do not call the input-capable fixture probe here.
+    if let Some(value) = args.get("code_editor_key") {
+        let Some(key) = value.as_str().filter(|k| !k.is_empty()) else {
+            return error_result("code_editor_key must be a nonempty string");
+        };
+        if args.get("element_id").is_some() {
+            return error_result("Choose only one of code_editor_key and element_id");
+        }
+        let paint = crate::ui::code_editor::core::ape::ape_paint_state(key);
+        if paint["source"] == "none" {
+            return error_result("CodeEditor key not found");
+        }
+        return text_result(serde_json::json!({ "paint": paint }).to_string());
+    }
     let element_id_str = match args.get("element_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
         None => {
