@@ -36,19 +36,17 @@ impl NativeStores {
         root: &str,
     ) -> Result<Self, String> {
         let mut types = BTreeSet::new();
-        let mut fields = BTreeMap::new();
         for store in stores {
             let owner = store.name.to_string();
             if !types.insert(owner.clone()) {
                 return Err(format!("duplicate Store {owner}"));
             }
-            // PLAN-111 uses flat st_<field> cells but owner-qualified messages.
+            // Cells shared by different types are qualified by the AC front
+            // end. Still reject duplicate declarations within the same type.
+            let mut fields = BTreeSet::new();
             for field in store.model.iter().flat_map(|m| &m.fields) {
-                if let Some(other) = fields.insert(field.name.to_string(), owner.clone()) {
-                    return Err(format!(
-                        "conflicting st_{} in {other} and {owner}",
-                        field.name
-                    ));
+                if !fields.insert(field.name.to_string()) {
+                    return Err(format!("duplicate field {} in {owner}", field.name));
                 }
             }
         }

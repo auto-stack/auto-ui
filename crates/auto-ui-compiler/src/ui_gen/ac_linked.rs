@@ -179,6 +179,6 @@ impl RustGenerator {
             events.push("Init".into());
         }
         events.extend((0..widget.watchers.len()).map(|i| format!("AcWatch{i}")));
-        Ok(json!({"store":store,"events":events,"declarations":declarations,"rust":self.resolve_ac_reads(&code)}))
+        Ok(json!({"store":store,"events":events,"declarations":declarations,"rust":self.resolve_ac_paths(&code, true)?}))
     }
 }

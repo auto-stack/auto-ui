@@ -4,6 +4,7 @@ This adapter retains the target's typed Rust projections, controls, children
 and in-process service. The complete root and Store state, initialization
 and handler implementations come from the AC package.
 """
+from collections import Counter
 import re
 
 from store_root import emit_surface
@@ -37,13 +38,14 @@ def timer_metadata(face, bindings, cells):
                           f'Some({period}), "AC timer drift");\n')
 
 
-def store_projection(fields, app_fields, cells):
+def store_projection(fields, app_fields, cells, keys=None):
     # Some native Store snapshots include the entire root model as a
     # trailing set of typed mirrors. Only accept a complete, disjoint
     # mirror. In particular, never borrow an App field for one missing cell.
     names = re.findall(r"^\s*pub (\w+):", fields, re.M)
     available = {c["name"] for c in cells}
-    missing = {n for n in names if "st_" + n not in available}
+    keys = keys if keys is not None else {n: "st_" + n for n in names}
+    missing = {n for n in names if keys[n] not in available}
     if not missing:
         return set(names), ""
     tail = names[-len(missing):]
@@ -156,6 +158,12 @@ def assemble(doc, out, package, host=None, *, required_events=None):
     else:
         aliases = {"store": store}
         schemas = {store: front if front is not None else {"store": host}}
+    # The AC front end keeps the old spelling for unique names. A name
+    # shared by multiple owners is scoped by type, never by a local alias.
+    by_type = {kind: re.findall(r"^\s*pub (\w+):", schema["store"].split(
+        f"pub struct {kind} {{", 1)[-1].split("\n}")[0], re.M)
+               for kind, schema in schemas.items()}
+    counts = Counter(name for names in by_type.values() for name in names)
     bindings, types, declarations = {}, {}, {}
     mirrors = ""
     for alias, kind in aliases.items():
@@ -167,12 +175,20 @@ def assemble(doc, out, package, host=None, *, required_events=None):
             raise ValueError(f"ambiguous native Store {kind}")
         fields = declaration.split(store_open)[1].split("\n}")[0]
         declarations[kind] = (store_open, fields)
-        names, mirror = store_projection(fields, face["fields"], package["cells"])
+        members = by_type[kind]
+        if len(set(members)) != len(members):
+            raise ValueError(f"duplicate field in {kind}")
+        keys = {n: (f"st_{len(kind.encode('utf8'))}_{kind}_{n}" if counts[n] > 1 else f"st_{n}")
+                for n in members}
+        if multi and any(counts[n] > 1 and not any(c["name"] == keys[n] for c in package["cells"])
+                         for n in members):
+            raise ValueError(f"ambiguous AC field in {kind}, expected owner-qualified state")
+        names, mirror = store_projection(fields, face["fields"], package["cells"], keys)
         if multi and mirror:
             raise ValueError("ambiguous model mirror in multi-Store projection")
         mirrors = mirror
         for name in names:
-            key = f"st_{name}"
+            key = keys[name]
             if key in bindings or key in face["fields"]:
                 raise ValueError(f"ambiguous AC field {key}")
             bindings[key] = f"{alias}.{name}"
