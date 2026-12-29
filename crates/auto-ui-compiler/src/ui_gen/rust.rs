@@ -137,6 +137,7 @@ pub struct RustGenerator {
     current_widget: Option<String>,
     timers: native_timers::Schedule,
     rows: native_rows::Rows,
+    partitioned: bool,
 
     /// PLAN-627: 当前 widget 的 `#[api]` 函数名清单（use back.api 两形态
     /// 抽取）——限定名调用 `api.X(...)` 的改写门（head 方法名 ∈ 此清单
@@ -519,6 +520,7 @@ impl RustGenerator {
             current_widget: None,
             timers: Default::default(),
             rows: Default::default(),
+            partitioned: false,
             api_imports: Vec::new(),
             message_variants: Vec::new(),
             needs_imports: true,
@@ -2813,7 +2815,7 @@ fn collect_local_elems(
             code.push_str("        }\n");
             code.push_str("    }\n");
             code.push_str("    #[allow(dead_code)]\n");
-            if widget.setup.is_some() || !widget.watchers.is_empty() {
+            if widget.setup.is_some() || !widget.watchers.is_empty() || ac_dialog::has_lifecycle(&widget.name) {
                 let args = vec!["Default::default()"; non_msg_props.len()].join(", ");
                 code.push_str(&format!(
                     "    pub fn __native_placeholder() -> Self {{ Self::__new_uninit({args}) }}\n"
@@ -18670,6 +18672,14 @@ fn collect_local_elems(
                     // PLAN-052：`<store_alias>.<field>`（别名直读，如
                     // `article_store.current_article`）。
                     let alias = name.as_str();
+                    if self.partitioned {
+                        let binding = STORE_NAMES.with(|sn| sn.borrow().iter()
+                            .find(|(_, owner)| owner.as_str() == alias)
+                            .map(|(field, _)| field.clone()));
+                        if let Some(base) = binding {
+                            return format!("self.{base}.{field_str}.clone()");
+                        }
+                    }
                     if STORE_NAMES.with(|sn| sn.borrow().contains_key(alias))
                         && alias != "store"
                         && !is_computed
@@ -28351,6 +28361,8 @@ pub mod native_front;
 mod native_lifecycle;
 #[path = "native_rows.rs"]
 mod native_rows;
+#[path = "native_stores.rs"]
+pub mod native_stores;
 
 #[path = "editor_ops.rs"]
 pub mod editor_ops;

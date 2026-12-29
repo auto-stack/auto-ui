@@ -121,6 +121,8 @@ fn run() -> Result<(), String> {
     let mut editor_imports = std::collections::HashSet::<String>::new();
     let mut private_names = vec![std::collections::HashMap::new(); modules.len()];
     let mut store_schema = None;
+    let mut partitions = None;
+    let mut schemas = BTreeMap::new();
     if native {
         if store_root.is_none() || env::var("AC_LINK_STATIC").as_deref() != Ok("1") {
             return Err("AC_HOST_FRONT requires a linked static root".into());
@@ -128,7 +130,18 @@ fn run() -> Result<(), String> {
         store_schema = match stores.as_slice() {
             [] => None,
             [store] => Some(generator.static_store_declaration(store)?),
-            _ => return Err("native linked front expects at most one Store".into()),
+            _ => {
+                partitions = Some(auto_ui_compiler::ui_gen::rust::native_stores::NativeStores::resolve(
+                    modules.iter().map(|(_, _, ast, _)| ast),
+                    &stores,
+                    store_root.as_deref().unwrap(),
+                )?);
+                for decl in &stores {
+                    let (store, snapshot) = generator.static_store_declaration(decl)?;
+                    schemas.insert(decl.name.to_string(), json!({"store":store,"snapshot":snapshot}));
+                }
+                None
+            }
         };
         helpers.push_str(front::AT_BUILTIN_METHOD_SHIMS);
         // Local helpers remain private to the authored module. Prefix only
@@ -258,6 +271,7 @@ fn run() -> Result<(), String> {
                 } else {
                     Default::default()
                 });
+                let owner_map = partitions.as_ref().map(|plan| plan.bind(&mut generator, &widget)).transpose()?;
                 let mut face = generator
                     .ac_surface(&widget)
                     .map_err(|e| format!("{key}: {e}"))?;
@@ -297,8 +311,19 @@ fn run() -> Result<(), String> {
                 }
                 if native && !is_root {
                     let child = generator.generate_rust(&widget).map_err(|e| format!("{key}: {e}"))?;
+                    let child = if partitions.is_some() {
+                        generator.resolve_ac_reads(&child)
+                    } else {
+                        child
+                    };
                     children.push_str(&child.replace("use auto_ui_runtime::ui::{Component, View};\n", ""));
                     children.push('\n');
+                }
+                if let Some(names) = owner_map {
+                    face["stores"] = json!(names);
+                    if is_root {
+                        face["static_root"]["stores"] = json!(names);
+                    }
                 }
                 face["source"] = Value::String(key.clone());
                 if widgets.insert(widget.name.clone(), face).is_some() {
@@ -338,7 +363,12 @@ fn run() -> Result<(), String> {
         "stores":stores.iter().map(|s|s.name.to_string()).collect::<Vec<_>>()});
     if native {
         let root = &widgets[store_root.as_deref().unwrap()]["static_root"];
-        if root["store"].as_str() != stores.first().map(|s| s.name.as_str()) {
+        let expected = if partitions.is_some() {
+            root["stores"]["store"].as_str()
+        } else {
+            stores.first().map(|s| s.name.as_str())
+        };
+        if root["store"].as_str() != expected {
             return Err("root and projected Store disagree".into());
         }
         let (store, snapshot) = store_schema.unzip();
@@ -348,6 +378,9 @@ fn run() -> Result<(), String> {
         helpers.push_str(&code[boundary..]);
         manifest["native_front"] = json!({ "children": children, "helpers": helpers,
             "store": store, "snapshot": snapshot });
+        if partitions.is_some() {
+            manifest["native_front"]["stores"] = json!(schemas);
+        }
     }
     let mut file = fs::OpenOptions::new()
         .create_new(true)

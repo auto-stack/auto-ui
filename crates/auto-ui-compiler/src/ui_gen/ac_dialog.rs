@@ -20,6 +20,11 @@ pub(super) fn has_watches(name: &str) -> bool {
 pub(super) fn has_lifecycle(name: &str) -> bool {
     LIFECYCLE.with(|m| m.borrow().contains(name))
 }
+// A page or child whose Init can dispatch a Store message must receive
+// the parent's owner handles before its first call.
+pub(super) fn require_bound_init(name: &str) {
+    LIFECYCLE.with(|m| m.borrow_mut().insert(name.to_owned()));
+}
 pub(super) fn has_emits(name: &str) -> bool {
     EMITS.with(|m| m.borrow().contains_key(name))
 }
@@ -144,7 +149,8 @@ impl RustGenerator {
         sig: &str,
         props: &[&crate::aura::AuraProp],
     ) -> String {
-        if !Self::native_package(&widget.name) && widget.watchers.is_empty() && widget.setup.is_none() {
+        if !Self::native_package(&widget.name) && widget.watchers.is_empty() && widget.setup.is_none()
+            && !has_lifecycle(&widget.name) {
             return String::new();
         }
         let mut out = format!("    fn __refresh_props(&mut self, {sig}) {{\n");
