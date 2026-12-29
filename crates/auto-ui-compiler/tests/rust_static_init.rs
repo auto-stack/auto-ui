@@ -89,6 +89,39 @@ widget App {
 }
 
 #[test]
+fn static_route_props_use_named_text_and_declared_defaults_before_page_setup() {
+    let source = r#"
+store Notes { model { var ready bool = true } }
+widget detail(label: str = "shown", id: str) {
+    model { var seen str = "" }
+    setup { .seen = .id }
+    watch { .id.immediate -> { .seen = .id } }
+    view { text .id }
+}
+widget App {
+    routes { "/detail/:id" -> use detail }
+    view { outlet }
+}
+"#;
+    let (mut gen, app) = parse_fixture(source);
+    let root = gen.ac_linked_root(&app).unwrap();
+    let code = root["rust"].as_str().unwrap();
+    assert!(code.contains("detail: detail::__new_uninit(Default::default(), Default::default())"));
+    let mount = code.find("self.detail = detail::__new_uninit(\"shown\".to_string(), self.__route_params.get(\"id\")").unwrap();
+    assert!(mount < code.find("self.detail.__init_after_sync()").unwrap());
+    assert!(code.contains("self.detail.__refresh_props(self.detail.label.clone(), self.detail.id.clone())"));
+    for (invalid, why) in [
+        (source.replace("/:id", "/:slug"), "missing path segment"),
+        (source.replace("id: str", "id: int"), "text prop"),
+        (source.replace("/:id", "/:id/:id"), "ambiguous repeated segment"),
+    ] {
+        let (mut gen, app) = parse_fixture(&invalid);
+        let error = gen.ac_linked_root(&app).unwrap_err();
+        assert!(error.contains("detail prop id") && error.contains(why), "{error}");
+    }
+}
+
+#[test]
 fn linked_setup_owns_one_checked_init_even_without_an_authored_handler() {
     for init in ["", ".Init -> { .count = .count + 1 }"] {
         let source = r#"
