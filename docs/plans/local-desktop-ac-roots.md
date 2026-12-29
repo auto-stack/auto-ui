@@ -47,7 +47,7 @@ AC-01 根可共存、存储及资源无串扰。AC-02 完整 AutoUI 声明到可
 D:/autostack/.wt/desktop-ac-roots/auto-ui，local/desktop-ac-roots。证据 D:/autostack/plan-artifacts/desktop-ac-roots。
 - [ ] T-01 work · 接入官方 AutoUI 方言和 AURA，独立编译声明、循环、组件、路由和绑定，不依赖 Calc 的语法子集。 V-02 / AC-02
 - [x] T-02 work · 为 tools/ac-desktop 实现多活动根，验证存储、事件、缓存与资源隔离。 V-01 / AC-01
-- [ ] T-03 work · 用三份实际源码生成两端发行程序，复测窗口、计算/编辑、重启、耗时与内存。 V-03 / AC-03
+- [x] T-03 work · 用三份实际源码生成两端发行程序，复测窗口、计算/编辑、重启、耗时与内存。 V-03 / AC-03
 
 ## 9. 复审记录
 stage: new · LOCAL-UI-DESKTOP-ROOTS r1 · outcome: pass · next: work。用户本轮已授权。
@@ -87,6 +87,21 @@ Jade 的 LcImpactGo 在 MIR 中有 289 个标量返回点。编译器现在共�
 已验证 App 与 Store 的静态编译和多活动根。尚未满足完整 AutoUI 语法独立生成，setup、watch、路由及全部宿主组合仍有限制。Jade 在 Windows 盘符路径上自动草稿保护失败，另存为等同名处理器的行为差异仍需处理。保留未通过的验收项，禁止将本轮数据用作纯 AC 与 A2R 的性能结论。
 
 本地证据位于 D:/autostack/plan-artifacts/desktop-ac-roots。详细条件、局限和对照数据见 [验证报告](D:/autostack/plan-artifacts/desktop-ac-roots/验证报告.md)。
+
+### 2026-12-29 独立桌面构建和同源比较
+
+本地 Windows x64 使用 tools/ac-desktop/independent.py 构建三个未改动的应用。独立前端从 AutoUI AST 生成组件、声明、视图、子组件和辅助函数，无需旧 native.rs。App 和 Store 的事件处理由静态 AC 包提供，后端使用 AC 服务 COFF。点击与应用 API 在当前进程内同步完成。详细构建参数见 tools/ac-desktop/README.md。
+
+- 增量投射跟踪版本，只对变化字段同步并分开消耗导航和焦点请求。当前列表仍有逐项读取成本。支持无服务根、无显式 Init、单次初始化、常驻子组件属性、静态路由参数和回退、原生同步 setup、即时及级联监听器。21 项 UI、4 项语言测试及 8 个实际链接用例通过，桌面工具 53 项全过。
+- 桌面 SDK 依赖 auto-native-std。AC 路径在编译及链接时均不依赖 A2R 发射器或 a2r-std。A2R 对照通过兼容层共享相同的 SDK 和链接选项。三份原始应用的声明和根代码在生命周期补充完成后复核一致。新桌面构建不包含调试工作台、动态编译、Vue 或 AV 启动流程。
+- 自动化覆盖有边界。单根支持本地模型或一个 Store，未绑定的 Store 调用报错。路由路径参数按同名文本属性或默认值投射，入页前安装，缺参和类型不符时报错。多 Store、Vue refs 以及临时循环子组件的生命周期仍明确拒绝。真实远端服务、实际 pending 调度和全部业务路径未验收。
+- 三款应用均完成独立 Release 和 A2R 对照，程序及原始记录见 [本轮报告](D:/autostack/plan-artifacts/desktop-ac-roots/independent/验证报告.md)。Calendar 闰日、导航和增删改，Edit 保存冲突、对话框和分屏，Jade 手动保存、冲突和重开均通过。Jade 在带盘符路径仍报自动草稿 err:path。三应用通过不代表完整语言穷举通过，保持执行中。未修改应用源码、未上传或合入主线。
+
+V-02 补充复核。重新生成三应用的 UI 源码并逐字节核验，以最新版 AC 重新构建的静态清单和全部对象摘要也一致。见 [静态包复核](D:/autostack/plan-artifacts/desktop-ac-roots/independent/final-checks.json) 与 [UI 源码及输入](D:/autostack/plan-artifacts/desktop-ac-roots/independent/source-rechecked.json)。
+
+V-03 实测。两轮 Windows 实窗共 84 次启动和退出。第二轮交替测 6 次，另有预热，AC 与 A2R 的工作集中位数相差不到 1 MiB。三款 AC EXE 依次为 44.49、49.42、57.81 MiB。六步日历操作耗时低 8.5%，Edit 标签切换高 62.6%，Jade 阅读模式切换高 25.0%。编译时间为单轮，两端入口分配器不同，具体条件和原始样本见本轮报告。
+
+另以不含 A2R 的本地 SDK 复建三款程序，构建参数中不引用旧 A2R 缓存。界面代码、原生服务对象、静态清单和 EXE 大小与对照版一致，重新链接后 EXE 哈希不同。三个窗口均通过[启动和退出复检](D:/autostack/plan-artifacts/desktop-ac-roots/independent/audit/isolated/results.json)。
 
 ## 10. 待澄清事项
 正式编号待 Spark 分配。未授权上传或主线合入。
