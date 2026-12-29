@@ -183,6 +183,79 @@ widget App {
 }
 
 #[test]
+fn mounted_loop_children_share_view_and_update_identity_but_not_state() {
+    let src = r#"
+widget Meter(value: int) {
+    model { var seen int = 0 }
+    setup { .seen = .value }
+    watch { .value.immediate -> { .seen = .value + 1 } }
+    msg { Tap }
+    on { .Tap -> { .seen = .seen + 10 } }
+    view { button "tap" { onclick: .Tap } }
+}
+widget App {
+    model { var rows []int = [1, 2] }
+    msg { Reverse }
+    on { .Reverse -> { .rows = [2, 1] } }
+    view {
+        col {
+            for n in .rows {
+                Meter { key: n, value: n }
+                Meter { value: n }
+            }
+        }
+    }
+}
+"#;
+    let (mut gen, app) = parse_fixture(src);
+    let native = gen.generate_rust(&app).unwrap();
+    let linked = gen.ac_linked_root(&app).unwrap();
+    for code in [&native[..], linked["rust"].as_str().unwrap()] {
+        assert!(code.contains("__rows_meter: std::collections::BTreeMap"));
+        assert!(code.contains("__rows_meter__2: std::collections::BTreeMap"));
+        assert!(code.contains("Meter(Vec<String>, u64, MeterMsg)"));
+        assert!(code.contains("let __key = vec![format!(\"{}\", n)];"));
+        assert!(code.contains("let __key = vec![__row_idx_0.to_string()];"));
+        assert_eq!(code.matches("__previous.remove(&__key)").count(), 2);
+        assert_eq!(code.matches("__child.__init_after_sync();").count(), 2);
+        assert_eq!(code.matches("__child.__refresh_props(__p0);").count(), 2);
+        assert_eq!(code.matches("if *__stamp != __msg_gen { return; }").count(), 2);
+        assert!(!code.contains("Meter::default()"));
+        assert!(!code.contains("Meter::new("));
+        let view = code.split_once("fn view(&self)").unwrap().1.split_once("\n    }").unwrap().0;
+        assert!(!view.contains("__init_after_sync"));
+        assert!(!view.contains("__refresh_props"));
+    }
+}
+
+#[test]
+fn nested_row_lifetimes_follow_their_iteration_scope_and_condition() {
+    let (mut gen, app) = parse_fixture(r#"
+widget Cell(value: int) {
+    model { var seen int = 0 }
+    setup { .seen = .value }
+    view { text "cell" }
+}
+widget App {
+    model { var rows []int = [1, 2] }
+    msg { Clear }
+    on { .Clear -> { .rows = [] } }
+    view {
+        col { for group in .rows { for n in .rows {
+            if n > 1 { Cell { key: n, value: n } }
+        } } }
+    }
+}
+"#);
+    let linked = gen.ac_linked_root(&app).unwrap();
+    let code = linked["rust"].as_str().unwrap();
+    assert_eq!(code.matches("vec![__row_idx_0.to_string(), format!(\"{}\", n)]").count(), 2);
+    assert_eq!(code.matches("let n = *n;").count(), 2);
+    assert_eq!(code.matches("n > 1").count(), 2);
+    assert!(code.contains("__rows_cell.get_mut(&__key)"));
+}
+
+#[test]
 fn invalid_watch_sources_and_vue_refs_are_refused() {
     let (mut gen, mut app) = parse_fixture(r#"
 store Notes { msg { Ping } }
