@@ -119,5 +119,17 @@ V-03 对 Calendar、Edit 和 Jade 使用相同的 16、12、58 份应用 Auto �
 
 [完整报告](D:/autostack/plan-artifacts/desktop-ac-roots/projection/验证报告.md)含原始计时、输入验证和复现命令。Jade 的 AC 和 A2R 版均通过手工保存和重开校验，均在 Windows 盘符路径下复现自动草稿 err:path。通用异步、任意载荷和跨平台尚未验收，保留未完成项。
 
+### 2026-12-29 事件派发、视图借用和记录类型
+
+基线 64348885f，执行 3c127b3f6、4e12e1112、beec2dc78。T-01 继续。只读视图借用当前 Store，保留需要本地写入的组件副本。服务参数从已校验值栈按序借用，每根共享派发、错误与同步路径。补充单记录、字符串列表、扁平记录列表消息，状态按序列化数据读取。按真实参数类型判断字符串消息。跨 Store 重名字段、任意嵌套、通用异步、Vue refs、HTML5 拖放及带自有文本的整记录初始化仍有限制。
+
+按 tools/ac-desktop/README.md 配置环境后运行 python -B -m unittest discover，[64 项工具测试](D:/autostack/plan-artifacts/desktop-ac-roots/render/desktop-suite.log)通过。另有 [32 项前端回归及双根实链](D:/autostack/plan-artifacts/desktop-ac-roots/render/views/checked2/summary.json)，[四套原生记录与列表用例](D:/autostack/plan-artifacts/desktop-ac-roots/render/features/)覆盖双根、错误恢复、Unicode 及列表。
+
+V-03 在两仓库的 local/desktop-ac-roots 分支验证。未改三款应用或 Cranelift 后端，App 和 Store 保持 speed，服务保持 speed_and_size。Calendar、Edit、Jade 的 16、12、58 份 Auto 源文件在 AC、A2R 之间逐文件一致。六个 x64 GUI Release 共 42 次启动。三个 AC 包为 43.40、48.96、53.36 MiB，缩减 0.09、0.12、0.93 MiB，仍大于 A2R。最终前端重放与链接时静态清单、界面及 3389 个对象一致。
+
+主测每组 12 次，按上轮 AC / 新 AC / A2R 计。Calendar 周月导航六步 14.23 / 13.51 / 14.83 ms，Edit 切换百次 49.06 / 50.87 / 45.90 ms，Jade 查找开关百次 62.21 / 49.78 / 65.09 ms，阅读切换百次 88.65 / 76.05 / 85.94 ms。分段计时中 Edit 事件 35.07 → 31.33 ms，Jade 视图 54.77 → 44.42 和 59.21 → 47.25 ms。另用相同处理器亲和性轮换 36 组 Edit 得到 56.82 / 52.35 / 44.51 ms。计时前一次文件对话框未在十次轮询内列出测试文件，已保留日志并重跑该组。暂不认定 Edit 整段稳定加速。
+
+[完整报告及复现命令](D:/autostack/plan-artifacts/desktop-ac-roots/render/验证报告.md) · [交付物摘要](D:/autostack/plan-artifacts/desktop-ac-roots/render/windows-x64/SHA256SUMS.txt)。Jade 手动保存及重开通过，Windows 盘符自动草稿仍报 err:path。仅本机验证，未合并、未上传。
+
 ## 10. 待澄清事项
 正式编号待 Spark 分配。未授权上传或主线合入。
