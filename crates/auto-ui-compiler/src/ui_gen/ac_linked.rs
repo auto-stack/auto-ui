@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 impl RustGenerator {
     pub fn ac_linked_root(&mut self, widget: &AuraWidget) -> Result<Value, String> {
         self.prepare_surface(widget).map_err(|e| e.to_string())?;
-        let store = self.canonical_store_name().ok_or("expected a Store")?;
+        // A local model owns its AC state even without a shared Store.
+        // Emit null in that case so clients do not manufacture a mirror.
+        let store = self.canonical_store_name();
         if self.router_page && !self.router_root {
             return Err("static root navigation requires a routes block".into());
         }

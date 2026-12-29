@@ -110,6 +110,34 @@ widget App {
         self.assertNotIn('as_str().unwrap_or_default().to_string() == 2',root["rust"])
         self.assertIn('font-bold',root["rust"])
 
+    def test_local_model_without_store(self):
+        import linked_store
+        src = self.source("local", """
+widget App {
+    model { var count int = 0 }
+    msg { Step }
+    on { .Step -> { .count = .count + 1 } }
+    view { text .count }
+}
+""")
+        doc = emit_surface(self.tool, self.tmp/"local.json", [src], "App",
+                           static=True, independent=True)
+        root = doc["widgets"]["App"]["static_root"]
+        self.assertIsNone(root["store"])
+        self.assertIsNone(doc["native_front"]["snapshot"])
+        pkg = {"abi":"ac.static/1", "build":{"profile":"release"},
+               "root_component":{"name":"App"},
+               "source_sha256":doc["inputs"][str(src.resolve())],
+               "entries":[{"kind":"handler", "msg":"Step", "payload":[]}],
+               "cells":[{"name":"count", "type":"int", "width":4}]}
+        code = linked_store.assemble(doc, self.tmp, pkg)
+        self.assertIn('on("Step", &[])', code)
+        self.assertNotIn("self.store.", code)
+        self.assertNotIn("struct None", code)
+        doc["native_front"]["store"] = "unexpected"
+        with self.assertRaisesRegex(ValueError, "unexpected Store"):
+            linked_store.assemble(doc, self.tmp, pkg)
+
     def test_duplicate_root_rejected(self):
         a,b = [self.source(k, 'widget App { view { text "x" } }') for k in ("a","b")]
         dst = self.tmp/"bad.json"
