@@ -2,9 +2,34 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
 
 from emit_root import emit
 from linked_store import linked_surface
+
+
+def package_args(o, project, version):
+    stage = o.out/"inputs"
+    args = [o.ac_native, "build-package", project/"src/front", "--entry", "app::app",
+            "--version", version, "--release", "--static", "--output", o.out/"package"]
+    for name in ("ac_text_runtime.lib", "ace_collections_runtime.lib"):
+        args.extend(["--support-lib", o.support_dir/name])
+    if o.app == "edit":
+        for name in ("file-dialog", "command-palette", "pagination"):
+            args.extend(["--package", name.replace("-", "_") + "=" + str(stage/"auto-ui/packages"/name)])
+    else:
+        args.extend(["--theme", project/"vendor/themes/themes.at"])
+    args.extend(["--package", "bps.navigation.filetree=" + str(stage/"auto-lang/packages/blueprints/navigation/filetree"),
+                 "--back-api", project/"src/back/api.at"])
+    return list(map(str, args))
+
+
+def compile_package(o, project, version, env):
+    args = package_args(o, project, version)
+    (o.out/"package-args.json").write_text(json.dumps(args, indent=2), encoding="utf8")
+    with (o.out/"package.log").open("wb") as log:
+        subprocess.run(args, cwd=o.out, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    return o.out/"package/app.acstatic.json"
 
 
 def link(o, project, source, inputs, version, paths):

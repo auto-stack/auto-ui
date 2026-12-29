@@ -101,7 +101,7 @@ impl App {
     if not a < b <= i < j or host[i:j].count("impl Component for ") != 1:
         raise ValueError("expected an isolated Store")
     owner, attach, forwarding = child_bridge(
-        store, host, host[:a] + component + host[b:i] + host[j:], handlers, field_names)
+        store, host, host[:a] + root["rust"] + host[b:i] + host[j:], handlers, field_names)
     if owner:
         component = component.replace("fn __ac_sync(&mut self) {", "fn __ac_sync(&mut self) {\n        " + attach)
     (out/"root.rs").write_text(component, encoding="utf8")

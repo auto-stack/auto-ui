@@ -1,6 +1,6 @@
-"""Build the Windows editor controls and explicit AC Store experiments.
+"""Build Windows native controls, AC Store comparisons and static AC guests.
 
-The Rust emitter generates the native host and backend in both modes.
+The Rust emitter generates the native host and backend.
 AC Store replaces the App message handlers supported by the AC event ABI.
 """
 import argparse
@@ -134,6 +134,8 @@ def build(o):
     static_args = []
     if o.mode == "ac-static":
         import static_editor
+        if o.ac_receipt is None:
+            o.ac_receipt = static_editor.compile_package(o, project, version, env)
         source, static_args = static_editor.link(o, project, source, inputs, version, controls(o.root, project, o.app))
     if o.mode == "ac-store":
         source = link_app_root(o.ac_surface, o.ac_bridge, out, controls(o.root, project, o.app),
@@ -172,12 +174,14 @@ if __name__ == "__main__":
     p.add_argument("mode", choices=["a2r", "ac-store", "ac-static"])
     for opt in ("root", "sdk", "runtime", "auto", "ui-tool", "rc", "icon", "out"):
         p.add_argument("--" + opt, type=lambda s: Path(s).resolve(), required=True)
-    for opt in ("ac-surface", "ac-bridge", "host", "log-lib", "ac-receipt"):
+    for opt in ("ac-surface", "ac-bridge", "host", "log-lib", "ac-receipt", "ac-native", "support-dir"):
         p.add_argument("--" + opt, type=lambda s: Path(s).resolve())
     p.add_argument("--emit-only", action="store_true")
     options = p.parse_args()
-    actual = (bool(options.ac_surface), bool(options.ac_bridge), bool(options.ac_receipt))
+    if bool(options.ac_native) != bool(options.support_dir) or (options.ac_native and options.ac_receipt):
+        p.error("supply --ac-native and --support-dir together or use an existing --ac-receipt")
+    actual = (bool(options.ac_surface), bool(options.ac_bridge), bool(options.ac_receipt or options.ac_native))
     if actual != {"a2r": (False, False, False), "ac-static": (True, False, True),
                   "ac-store": (True, True, False)}[options.mode]:
-        p.error("ac-static needs --ac-surface and --ac-receipt, ac-store needs --ac-surface and --ac-bridge")
+        p.error("ac-static needs --ac-surface with a compiler or receipt, ac-store needs --ac-surface and --ac-bridge")
     build(options)

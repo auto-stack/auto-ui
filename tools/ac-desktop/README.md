@@ -269,12 +269,26 @@ a single editor key across independent operating system windows.
 
 `editor_desktop.py edit ac-static` and the corresponding Jade command
 accept the same SDK, project and icon arguments as the comparisons.
-Supply `--ac-surface` and `--ac-receipt` pointing to the matching surface
-tool and release package. This experimental target requires the typed
+Supply `--ac-surface` plus `--ac-native` and `--support-dir` to compile the
+application and its local dependencies directly from the staged project.
+The support directory contains the matching AC text and collection libraries.
+To reuse a separately verified release package, substitute `--ac-receipt`
+for the compiler and support directory. For example, with the variables
+from the native comparisons above, use
+
+```powershell
+$static = @("--ac-surface", $surface, "--ac-native", $acNative, "--support-dir", $acLibs)
+python -B editor_desktop.py edit ac-static @common @static --icon $editIcon --out "$out/edit-static"
+python -B editor_desktop.py jade ac-static @common @static --host $hostLib --icon $jadeIcon --out "$out/jade-static"
+```
+
+This experimental target requires the typed
 native controls and backend. It checks module hashes before linking and
 has no fallback to an A2R Store. The target can fail at package generation,
 projection or runtime. A generated manifest alone does not qualify an
-application for release.
+application for release. Omitted handlers, including an absent initialization
+dependency, block linking. Verify the actual window and file workflow before
+using any result outside the test profile.
 
 Table 10 uses `desktop_services.txt` and `editor_desktop_ops.rs`. Compile
 `editor_desktop_ops_tests.rs` as a test with the editor SDK in an isolated
