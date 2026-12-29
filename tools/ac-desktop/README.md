@@ -67,13 +67,35 @@ The previous loadable-component experiment is available with `--ac` plus
   and current Calc declarative grammar. It is separate from the A2R path.
   It does not implement the entire Auto language or change default builds
   of other applications.
-- The in-process runtime has one active root per image. An initial event
-  and stale shared clones refresh the full component. Otherwise the AC write
-  bitmap selects field reads. Only changed values invalidate their dependent
-  cached getters. The storage version avoids querying the store on ordinary
-  input and merges changes into existing local JSON after successful writes.
-  Storage touches may include redundant writes. Crashes never cause the
-  application to retry through an interpreter.
+- The static runtime must provide the three context exports recorded in
+  the receipt. Each `App::new()` creates a live root with its own state,
+  cache, storage, and allocation arena. Clones share their original root.
+  `App::open_at(path)` selects a JSON profile without changing the process
+  environment. Give independent windows distinct paths to keep their saved
+  profiles separate. Windows deliberately using the same path merge changed
+  keys within the process. Already open peers keep their in-memory values
+  until reopened. Simultaneous writes to the same key use the last save.
+- Roots can move between threads. The runtime serializes native operations
+  for the duration of a handler and its field reads, or an uncached getter.
+  File writes and rendering occur outside that critical section. Dropping
+  the last clone releases guest state and retires its runtime context.
+- An initial event and stale clones refresh the full component. Otherwise the
+  write bitmap selects field reads. Changed values invalidate their cached
+  getters. Storage version checks avoid reading every key on ordinary input.
+
+## Calendar A2R control
+
+For a separate native control build, use an unchanged AutoCalendar checkout,
+the same Windows SDK (also containing a2r_std and serde), Auto CLI, the
+matching AutoUI tool, Pillow and the Windows resource compiler. The script
+stages tracked inputs, uses Calendar's native generator and in-process event
+repository, and defaults to the tiny-skia renderer unless ICED_BACKEND is
+explicitly configured. The backend here is A2R.
+
+```powershell
+python -B tools/ac-desktop/calendar_a2r.py --root $root --project "$root/auto-calendar" --auto $auto --auto-ui-tool $uiTool --sdk $sdk --out "$out/calendar"
+python -B -c "import subprocess as sp; sp.run([r'$out/calendar/bin/auto-calendar.exe', '--self-check'], check=True, timeout=8)"
+```
 
 ## Verification
 
@@ -87,6 +109,8 @@ and scientific calculations, input routing, programmer expressions, a real
 view build and restoration. For a deeper test compile the generated source
 with `static_guest_tests.rs` as a child module, `--test --cfg ac_sync_metrics`
 and the same static response file. Use a fresh AUTO_VM_STORAGE_FILE and
-run the already prepared binary. The local plan records the integration
+run the already prepared binary. This exercises interleaved windows, storage
+isolation, four worker threads, shared profiles and independent release.
+The local plan records the integration
 harness and results. `--benchmark` replaces main with `measure.rs` for
 measurement only. Do not ship those instrumented executables.

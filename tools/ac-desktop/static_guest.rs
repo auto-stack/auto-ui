@@ -4,7 +4,7 @@
 #[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("ac.static/1 desktop host requires Windows x64 MSVC");
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::UnsafeCell;
 type Result<T> = std::result::Result<T, String>;
 type Field = unsafe extern "system" fn(i64, i64, i32, i64) -> i32;
 
@@ -27,26 +27,39 @@ impl Dirty {
     }
 }
 
-// The linked runtime has one allocator and a non-thread-safe storage table
-// per image. An owning guest can move between threads with the GUI mutex.
-// Only one root can access the image at a time, even during init and drop.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-struct Lease;
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::Release);
-    }
-}
-
+// The allocation address is the runtime's context identity. The box never
+// moves its contents, including when a window moves to a different worker.
+// UnsafeCell permits the runtime to write the state and makes Guest !Sync.
 pub(super) struct Guest {
-    root: Box<[u64]>,
-    _lease: Lease,
-    _exclusive: std::marker::PhantomData<std::cell::Cell<()>>,
+    root: Box<[UnsafeCell<u64>]>,
+    registered: bool,
     #[cfg(ac_sync_metrics)]
     pub(super) reads: std::cell::Cell<usize>,
     #[cfg(ac_sync_metrics)]
     pub(super) storage_reads: std::cell::Cell<usize>,
+}
+
+// Context switching is done by the runtime. Hold a single context across a
+// handler and all dependent reads. The guard cannot cross a thread boundary.
+pub(super) struct Session<'a> {
+    guest: &'a Guest,
+    entered: bool,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        if self.entered {
+            // SAFETY: this thread owns the context and guest is still borrowed.
+            let status = unsafe { context_leave(self.root()) };
+            if status != 0 {
+                // A failed leave retains the ABI lock. Continuing would hang
+                // other threads and could free the runtime's current root.
+                eprintln!("AC context leave violated its contract: {status}");
+                std::process::abort();
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for Guest {
@@ -83,25 +96,53 @@ fn text(copy: impl Fn(*mut u8, i32) -> Result<i32>) -> Result<String> {
 
 impl Guest {
     pub(super) fn open() -> Result<Self> {
-        ACTIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .map_err(|_| "AC static runtime already in use")?;
-        let lease = Lease;
         // SAFETY: ac.state/1 fixes the size export's signature.
         if unsafe { state_size() } != ROOT_BYTES {
             return Err("AC static state layout does not match the receipt".into());
         }
         let mut guest = Self {
-            root: vec![0; (ROOT_BYTES as usize).div_ceil(8)].into_boxed_slice(),
-            _lease: lease,
-            _exclusive: std::marker::PhantomData,
+            root: (0..(ROOT_BYTES as usize).div_ceil(8)).map(|_| UnsafeCell::new(0)).collect(),
+            registered: false,
             #[cfg(ac_sync_metrics)]
             reads: std::cell::Cell::new(0),
             #[cfg(ac_sync_metrics)]
             storage_reads: std::cell::Cell::new(0),
         };
-        // SAFETY: init opens the zeroed, 8-byte aligned root before use.
-        check("init", unsafe { state_init(guest.root.as_mut_ptr() as i64) })?;
+        {
+            let session = guest.enter()?;
+            // SAFETY: init opens the zeroed, 8-byte aligned root before use.
+            check("init", unsafe { state_init(session.root()) })?;
+        }
         Ok(guest)
+    }
+
+    pub(super) fn enter(&mut self) -> Result<Session<'_>> {
+        // SAFETY: distinct live roots have distinct addresses. The mutable
+        // borrow prevents simultaneous sessions over this particular root.
+        check("context_enter", unsafe { context_enter(self.root.as_ptr() as i64) })?;
+        self.registered = true;
+        Ok(Session { guest: self, entered: true, _thread: std::marker::PhantomData })
+    }
+
+    fn close(&mut self) -> Result<()> {
+        let mut session = self.enter()?;
+        // SAFETY: release accepts a live root even when state_init failed.
+        let status = unsafe { state_release(session.root()) };
+        // SAFETY: successful context_drop also leaves the current context.
+        check("context_drop", unsafe { context_drop(session.root()) })?;
+        session.entered = false;
+        check("state_release", status)
+    }
+}
+
+impl Session<'_> {
+    fn root(&self) -> i64 {
+        self.guest.root.as_ptr() as i64
+    }
+
+    #[cfg(ac_sync_metrics)]
+    pub(super) fn reads(&self) -> usize {
+        self.guest.reads.get()
     }
 
     pub(super) fn take_dirty(&mut self) -> Result<Dirty> {
@@ -109,7 +150,7 @@ impl Guest {
         // SAFETY: capacity is the exact receipt size. Consuming dirty bits is
         // mutually exclusive with handlers and only succeeds for a full copy.
         let n = unsafe {
-            state_dirty(self.root.as_mut_ptr() as i64, bits.as_mut_ptr() as i64, DIRTY_BYTES as i32)
+            state_dirty(self.root(), bits.as_mut_ptr() as i64, DIRTY_BYTES as i32)
         };
         if n != DIRTY_BYTES as i32 {
             return Err(format!("AC expected {DIRTY_BYTES} dirty bytes, got {n}"));
@@ -119,13 +160,13 @@ impl Guest {
 
     pub(super) fn read_string(&self, field: usize) -> Result<String> {
         #[cfg(ac_sync_metrics)]
-        self.reads.set(self.reads.get() + 1);
+        self.guest.reads.set(self.reads() + 1);
         text(|out, cap| self.copy(field, out, cap))
     }
 
     pub(super) fn read_int(&self, field: usize) -> Result<i32> {
         #[cfg(ac_sync_metrics)]
-        self.reads.set(self.reads.get() + 1);
+        self.guest.reads.set(self.reads() + 1);
         let mut value = 0i32;
         let n = self.copy(field, (&mut value as *mut i32).cast(), 4)?;
         if n != 4 {
@@ -143,20 +184,20 @@ impl Guest {
         // SAFETY: all typed accessors supply a live buffer for cap bytes, or
         // a null pointer only for a length probe. The field never retains it.
         let n = unsafe {
-            FIELDS[index](self.root.as_ptr() as i64, out as i64, cap, (&mut status as *mut i32) as i64)
+            FIELDS[index](self.root(), out as i64, cap, (&mut status as *mut i32) as i64)
         };
         check("read field", status)?;
         Ok(n)
     }
 
     pub(super) fn version(&self) -> i64 {
-        // SAFETY: a live Guest exclusively owns this image's storage.
+        // SAFETY: a live Session selects this guest's own storage.
         unsafe { ac_rt_storage_version() }
     }
 
     pub(super) fn storage_get(&self, key: &str) -> Result<String> {
         #[cfg(ac_sync_metrics)]
-        self.storage_reads.set(self.storage_reads.get() + 1);
+        self.guest.storage_reads.set(self.guest.storage_reads.get() + 1);
         let key_len = len(key)?;
         // SAFETY: text supplies an output buffer valid for cap bytes.
         text(|out, cap| Ok(unsafe { ac_rt_storage_get(key.as_ptr(), key_len, out, cap) }))
@@ -173,10 +214,13 @@ impl Guest {
 
 impl Drop for Guest {
     fn drop(&mut self) {
-        // SAFETY: release accepts the same live root even after failed init.
-        let status = unsafe { state_release(self.root.as_mut_ptr() as i64) };
-        if status != 0 {
-            eprintln!("AC static root release returned {status}");
+        if self.registered {
+            if let Err(e) = self.close() {
+                // Never recycle an identity the runtime may still own, even
+                // on a malformed runtime or an unrecoverable release error.
+                let _ = Box::leak(std::mem::take(&mut self.root));
+                eprintln!("AC static root release failed: {e}");
+            }
         }
     }
 }
