@@ -114,3 +114,154 @@ isolation, four worker threads, shared profiles and independent release.
 The local plan records the integration
 harness and results. `--benchmark` replaces main with `measure.rs` for
 measurement only. Do not ship those instrumented executables.
+
+## Multiple roots and the official view frontend
+
+Each static instance has its own address, context lease and projection
+cache. Cloning an instance keeps the same root. Give unrelated persistent
+profiles different files. Storage versions and in-memory keys belong to
+the active root. Calls into one static image are serialized.
+
+Build the optional desktop frontend in the AutoUI tree and the event
+compiler in the AutoLang tree with the same offline toolchain.
+
+```powershell
+cargo build --offline --release -p auto-ui-compiler --bin ac-surface
+cargo build --offline --release -p ace-native --bin ac-store-bridge
+```
+
+For the static path above, append `--surface $env:AC_SURFACE_BIN` to
+`build.py`. This uses the official dialect, AURA, native view builder
+and source hashes. The scalar state and call adapter is still required.
+The presence of a surface manifest does not imply a linkable AC program.
+
+To check declaration coverage pass absolute paths to all front units and
+imported components. The JSON contains one entry per widget. Do not pass a
+build directory as a source glob.
+
+```powershell
+& $env:AC_SURFACE_BIN "$out/surface.json" @units
+python -B test_surface.py -v
+```
+
+Set both AC_SURFACE_BIN and AC_BRIDGE_BIN to the built binaries for the
+full offline regression set. The tests include an actual COFF build.
+
+## Native Store interoperation
+
+`calendar_a2r.py` stages the unmodified tracked Calendar sources, then
+builds its merged native host. Point `$root` at the sibling checkouts
+including auto-todo. Run the following twice with distinct output paths.
+For the A2R control omit the last two arguments.
+
+```powershell
+python -B calendar_a2r.py --root $root --project "$root/auto-calendar" --auto $auto --auto-ui-tool $uiTool --sdk $sdk --out $out --ac-surface $env:AC_SURFACE_BIN --ac-bridge $env:AC_BRIDGE_BIN
+```
+
+`store_root.link_app_root` accepts the sibling components and helper
+functions of an existing native host. It replaces the generated App
+definition, emits a typed root from the original inputs and generates an
+`events.obj` to link into that host. Pass the full input graph including
+file-dialog, command-palette and pagination for Edit, and the navigation
+filetree package for Jade. The caller must link the object in the same
+compilation as the returned Rust source. See `surface.json` and
+`events.json` in the output directory for the exact event partition.
+
+By default every business handler must lower to AC Store operations.
+`allow_native=True` explicitly permits whole handlers that use other
+language features to remain with the native host. The manifest reports
+every such handler and unused message declaration. Both modes retain
+the native Store, helpers, service and child implementations. Benchmark
+and label these targets separately from a standalone AC application.
+
+## Static application and native Calendar host
+
+The Calendar adapter also accepts a full AC application receipt. This
+uses the same AutoUI graph, native repository and typed child controls.
+The adapter removes both generated Rust message handlers and the entire
+Rust Store implementation, preserves the model for projection, and binds
+the AC state, events and list accessors at static link time. It still
+uses the Calendar project's A2R host generator. The `ac-store-bridge`
+event object is not part of this mode.
+
+Prepare the compiler, static-host archives, AutoUI frontend and SDK as
+above. Set `$version` from the unchanged Calendar `pac.at`, `$acNative`
+to ac-native.exe, and `$runtime` to the matching static-host library
+directory. Use distinct empty output locations for the package and EXE.
+
+```powershell
+$project = "$root/auto-calendar"
+$flags = @("build-package", "$project/src/front", "--entry", "app::app",
+    "--version", $version, "--release", "--static", "--output", $package,
+    "--support-lib", "$runtime/ac_text_runtime.lib",
+    "--support-lib", "$runtime/ace_collections_runtime.lib",
+    "--theme", "$project/vendor/themes/themes.at",
+    "--package", "workitemsfp=$root/auto-todo/src/front/components",
+    "--package", "stylekit=$project/vendor/stylekit/src/front",
+    "--back-api", "$project/src/back/api.at")
+& $acNative @flags
+python -B calendar_a2r.py --root $root --project $project --auto $auto --auto-ui-tool $uiTool --sdk $sdk --out $out --ac-surface $env:AC_SURFACE_BIN --ac-receipt "$package/app.acstatic.json"
+& "$out/bin/auto-calendar.exe" --self-check
+```
+
+Use a clean temporary profile for the self-check. Require the process
+to return zero, including destruction of every active root. The local
+service routes call the merged native backend. AutoTodo integration
+requires a separate configured service.
+
+
+## Native Edit and Jade comparisons
+
+`editor_desktop.py` builds Windows x64 release executables in a new output
+directory. It stages tracked sources from `auto-jade` or
+`auto-edit/specs/auto-edit`, including their local packages. Both modes
+run the Rust emitter once at build time and embed the merged backend.
+`ac-store` additionally builds an AC COFF object and generates the App
+component through the AutoUI surface. Edit requires full event lowering.
+Jade explicitly permits native handlers. Inspect `surface.json` for the
+emitted handler sets. Neither editor mode produces a standalone AC app.
+
+Use a matching local SDK with the code editor, AutoDown and native dialog
+features. `$runtime` holds the matching `libauto_ui_runtime.rlib` and
+`libautodown_core.rlib`. The versioned Windows file service for Jade comes
+from the host runtime. If the SDK contains several log versions, select
+the rlib used by that SDK. Supply the application's original Windows icon.
+
+```powershell
+$common = @("--root", $root, "--sdk", $sdk, "--runtime", $runtime,
+    "--auto", $auto, "--ui-tool", $uiTool, "--rc", $rc, "--log-lib", $logLib)
+$bridge = @("--ac-surface", $surface, "--ac-bridge", $bridgeTool)
+python -B editor_desktop.py edit a2r @common --icon $editIcon --out "$out/edit-a"
+python -B editor_desktop.py edit ac-store @common @bridge --icon $editIcon --out "$out/edit-m"
+python -B editor_desktop.py jade a2r @common --host $hostLib --icon $jadeIcon --out "$out/jade-a"
+python -B editor_desktop.py jade ac-store @common @bridge --host $hostLib --icon $jadeIcon --out "$out/jade-m"
+```
+
+The executable lives under `bin`. `build.json` records source hashes,
+the generator and timings. `--emit-only` stops before rustc. Release
+builds use the synchronous production entry and default to Tiny Skia
+when the caller does not specify an Iced renderer.
+
+## Static editor host validation
+
+The static guest adapter accepts collection and text-only context families.
+A text context cannot own a row list. The generated editor host restricts
+dispatch to the declared synchronous subset in the package receipt.
+Table 8 adds editor operations, including one extended frame with eleven
+arguments. Table 9 adds open and save dialogs. Build the test executable from
+`editor_host_tests.rs` against the same runtime as `editor_ops_tests.rs`.
+For a linked root, use `emit_root.py` and include `editor_host.rs` and
+`ac_root.rs` as sibling modules alongside `__native_editor_ops`. Use the
+matching editor bridge, outline and anchor implementations in that module.
+The editor-only table rejects unimplemented services. Applications needing
+both editor and backend requests require an explicit combined dispatcher.
+
+To exercise a native guest against the real registry, build
+`fixtures/editor-root` as a release static package with entry `app::app`
+and both matching runtime libraries. Run the emitter on its receipt,
+set `AC_EDITOR_OUT` to the resulting absolute directory and compile
+`editor_link_probe.rs` with the editor SDK, serde_json, autodown_core
+and the generated `@link.rsp`. Run the executable in a clean profile.
+The probe changes one of two live roots, verifies text and JSON replies,
+drops that root and checks the remaining state. It does not test sharing
+a single editor key across independent operating system windows.
