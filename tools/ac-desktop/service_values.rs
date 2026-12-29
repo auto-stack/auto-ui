@@ -47,6 +47,12 @@ fn assign(v: &mut Value, keys: &[Value], value: Value) -> Result<(), String> {
     }
 }
 
+// All mutations in eval target its first operand. A nested service frame
+// must detach a borrowed argument before entering any of these operations.
+pub(super) fn mutates_receiver(key: &str) -> bool {
+    matches!(key, "op.set" | "method.push" | "method.pop" | "method.sort")
+}
+
 pub fn eval(key: &str, values: &mut [Value], ids: &[u32]) -> Result<Value, String> {
     if ids.iter().any(|&i| i as usize >= values.len()) {
         return Err(format!("{key}: invalid frame slot"));
