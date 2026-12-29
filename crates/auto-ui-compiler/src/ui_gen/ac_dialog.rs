@@ -144,7 +144,7 @@ impl RustGenerator {
         sig: &str,
         props: &[&crate::aura::AuraProp],
     ) -> String {
-        if !Self::native_package(&widget.name) && widget.watchers.is_empty() {
+        if !Self::native_package(&widget.name) && widget.watchers.is_empty() && widget.setup.is_none() {
             return String::new();
         }
         let mut out = format!("    fn __refresh_props(&mut self, {sig}) {{\n");

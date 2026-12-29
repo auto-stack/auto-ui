@@ -136,6 +136,7 @@ pub struct RustGenerator {
     /// Current widget name
     current_widget: Option<String>,
     timers: native_timers::Schedule,
+    rows: native_rows::Rows,
 
     /// PLAN-627: 当前 widget 的 `#[api]` 函数名清单（use back.api 两形态
     /// 抽取）——限定名调用 `api.X(...)` 的改写门（head 方法名 ∈ 此清单
@@ -517,6 +518,7 @@ impl RustGenerator {
         Self {
             current_widget: None,
             timers: Default::default(),
+            rows: Default::default(),
             api_imports: Vec::new(),
             message_variants: Vec::new(),
             needs_imports: true,
@@ -1645,6 +1647,7 @@ fn collect_local_elems(
     /// Reset state for new widget
     fn reset(&mut self) {
         self.timers = Default::default();
+        self.rows = Default::default();
         self.message_variants.clear();
         self.input_fields.clear();
         self.code_editor_sources.clear();
@@ -2268,8 +2271,10 @@ fn collect_local_elems(
         // Reserve names after explicit and inferred parent messages are complete.
         self.ensure_child_store_aliases(widget);
         self.assign_repeated_child_names();
+        self.rows.enabled = self.child_call_sites.iter().any(|s| Self::owns_rows(&s.component, Some(s)));
         for (child, site) in self.child_instances() {
-            if ac_dialog::has_lifecycle(child) && !self.is_persistent_child(child, site) {
+            if ac_dialog::has_lifecycle(child) && !Self::owns_rows(child, site)
+                && !self.is_persistent_child(child, site) {
                 return Err(GenError::UnsupportedStmt(format!(
                     "setup/watch requires a persistent child instance for {child}"
                 )));
@@ -2314,6 +2319,7 @@ fn collect_local_elems(
 
         code.push_str(&Self::desktop_module(widget));
         code.push_str(&self.native_watches(widget, false)?);
+        code.push_str(&self.row_methods(widget)?);
         // NOTE: API function stubs are generated at the file level in rust_ui.rs,
         // not per-widget, to avoid duplicate definitions.
 
@@ -2360,7 +2366,9 @@ fn collect_local_elems(
                     .unwrap_or_else(|| format!("{}Msg", child_name))
             });
             let message = site.map_or(child_name, |site| site.message.as_str());
-            if self.is_keyed_persistent_child(child_name, site) {
+            if Self::owns_rows(child_name, site) {
+                code.push_str(&format!("    {message}(Vec<String>, u64, {child_msg}),\n"));
+            } else if self.is_keyed_persistent_child(child_name, site) {
                 code.push_str(&format!("    {}(u64, {}),\n", message, child_msg));
             } else {
                 code.push_str(&format!("    {}({}),\n", message, child_msg));
@@ -2442,7 +2450,10 @@ fn collect_local_elems(
         //   state lives inside the instance, so we DON'T hoist those fields.
         // - Loop children: hoist their scalar state fields (old behavior).
         for (child_name, site) in self.child_instances() {
-            if self.is_persistent_child(child_name, site) {
+            if Self::owns_rows(child_name, site) {
+                let field = Self::child_instance_field(child_name, site);
+                code.push_str(&format!("    __rows_{field}: std::collections::BTreeMap<Vec<String>, (u64, {child_name})>,\n"));
+            } else if self.is_persistent_child(child_name, site) {
                 // L3: persistent instance field.
                 let field = Self::child_instance_field(child_name, site);
                 if !own_fields.contains(&field) {
@@ -2687,7 +2698,10 @@ fn collect_local_elems(
             let own_names: std::collections::HashSet<String> =
                 widget.state_vars.iter().map(|s| s.name.clone()).collect();
             for (child_name, site) in self.child_instances() {
-                if self.is_persistent_child(child_name, site) {
+                if Self::owns_rows(child_name, site) {
+                    let field = Self::child_instance_field(child_name, site);
+                    code.push_str(&format!("            __rows_{field}: Default::default(),\n"));
+                } else if self.is_persistent_child(child_name, site) {
                     // L3: persistent instance — placeholder init via Default.
                     // Real props are applied post-construct below.
                     let field = Self::child_instance_field(child_name, site);
@@ -2857,6 +2871,9 @@ fn collect_local_elems(
             }
             if has_keyed_persistent {
                 code.push_str("        self.__sync_keyed_children();\n");
+            }
+            if self.rows.enabled && !sync_init {
+                code.push_str("        self.__sync_loop_children();\n");
             }
             if self.router_root {
                 let first = match &self.outlet_route {
@@ -3299,7 +3316,9 @@ fn collect_local_elems(
         // - Persistent children: their state lives in the instance field, so we
         //   recurse into self.<field>.state_snapshot() instead.
         for (child_name, site) in self.child_instances() {
-            if self.is_persistent_child(child_name, site) {
+            if Self::owns_rows(child_name, site) {
+                continue;
+            } else if self.is_persistent_child(child_name, site) {
                 // L3: persistent child — recurse into the instance's snapshot.
                 // (handled by the component-typed field recursion below)
             } else if let Some(child_fields) = self.component_state_fields.get(child_name) {
@@ -3842,6 +3861,8 @@ fn collect_local_elems(
                                 .get(*c)
                                 .map(|s| !s.written_props.is_empty())
                                 .unwrap_or(false)
+                                && !self.child_call_sites.iter()
+                                    .any(|site| site.component == **c && Self::owns_rows(c, Some(site)))
                         })
                         .cloned();
                     if let Some(child_name) = target {
@@ -3996,6 +4017,9 @@ fn collect_local_elems(
             code.push_str("        self.__run_native_watches();\n");
         }
         self.refresh_watch_children(&mut code);
+        if self.rows.enabled {
+            code.push_str("        self.__sync_loop_children();\n");
+        }
 
         code.push_str("    }\n");
 
@@ -4033,7 +4057,10 @@ fn collect_local_elems(
                 let sync_fields = self.find_sync_fields_for_child(widget, child_name);
                 let message = site.map_or(child_name, |site| site.message.as_str());
 
-                if keyed {
+                let row = Self::owns_rows(child_name, site);
+                if row {
+                    code.push_str(&format!("            {msg_name}::{message}(__key, __msg_gen, inner) => {{\n"));
+                } else if keyed {
                     code.push_str(&format!(
                         "            {}::{}(__msg_gen, inner) => {{\n",
                         msg_name, message
@@ -4049,7 +4076,9 @@ fn collect_local_elems(
                     ));
                 }
 
-                if persistent {
+                if row {
+                    self.forward_row(child_name, &field_name, code);
+                } else if persistent {
                     let store_pairs = self.child_store_sync_pairs(child_name);
                     for (child_alias, parent_alias) in &store_pairs {
                         code.push_str(&format!(
@@ -10269,6 +10298,7 @@ fn collect_local_elems(
                 // conflicts (e.g., `for todo in ...` collides with `todo!()` macro).
                 let var = sanitize_rust_ident(var);
                 let index = index.as_ref().map(|i| sanitize_rust_ident(i));
+                let index = index.or_else(|| self.rows.enabled.then(|| format!("__row_idx_{}", self.rows.indices.len())));
                 // Generate iterator-based view construction
                 let iter_name = iterable.trim_start_matches('.');
                 // Plan 374: Check if the last component is a computed property (needs ()).
@@ -10349,10 +10379,27 @@ fn collect_local_elems(
                 }
 
                 // Generate body with loop vars in scope
+                if self.rows.enabled {
+                    let idx = index.as_ref().expect("row index");
+                    let mut entry = format!(
+                        "for ({idx}, {var}) in ({iter_expr}).iter().enumerate() {{ let {idx} = {idx} as i32;"
+                    );
+                    if is_value_iter && self.state_types.contains_key("search") {
+                        entry.push_str(&format!(
+                            " let __q = self.search.to_lowercase(); if !__q.is_empty() && !{var}[\"title\"].as_str().unwrap_or_default().to_lowercase().contains(&__q) {{ continue; }}"
+                        ));
+                    }
+                    self.rows.indices.push(idx.clone());
+                    self.rows.scopes.push(entry);
+                }
                 let body_code: Vec<String> = body
                     .iter()
                     .map(|child| self.generate_view_tree(child))
                     .collect();
+                if self.rows.enabled {
+                    self.rows.indices.pop();
+                    self.rows.scopes.pop();
+                }
 
                 // Pop loop vars from scope
                 self.pop_loop_vars(&var, index.as_deref());
@@ -10440,17 +10487,29 @@ fn collect_local_elems(
                 else_body,
                 ..
             } => {
-                let rust_condition = self.convert_condition(condition);
+                let rust_condition = self.row_guard(self.convert_condition(condition));
+                if self.rows.enabled {
+                    self.rows.scopes.push(format!("if {rust_condition} {{"));
+                }
                 let then_code: Vec<String> = then_body
                     .iter()
                     .map(|child| self.generate_view_tree(child))
                     .collect();
+                if self.rows.enabled {
+                    self.rows.scopes.pop();
+                }
 
                 if let Some(else_nodes) = else_body {
+                    if self.rows.enabled {
+                        self.rows.scopes.push(format!("if !({rust_condition}) {{"));
+                    }
                     let else_code: Vec<String> = else_nodes
                         .iter()
                         .map(|child| self.generate_view_tree(child))
                         .collect();
+                    if self.rows.enabled {
+                        self.rows.scopes.pop();
+                    }
                     format!(
                         "if {} {{ {} }} else {{ {} }}",
                         rust_condition,
@@ -11567,6 +11626,9 @@ fn collect_local_elems(
                 let raw = self.coerce_value_to_typed_prop(tag, key, &raw);
                 constructor_args.push(self.coerce_arg_to_prop_type(&raw, tag, key));
             }
+        }
+        if Self::owns_rows(tag, site) {
+            return self.row_view(site.unwrap(), props, &constructor_args);
         }
         let args_str = constructor_args.join(", ");
 
@@ -28287,6 +28349,8 @@ mod ac_store;
 pub mod native_front;
 #[path = "native_lifecycle.rs"]
 mod native_lifecycle;
+#[path = "native_rows.rs"]
+mod native_rows;
 
 #[path = "editor_ops.rs"]
 pub mod editor_ops;

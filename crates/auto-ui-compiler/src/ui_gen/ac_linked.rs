@@ -157,6 +157,7 @@ impl RustGenerator {
             code.push_str(&self.generate_computed_impl(widget));
         }
         code.push_str(&self.native_watches(widget, true).map_err(|e| e.to_string())?);
+        code.push_str(&self.row_methods(widget).map_err(|e| e.to_string())?);
         let mut events = arms.into_keys().collect::<Vec<_>>();
         if widget.setup.is_some() && !self.has_init {
             // The package creates one checked Init entry for a standalone
