@@ -339,6 +339,23 @@ that cannot be lowered to native statements. A watch cycle that fails to
 settle in 64 passes raises a runtime error. These rules cover synchronous
 work only.
 
+For a single-Store desktop graph the generator can lend a child the
+parent's current Store during a read-only view call. Use this path for
+an unkeyed persistent child with no prop assignments, or a temporary
+child with no extra parent field assignments. Pass ordinary iterator
+items to child constructors as owned values. Preserve the existing
+mount protocol for rows with lifecycle hooks. Keep the copy-and-refresh
+path when props need updating on a persistent child or a keyed instance
+may need replacement.
+
+The borrowed view reads local state and props from the child. Its
+conditions and chained computed getters read the same Store as the
+parent, even when the child's last stored projection is stale. Retain no
+borrow in the returned control tree. A standalone call to the child's
+own `view()` still uses its own Store. Event forwarding, callback payloads
+and writeback continue through the original instance. See
+[`rust_static_front.rs`](../../../crates/auto-ui-compiler/tests/rust_static_front.rs).
+
 For an outlet page, bind each named path segment to the matching text
 prop before setup. Use the declared prop default when its segment is
 absent. Reject repeated matches, required props with no matching segment

@@ -87,3 +87,80 @@ fn duplicate(s str) str {
     assert!(helpers.contains("(a < 0) != (b < 0)"), "{helpers}");
     assert!(helpers.contains("let mut label = raw.clone()"), "{helpers}");
 }
+
+fn native_read_view(opt_in: bool) -> (String, String) {
+    let ast = parse(r#"
+store Notes { model { var title str = "old" } }
+widget Pane {
+    model { var local str = "child" }
+    computed {
+        inner => .store.title + "!"
+        label => .inner + "."
+    }
+    view {
+        col {
+            text .local {}
+            if .store.title != "off" { text .label {} }
+            text "self.store.title" {}
+        }
+    }
+}
+widget Cell(n: int) { view { text .store.title {} } }
+widget App {
+    model { var rows []int = [1, 2] }
+    view {
+        col {
+            Pane {}
+            Cell { n: 3 }
+            for row in .rows { Cell { n: row } }
+        }
+    }
+}
+"#);
+    let mut gen = RustGenerator::new();
+    let mut widgets = Vec::new();
+    for stmt in ast.domain_stmts() {
+        match stmt {
+            UiStmt::StoreDecl(d) => {
+                gen.prime_store_field_types(d);
+                gen.register_store("store", "Notes");
+            }
+            UiStmt::WidgetDecl(d) => {
+                gen.register_ac_child(d);
+                if opt_in && d.name.as_str() != "App" {
+                    gen.register_borrowed_view(d.name.as_str(), "Notes");
+                }
+                widgets.push(extract_widget_from_decl(d).unwrap());
+            }
+            _ => {}
+        }
+    }
+    let root = gen.ac_linked_root(widgets.last().unwrap()).unwrap();
+    (root["rust"].as_str().unwrap().to_owned(), gen.generate_rust(&widgets[0]).unwrap())
+}
+
+#[test]
+fn borrowed_view_projects_parent_store_for_conditions_and_computed_reads() {
+    let (root, pane) = native_read_view(true);
+    assert!(root.contains("self.pane.__view_with_store(&self.store)"));
+    assert!(!root.contains("self.pane.clone()"));
+    let body = pane.split_once("struct __NativeView<'a>").unwrap().1;
+    assert!(body.contains("store: &'a Notes"));
+    assert!(body.contains("pub fn inner(&self) -> String"));
+    assert!(body.contains("self.inner()"));
+    assert!(body.contains("if self.store.title"));
+    assert!(body.contains("self.label()"));
+    assert!(body.contains("self.local"));
+    assert!(body.contains("\"self.store.title\""));
+}
+
+#[test]
+fn loop_prop_is_owned_and_persistent_prop_refresh_keeps_its_copy() {
+    let (root, _) = native_read_view(true);
+    assert!(root.contains("Cell::new(row.clone()).__view_with_store(&self.store)"), "{root}");
+    assert!(root.contains("__c.n = 3; __c.store = self.store.clone()"), "{root}");
+    let (unregistered, pane) = native_read_view(false);
+    assert!(!unregistered.contains("__view_with_store"));
+    assert!(!pane.contains("__NativeView"));
+    assert!(unregistered.contains("self.pane.clone()"));
+}
