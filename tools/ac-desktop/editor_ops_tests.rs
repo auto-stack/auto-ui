@@ -1,13 +1,27 @@
 //! Standalone rustc --test target. Link the same Release auto_ui_runtime
-//! (autodown + code-editor) and serde_json libraries as the generated app.
+//! (autodown + code-editor) and serde_json + autodown_core libraries as the generated app.
 #[path = "../../crates/auto-ui-compiler/src/ui_gen/editor_ops.rs"]
 mod editor_ops;
-#[path = "../../crates/auto-ui-compiler/src/ui_gen/editor_bridge.rs"]
-mod ops;
+mod ops {
+    include!("../../crates/auto-ui-compiler/src/ui_gen/editor_bridge.rs");
+    include!("../../crates/auto-ui-compiler/src/ui_gen/editor_lossless.rs");
+}
 use auto_ui_runtime::ui::code_editor as ce;
 use serde_json::json;
 
 const DOC: &str = "中🙂x\n汉X";
+#[test]
+fn first_projection_registers_the_document_before_setting_text() {
+    use auto_ui_runtime::ui::{iced::IntoIcedElement, view::View};
+    let key = "test-first-projection";
+    assert_eq!(ce::code_editor_text(key), None);
+    let _widget = View::<()>::code_editor(key).value(DOC).build().into_iced();
+    assert_eq!(ce::code_editor_text(key).as_deref(), Some(DOC));
+    assert!(ops::replace_range(key, 0, 1, "新"));
+    let _second = View::<()>::code_editor(key).value(DOC).build().into_iced();
+    assert_eq!(ce::code_editor_text(key).as_deref(), Some("新🙂x\n汉X"));
+}
+
 fn setup(k: &str) {
     ce::ensure_font_system_call();
     let _ = ce::code_editor(&ce::storage_key(k), &ce::CodeEditorConfig::default());
@@ -270,4 +284,105 @@ fn real_read_scroller_and_stale_frames() {
     assert!(!ad::queue_read_scroll(raw, "不同的视图", 0));
     ad::begin_read_frame();
     assert!(!ad::queue_read_scroll(raw, body, 2));
+}
+
+mod rich {
+    use super::{ad, ce, ops};
+    use auto_ui_runtime::ui::view::View;
+    use std::sync::Arc;
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Change(Arc<ops::RichEdit>),
+        Patch(i32, String, i32, String, i32, i32, i32, i32, String, String),
+        Fallback(i32, String, i32, String, String, i32, i32, i32, String),
+    }
+    fn open(key: &str, raw: &str, rev: i32) -> Arc<ops::RichEdit> {
+        let view = ops::rich_view(
+            key.into(),
+            raw.into(),
+            12,
+            "doc".into(),
+            rev,
+            true,
+            "md".into(),
+            Msg::Change,
+            None,
+        );
+        let View::AutodownEditor {
+            on_change: Some(Msg::Change(event)),
+            ..
+        } = view
+        else {
+            panic!("missing change callback")
+        };
+        event
+    }
+    fn insert(key: &str, block: usize, offset: usize, value: &str) {
+        let editor = ad::autodown_editor(key);
+        assert!(editor.focus_text_range(block, offset, offset));
+        let out = ce::with_font_system(|fs| {
+            editor.handle_input(
+                fs,
+                ad::DocInput::ImeCommit(value.into()),
+                &mut ce::NullClipboard,
+            )
+        });
+        assert!(out.text_changed, "{out:?}");
+    }
+    #[test]
+    fn heading_patch_preserves_crlf() {
+        let key = "r1";
+        let source = "# 中文🙂\r\n\r\nHello\r\n";
+        let e = open(key, source, 7);
+        insert(key, 0, 3, "常");
+        let reply = e.apply(Msg::Patch, Msg::Fallback).unwrap();
+
+        let Msg::Patch(12, doc, 7, version, 5, 5, 3, 3, insert, before) = reply else {
+            panic!("patch rejected")
+        };
+        assert_eq!(insert, "常");
+        assert_eq!(doc, "doc");
+        assert!(before.is_empty());
+        assert_eq!(version, autodown_core::source_map::sourceVersion(source));
+    }
+    #[test]
+    fn multiple_edits_and_stale_callbacks() {
+        let key = "r2";
+        let e = open(key, "第一行🙂\n\nHello\n", 9);
+        insert(key, 1, 5, "！");
+        let r = e.apply(Msg::Patch, Msg::Fallback).unwrap();
+
+        assert!(matches!(r, Msg::Patch(12, _, 9, _, 20, 20, 11, 11, _, _)));
+        let current = open(key, "第一行🙂\n\nHello！\n", 10);
+        assert_eq!(e.apply(Msg::Patch, Msg::Fallback), None);
+        insert(key, 1, 8, "好");
+        let r = current.apply(Msg::Patch, Msg::Fallback).unwrap();
+        assert!(matches!(r, Msg::Patch(12, _, 10, _, 23, 23, 12, 12, _, _)));
+    }
+    #[test]
+    fn protected_rollback_and_readonly() {
+        let key = "r3";
+        let source = "**禁止重排**\n";
+        let e = open(key, source, 11);
+        let baseline = ad::autodown_editor_text(key);
+        insert(key, 0, 3, "XX");
+        let r = e.apply(Msg::Patch, Msg::Fallback).unwrap();
+
+        assert!(matches!(r, Msg::Fallback(12, _, 11, _, _, 1, _, _, _)));
+        assert_eq!(ad::autodown_editor_text(key), baseline);
+        let locked = ops::rich_view(
+            key.into(),
+            source.into(),
+            12,
+            "doc".into(),
+            11,
+            false,
+            "ad".into(),
+            Msg::Change,
+            None,
+        );
+        assert!(
+            matches!(locked,View::AutodownEditor{key,on_change:None,..} if key.starts_with("read_view:"))
+        );
+    }
 }
