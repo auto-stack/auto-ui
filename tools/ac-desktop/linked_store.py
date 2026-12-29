@@ -7,6 +7,34 @@ and handler implementations come from the AC package.
 import re
 
 from store_root import emit_surface
+from child_store import KINDS, child_bridge
+
+
+def checked_handlers(package):
+    missing = package.get("absent_handlers", [])
+    if missing:
+        raise ValueError("AC package omitted handlers: " +
+                         ", ".join(f"{v['msg']} ({v['reason']})" for v in missing))
+    result = {}
+    for row in package["entries"]:
+        if row["kind"] == "handler":
+            if row["msg"] in result:
+                raise ValueError(f"duplicate AC handler {row['msg']}")
+            result[row["msg"]] = row
+    return result
+
+
+def timer_metadata(face, bindings, cells):
+    # AutoUI projects a constant model.interval to its subscription rather
+    # than a public field. Keep the AC value checked on every projection.
+    if "interval" in bindings or not any(c["name"] == "interval" for c in cells):
+        return set(), ""
+    period = face.get("tick_ms")
+    if type(period) is not int or not 0 < period <= 2**31 - 1 or not any(
+            c["name"] == "interval" and c["type"] == "int" and c["width"] == 4 for c in cells):
+        raise ValueError("invalid timer metadata")
+    return {"interval"}, ('        assert_eq!(state.remove("interval").and_then(|v| v.as_i64()), '
+                          f'Some({period}), "AC timer drift");\n')
 
 
 def linked_surface(tool, out, inputs, package, host):
@@ -18,11 +46,10 @@ def linked_surface(tool, out, inputs, package, host):
         raise ValueError("expected a static release application")
     if package["root_component"]["name"] != "App" or package["source_sha256"] != doc["inputs"][face["source"]]:
         raise ValueError("root source mismatch")
-    handlers = {e["msg"]: e for e in package["entries"] if e["kind"] == "handler"}
-    kinds = {"String": "str", "i32": "int", "bool": "bool", "f32": "float"}
+    handlers = checked_handlers(package)
     for name in root["events"]:
-        signature = [kinds[t] for t in face["messages"][name]]
-        if handlers[name]["payload"] != signature:
+        signature = [KINDS[t] for t in face["messages"][name]]
+        if handlers.get(name, {}).get("payload") != signature:
             raise ValueError(f"incompatible {name} payload")
     if set(root["events"]) != {k for k in handlers if not k.startswith("St_")}:
         raise ValueError("incomplete public event coverage")
@@ -35,9 +62,11 @@ def linked_surface(tool, out, inputs, package, host):
     field_names = set(re.findall(r"^\s*pub (\w+):", fields, re.M))
     bindings = {f"st_{name}":f"store.{name}" for name in field_names}
     bindings.update({name:name for name in face["fields"]})
-    if set(bindings) != {f["name"] for f in package["cells"]}:
-        raise ValueError("Store fields disagree with AC receipt")
-    sync = "\n".join(
+    meta, checks = timer_metadata(face, bindings, package["cells"])
+    if set(bindings) | meta != {f["name"] for f in package["cells"]}:
+        other = {f["name"] for f in package["cells"]}
+        raise ValueError(f"AC projection mismatch, missing {sorted(set(bindings)-other)}, extra {sorted(other-set(bindings))}")
+    sync = checks + "\n".join(
         f'        self.{path}=serde_json::from_value(state.remove("{name}").expect("missing {name}")).expect("bad {name}");'
         for name,path in sorted(bindings.items()))
     component = root["rust"] + """
@@ -59,9 +88,11 @@ impl App {
     }
 }
 """
-    (out/"root.rs").write_text(component, encoding="utf8")
     a = host.index("#[derive(Clone, Debug, PartialEq)]\npub enum AppMsg {")
     b = host.index("// Auto-generated from Auto language", a)
+    helper = host.find("#[allow(unused)]\nfn ", a, b)
+    if helper >= 0:
+        b = helper
     if host[a:b].count("impl Component for ") != 1 or "\nfn " in host[a:b]:
         raise ValueError("expected an isolated root module")
     first = host.index(f"pub enum {store}Msg {{")
@@ -69,11 +100,16 @@ impl App {
     j = host.index("#[allow(unused)]\nfn ", host.index(f"impl Component for {store}"))
     if not a < b <= i < j or host[i:j].count("impl Component for ") != 1:
         raise ValueError("expected an isolated Store")
-    model = f"#[derive(Clone, Debug, Default)]\n{store_open}{fields}\n}}\nimpl {store} {{ fn new() -> Self {{ Self::default() }} }}\n"
+    owner, attach, forwarding = child_bridge(
+        store, host, host[:a] + component + host[b:i] + host[j:], handlers, field_names)
+    if owner:
+        component = component.replace("fn __ac_sync(&mut self) {", "fn __ac_sync(&mut self) {\n        " + attach)
+    (out/"root.rs").write_text(component, encoding="utf8")
+    model = f"#[derive(Clone, Debug, Default)]\n{store_open}{owner}{fields}\n}}\nimpl {store} {{ fn new() -> Self {{ Self::default() }} }}\n"
     begin = host.index("    fn state_snapshot(&self)", host.index(f"impl Component for {store}"))
     end = host.index("\n    }", begin) + len("\n    }")
     model += "impl " + store + " {\n" + host[begin:end] + "\n}\n"
-    source = host[:a] + component + "\n" + host[b:i] + model + host[j:]
-    if f"{store}Msg" in source or f"impl Component for {store}" in source:
+    source = host[:a] + component + "\n" + host[b:i] + model + forwarding + host[j:]
+    if f"impl Component for {store}" in source:
         raise ValueError("residual Rust Store logic")
     return source

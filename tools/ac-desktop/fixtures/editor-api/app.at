@@ -1,0 +1,22 @@
+use back.api: exists, read_text, write_text
+
+widget App {
+    model {
+        var before bool = false
+        var saved bool = false
+        var after bool = false
+        var actual str = ""
+        var loaded bool = false
+    }
+    msg Msg { Save(str, str) }
+    on {
+        .Save(path, content) -> {
+            .before = exists(path).wait
+            .saved = write_text(path, content).wait
+            .after = exists(path).wait
+            .actual = read_text(path).wait
+            .loaded = code_editor_set_text("editor-test", .actual)
+        }
+    }
+    view { text .actual {} }
+}

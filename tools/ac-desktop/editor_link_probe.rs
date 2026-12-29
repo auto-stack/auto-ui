@@ -19,9 +19,24 @@ fn main() -> Result<(), String> {
     let _ = ce::code_editor(&ce::storage_key(k), &ce::CodeEditorConfig::default());
     assert!(ce::code_editor_set_text(k, "原📘本\n第二行"));
     let mut root = ac_root::Root::new()?;
+    if std::env::args().nth(1).as_deref() == Some("--exit-child") {
+        root.on("Quit", &[23.into()])?;
+        return Err("expected the exit service to stop this child".into());
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exit-child")
+        .status()
+        .unwrap();
+    assert_eq!(child.code(), Some(23));
     let second = ac_root::Root::new()?;
     let initial = second.state()?;
     assert_eq!(initial["pos"], 1.25);
+    // A list-to-dynamic conversion reuses its owned element temporary.
+    // Replacing trees and dropping both contexts must release every node.
+    assert_eq!(initial["tree"][0]["children"][0]["key"], "app");
+    assert_eq!(initial["tree"][1]["key"], "docs");
+    root.on("ClearTree", &[])?;
+    assert_eq!(root.state()?["tree"], serde_json::json!([]));
     root.on("Point", &[(-2.5).into(), 0.125.into()])?;
     assert_eq!(root.state()?["pos"], -2.375);
     assert!(root.on("Point", &[1.0e150.into(), 0.0.into()]).is_err());

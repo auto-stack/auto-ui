@@ -5,14 +5,20 @@ widget App {
         var names list = []
         var counts list = []
         var tabs list = []
+        var tree list = [
+            {key: "src", children: [{key: "app"}]},
+            {key: "docs", children: []}
+        ]
         var snapshot str = ""
         var parsed str = ""
         var changed bool = false
         var scheduled bool = false
         var revealed bool = false
     }
-    msg Msg { Point(float, float), Capture, Replace, Schedule, Parse, Reveal }
+    msg Msg { Point(float, float), Capture, Replace, Schedule, Parse, Reveal, Quit(int), ClearTree }
     on {
+        .ClearTree -> { .tree = json.to_value("[]") }
+        .Quit(code) -> { Process.exit(code) }
         .Point(x, y) -> {
             .pos = x + y
             .clock = .clock + .clock

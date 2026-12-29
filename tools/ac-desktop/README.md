@@ -170,7 +170,7 @@ compilation as the returned Rust source. See `surface.json` and
 By default every business handler must lower to AC Store operations.
 `allow_native=True` explicitly permits whole handlers that use other
 language features to remain with the native host. The manifest reports
-every such handler and unused message declaration. Both modes retain
+every such handler and unused message declaration. The comparison modes retain
 the native Store, helpers, service and child implementations. Benchmark
 and label these targets separately from a standalone AC application.
 
@@ -214,12 +214,12 @@ requires a separate configured service.
 
 `editor_desktop.py` builds Windows x64 release executables in a new output
 directory. It stages tracked sources from `auto-jade` or
-`auto-edit/specs/auto-edit`, including their local packages. Both modes
+`auto-edit/specs/auto-edit`, including their local packages. The comparison modes
 run the Rust emitter once at build time and embed the merged backend.
 `ac-store` additionally builds an AC COFF object and generates the App
 component through the AutoUI surface. Edit requires full event lowering.
 Jade explicitly permits native handlers. Inspect `surface.json` for the
-emitted handler sets. Neither editor mode produces a standalone AC app.
+emitted handler sets. Both comparison modes retain the native Store.
 
 Use a matching local SDK with the code editor, AutoDown and native dialog
 features. `$runtime` holds the matching `libauto_ui_runtime.rlib` and
@@ -253,8 +253,7 @@ arguments. Table 9 adds open and save dialogs. Build the test executable from
 For a linked root, use `emit_root.py` and include `editor_host.rs` and
 `ac_root.rs` as sibling modules alongside `__native_editor_ops`. Use the
 matching editor bridge, outline and anchor implementations in that module.
-The editor-only table rejects unimplemented services. Applications needing
-both editor and backend requests require an explicit combined dispatcher.
+The editor host rejects unimplemented services. For combined editor and backend requests, supply both the API contract and native implementation.
 
 To exercise a native guest against the real registry, build
 `fixtures/editor-root` as a release static package with entry `app::app`
@@ -265,3 +264,31 @@ and the generated `@link.rsp`. Run the executable in a clean profile.
 The probe changes one of two live roots, verifies text and JSON replies,
 drops that root and checks the remaining state. It does not test sharing
 a single editor key across independent operating system windows.
+
+## Static editor integration
+
+`editor_desktop.py edit ac-static` and the corresponding Jade command
+accept the same SDK, project and icon arguments as the comparisons.
+Supply `--ac-surface` and `--ac-receipt` pointing to the matching surface
+tool and release package. This experimental target requires the typed
+native controls and backend. It checks module hashes before linking and
+has no fallback to an A2R Store. The target can fail at package generation,
+projection or runtime. A generated manifest alone does not qualify an
+application for release.
+
+Table 10 uses `desktop_services.txt` and `editor_desktop_ops.rs`. Compile
+`editor_desktop_ops_tests.rs` as a test with the editor SDK in an isolated
+profile. The additional extension slots are used only by services 75 and
+88. Use a dedicated temporary plugin directory. No installed provider is
+needed for the catalog and missing-provider tests.
+
+For the combined API regression, compile `fixtures/editor-api` with the
+Edit project's original `src/back/api.at` as `--back-api`. Run
+`emit_root.py` with `--api` pointing to that contract and `--native` to
+the matching generated Rust source. Stage the original `fsys` and
+`api_impl` modules in `backend.rs` next to the emitted files. Compile
+`editor_api_probe.rs` with `AC_EDITOR_OUT` set to this directory and use
+the same linker response and editor SDK as the other linked probe. Run
+from a fresh temporary directory. It checks Unicode file creation, update,
+readback, registered editor text, second-root isolation and rejected
+external or wrong-method requests.

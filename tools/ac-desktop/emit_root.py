@@ -137,15 +137,23 @@ def generate(receipt):
             .replace("// @dispatch@", "\n".join(arms)))
 
 
-def emit(manifest, output):
+def emit(manifest, output, *, api=None, native=None):
     manifest = Path(manifest)
     data = json.loads(manifest.read_text(encoding="utf8"))
     output = Path(output)
     output.mkdir(exist_ok=True, parents=True)
     source = generate(data)
+    routes = None
+    if "crate::editor_host::bind" in source and any(
+            s["symbol"].startswith("auto.http.") for s in data["host_services"]):
+        from desktop_api import prepare
+        check(api is not None and native is not None, "editor + API needs the checked back::api and native backend")
+        routes = prepare(data, Path(api), native)
     rsp = link_args(data, manifest.parent, output / "link.rsp")
     if "crate::editor_host::bind" in source:
         from editor_service import adapter
+        if routes is not None:
+            (output / "desktop_api.rs").write_text(routes, encoding="utf8")
         (output / "editor_host.rs").write_text(adapter(data), encoding="utf8")
     (output / "ac_root.rs").write_text(source, encoding="utf8")
     return rsp
@@ -155,5 +163,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest", type=Path)
     p.add_argument("output", type=Path)
+    p.add_argument("--api", type=Path)
+    p.add_argument("--native", type=Path)
     args = p.parse_args()
-    print(*emit(args.manifest, args.output))
+    print(*emit(args.manifest, args.output, api=args.api,
+                native=args.native.read_text("utf8") if args.native else None))

@@ -103,8 +103,17 @@ fn flag(x: &Arg) -> Result<bool, i32> {
     Ok(x.a == 1)
 }
 
+fn coordinate(x: &Arg) -> Result<f32, i32> {
+    let value = f32::from_bits(x.a as u32);
+    if x.kind != 6 || x.a > u32::MAX as u64 || x.b != 0 || !value.is_finite() {
+        return Err(FRAME);
+    }
+    Ok(value)
+}
+
 unsafe fn dispatch(id: u32, ptr: *const Frame) -> Result<Arg, i32> {
     let arity = match id {
+        // @desktop_arities@
         52 | 53 | 61 => 0,
         9..=11 | 13..=19 | 21 | 49 | 51 | 54 | 63..=65 => 1,
         12 | 20 | 57 => 2,
@@ -121,6 +130,7 @@ unsafe fn dispatch(id: u32, ptr: *const Frame) -> Result<Arg, i32> {
     let s = |i: usize| unsafe { string(&a[i]) };
     let n = |i: usize| integer(&a[i]);
     match id {
+        // @desktop_calls@
         9..=10 | 13 => {
             let (line, col, len) = ce::code_editor_cursor(s(0)?).unwrap_or_default();
             number(match id {
@@ -185,7 +195,7 @@ unsafe fn dispatch(id: u32, ptr: *const Frame) -> Result<Arg, i32> {
 
 /// # Safety
 /// The caller supplies a live writable AC frame (EditorFrame for service
-/// 60), with valid readable text slices, for a registered UI thread. The
+/// 60, 75 or 88), with valid readable text slices, for a registered UI thread. The
 /// reply pointer is borrowed until this thread's next host call.
 pub unsafe extern "system" fn call(_: i64, id: u32, _: u32, ptr: *mut Frame) -> i32 {
     if ptr.is_null() {
