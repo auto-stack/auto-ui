@@ -1,3 +1,5 @@
+import tempfile
+from pathlib import Path
 import unittest
 
 from child_store import child_bridge
@@ -96,6 +98,15 @@ class Children(unittest.TestCase):
                    entries=[], cells=[{"name": "st_count"}])
         with self.assertRaisesRegex(ValueError, "ambiguous AC field"):
             assemble(doc, None, pkg)
+        root["rust"] = ""
+        front.update(children="", helpers="")
+        for schema in schemas.values():
+            schema["snapshot"] = ""
+        pkg["cells"] = [{"name": "st_9_FeedStore_count"}, {"name": "st_9_AuthStore_count"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            src = assemble(doc, Path(tmp), pkg)
+        self.assertIn("0 => { self.feed.count =", src)
+        self.assertIn("1 => { self.store.count =", src)
         face["stores"] = {"store": "AuthStore"}
         with self.assertRaisesRegex(ValueError, "inconsistent multi-Store"):
             assemble(doc, None, pkg)

@@ -116,7 +116,7 @@ fn reject_ambiguous_fields_messages_and_missing_owners() {
     let conflict = FEED.replace("owner", "me");
     assert!(front(&[&conflict, AUTH, ROOT, CHILD])
         .unwrap_err()
-        .contains("st_me"));
+        .contains("unknown Store field store.owner"));
     for invalid in [
         ROOT.replace("AuthStore.Init()", "store.Init()"),
         ROOT.replace("AuthStore.Init()", "FeedStore.Login(\"wrong\")"),
@@ -133,4 +133,14 @@ fn reject_ambiguous_fields_messages_and_missing_owners() {
     assert!(front(&[AUTH, FEED, &missing, CHILD])
         .unwrap_err()
         .contains("must bind"));
+}
+
+#[test]
+fn overlapping_fields_bind_to_the_declared_store() {
+    let both = FEED.replace("var owner", "var me str = \"\"\n        var owner");
+    let root = ROOT.replace("text .store.owner", "text .store.owner {} text .FeedStore.me");
+    let code = front(&[AUTH, &both, &root, CHILD]).unwrap();
+    assert!(code[0].1.contains("self.feed_store.me"));
+    assert!(code[0].1.contains("self.feed_store.owner"));
+    assert_eq!(code, front(&[CHILD, &root, &both, AUTH]).unwrap());
 }

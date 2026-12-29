@@ -129,6 +129,11 @@ impl RustGenerator {
     // Restrict conversion to the actual owner's computed names. Do not touch
     // quoted strings, comments, names with a longer prefix, or explicit calls.
     pub fn resolve_ac_reads(&self, code: &str) -> String {
+        self.resolve_ac_paths(code, false).expect("unchecked projection")
+    }
+
+    pub(super) fn resolve_ac_paths(&self, code: &str, check_owners: bool) -> Result<String, String> {
+        let validate = check_owners && STORE_NAMES.with(|stores| stores.borrow().len() > 1);
         let partitioned = self.partitioned;
         let mut out = String::with_capacity(code.len());
         let mut rest = code;
@@ -178,6 +183,12 @@ impl RustGenerator {
                                     .map(|(alias, _)| format!("self.{alias}")))
                             };
                             if let Some(alias) = alias {
+                                if validate {
+                                    let target = alias.trim_start_matches("self.");
+                                    if self.store_field_rust_type_in(target, field).is_none() {
+                                        return Err(format!("unknown Store field {prefix}.{field}"));
+                                    }
+                                }
                                 out.push_str(&alias);
                                 rest = &tail[len..];
                                 ident = true;
@@ -222,6 +233,6 @@ impl RustGenerator {
             out.push(c);
             rest = &rest[c.len_utf8()..];
         }
-        out
+        Ok(out)
     }
 }
