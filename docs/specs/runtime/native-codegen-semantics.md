@@ -304,3 +304,73 @@ Store may contain a trailing copy of the whole typed App model. Accept it
 only when each copied field has the corresponding root type and cell,
 and none overrides a Store cell. Keep those mirrors synchronized after the
 root projection. Reject partial matches and unrecognized extra cells.
+
+### Native child lifetime and identity
+
+The independent static front end (`AC_HOST_FRONT=1`) receives an ordered
+list of source files. Preserve this order and the declaration order inside
+each file when reproducing generated code. The `inputs` map in a surface
+receipt records paths and hashes. Reading its sorted keys can reorder whole
+child declarations even when every input hash matches.
+
+Mount a child with its actual props and its parent's Store bindings before
+running synchronous `setup`, `Init` and the first watch observation.
+Construction of a placeholder and repeated calls to `view()` must have no
+lifecycle effects. The static root runs setup in its checked AC initialization
+even if the author omitted `Init`. The host must never replay that setup.
+
+For a child with `setup` or `watch` in a `for` loop, retain a separate instance
+per parent, call site and row. The innermost row uses the string value of
+its explicit `key` expression. If the child declares a prop named `key`, that
+argument remains a prop. Without an identity key the row follows its index.
+Nested loops also include the outer indices. A stable key preserves local
+state across reordering within that scope. Duplicate identities at one
+site fail at runtime. Removing a row or hiding it with a loop condition
+retires its instance. Reusing the key creates a new generation. Discard
+messages from an earlier generation or another live root. Do not infer
+persistent identity for every temporary child without lifecycle hooks.
+
+Compare watch sources by value after initialization, message dispatch and
+prop refresh. An ordinary watch takes a baseline on mount. An `.immediate`
+watch also fires on that first observation. A source must resolve to a
+model field, prop or computed name. Reject unknown or empty sources, an
+occupied generated `AcWatchN` name, Vue setup refs and lifecycle bodies
+that cannot be lowered to native statements. A watch cycle that fails to
+settle in 64 passes raises a runtime error. These rules cover synchronous
+work only.
+
+For an outlet page, bind each named path segment to the matching text
+prop before setup. Use the declared prop default when its segment is
+absent. Reject repeated matches, required props with no matching segment
+and implicit conversion of a segment to a non-text prop.
+
+### Store partitions in the independent static front end
+
+A root may use only a local model, a single Store or several Stores. Keep
+the existing single-Store schema and `St_<message>` entries. With multiple
+Stores, `native_front.stores` contains a schema and snapshot for each Store
+type. Each widget's `stores` map binds local aliases to these types. The
+root widget and its `static_root` must agree on that map. All projected
+Stores must belong to the root directly or through Store imports. A child
+alone cannot introduce an extra root partition.
+
+The first Store import uses `store`. Subsequent imports use the final
+module path component. Resolve inherited dependencies through the Store
+type, including across intermediate widgets. A parent and child may import
+the same two Stores in opposite orders. Bind the corresponding owners
+before dispatching child `Init` and keep the projections local to the
+owning root. Reject duplicate imports and conflicting aliases.
+
+The AC package uses flat `st_<field>` cells. Field names must be unique
+across Stores, including when reads are qualified. Resolve `.store.owner`
+by the field's unique owner. Multi-Store events use
+`St_<StoreType>_<message>`. For example, both `AuthStore.Init()` and
+`FeedStore.Init()` may exist. In that case `store.Init()` is ambiguous
+and must fail generation. Child calls require a matching message and
+payload signature. The child bridge accepts zero arguments or combinations
+of `str`, `int`, `bool` and `float`. Direct child assignment to shared
+fields and unknown payload types are unsupported.
+
+See the generator regressions in
+[`rust_static_init.rs`](../../../crates/auto-ui-compiler/tests/rust_static_init.rs)
+and [`rust_native_stores.rs`](../../../crates/auto-ui-compiler/tests/rust_native_stores.rs).
