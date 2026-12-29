@@ -112,13 +112,13 @@ impl RustGenerator {
                 .join(",");
             let call = if v == "Init" {
                 // Root::new already performed initial dispatch.
-                String::new()
+                "self.__ac_sync();".to_owned()
             } else {
-                format!("self.__ac.0.borrow_mut().on({v:?}, &[{values}]).expect(\"AC event {v}\");")
+                format!("self.__ac_dispatch({v:?}, &[{values}]);")
             };
             arms.insert(
                 v.clone(),
-                format!("            {msg}::{v}{pattern} => {{ {call} self.__ac_sync(); }}\n"),
+                format!("            {msg}::{v}{pattern} => {{ {call} }}\n"),
             );
         }
         if self.has_init != arms.contains_key("Init") {
@@ -131,6 +131,19 @@ impl RustGenerator {
             }
         }
         code.push_str(&self.component_with_update(widget, &on));
+        if arms.keys().any(|key| key != "Init") {
+            // Keep one borrow, error path and sync per root type. Do not hold
+            // the event borrow while draining follow-up actions in __ac_sync.
+            code.push_str(&format!(r#"impl {name} {{
+    #[inline(never)]
+    fn __ac_dispatch(&mut self, event: &str, args: &[serde_json::Value]) {{
+        self.__ac.0.borrow_mut().on(event, args)
+            .unwrap_or_else(|error| panic!("AC event {{event}}: {{error}}"));
+        self.__ac_sync();
+    }}
+}}
+"#));
+        }
         if self.router_root {
             code.push_str(&format!("impl {name} {{\n"));
             code.push_str(

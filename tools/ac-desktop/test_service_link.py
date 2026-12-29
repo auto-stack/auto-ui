@@ -25,6 +25,16 @@ class Services(unittest.TestCase):
         self.obj.with_suffix('.services.json').write_text(json.dumps(self.meta), 'utf8')
         return link.verify(self.obj, self.back, receipt)
 
+    def test_build_and_host_select_the_same_routes(self):
+        sample = self.api.replace("/api/save", "/api/v1/save")
+        extra = self.api.replace("save", "other")
+        names = lambda calendar: [r[2] for r in link.declared_routes(sample + extra, calendar)]
+        self.assertEqual(names(True), ["save"])
+        self.assertEqual(names(False), ["save", "other"])
+        for bad in [sample + sample, "", self.api.replace("POST", "UNKNOWN")]:
+            with self.assertRaises(ValueError):
+                list(link.declared_routes(bad))
+
     def test_abi_width_matches_machine_calls(self):
         symbols = link.symbols(self.verify())
         self.assertIn('binding!(ac_service_op_set_v2, "op.set", a, b, c, d);', symbols)

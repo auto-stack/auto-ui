@@ -84,7 +84,7 @@ fn ac_and_rust_schedule_the_same_guarded_messages() {
     assert!(linked["rust"]
         .as_str()
         .unwrap()
-        .contains(".on(\"Poll\", &[])"));
+        .contains(".__ac_dispatch(\"Poll\", &[])"));
 }
 
 #[test]

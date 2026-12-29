@@ -225,7 +225,14 @@ def build(opts):
         raise ValueError('untracked source in static component package')
     obj = None
     if any(s['symbol'].startswith('auto.http.') for s in pkg.get('host_services', [])):
-        run('services', [opts.ac_services, project / 'src/back', out / 'back'])
+        # Keep every declared endpoint, including those selected dynamically.
+        api = (project / 'src/back/api.at').read_text('utf8')
+        endpoints = sorted({'api.' + name for _, _, name, _ in
+                            service_link.declared_routes(api, opts.app == 'calendar')})
+        routes = out / 'routes.json'
+        routes.write_text(json.dumps(endpoints), encoding='utf8')
+        run('services', [opts.ac_services, project / 'src/back', out / 'back',
+                         '--routes', routes])
         obj = out / 'back.obj'
     t = time.perf_counter()
     source, extra = link(opts.ac_surface, manifest, obj, project, paths, out)

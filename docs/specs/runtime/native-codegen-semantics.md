@@ -384,10 +384,30 @@ by the field's unique owner. Multi-Store events use
 `St_<StoreType>_<message>`. For example, both `AuthStore.Init()` and
 `FeedStore.Init()` may exist. In that case `store.Init()` is ambiguous
 and must fail generation. Child calls require a matching message and
-payload signature. The child bridge accepts zero arguments or combinations
-of `str`, `int`, `bool` and `float`. Direct child assignment to shared
+payload signature. The child bridge accepts zero arguments, combinations
+of `str`, `int`, `bool` and `float`, or one matching record with an
+explicit static record parameter schema. Direct child assignment to shared
 fields and unknown payload types are unsupported.
 
 See the generator regressions in
 [`rust_static_init.rs`](../../../crates/auto-ui-compiler/tests/rust_static_init.rs)
 and [`rust_native_stores.rs`](../../../crates/auto-ui-compiler/tests/rust_native_stores.rs).
+
+### Desktop record messages and state
+
+The typed root event path accepts a single record argument when the AC
+receipt supplies a matching record_param and a (root, pointer, length)
+call frame. Pack scalars in little-endian order and strings as a byte
+length followed by UTF-8. Lists start with an element count. A list item
+can be a supported scalar, a string, or a flat record. Walk the declared
+member order regardless of the source map order. Reject missing, duplicate
+and unknown members, extra nesting and incompatible scalar widths before
+calling the handler. The named string action protocol accepts a string
+parameter only. A record containing a string is still a typed message.
+
+Read a record state cell through its serialized record_entry. Its
+record_size fixed bytes use offsets, followed by length-prefixed strings.
+Do not copy pointer-bearing fields from the raw cell into the view.
+Static record arguments require the collection runtime even in a model
+containing only integers. Declare record-owned text with Str. Not all
+owned record initializers pass the language ownership verifier yet.
