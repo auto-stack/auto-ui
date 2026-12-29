@@ -189,6 +189,13 @@ fn run() -> Result<(), String> {
                     .map_err(|e| format!("{key}: {e}"))?;
                 if is_root {
                     if env::var("AC_LINK_STATIC").as_deref() == Ok("1") {
+                        // A component may omit Init, but a declared handler must
+                        // survive extraction and remain in the AC event contract.
+                        let declared = decl.on.iter().flat_map(|on| &on.handlers)
+                            .filter(|h| h.pattern == ".Init").count();
+                        if declared != widget.lifecycle.iter().filter(|lc| lc.name == "Init").count() {
+                            return Err(format!("{key}: inconsistent static Init handler"));
+                        }
                         face["static_root"] = generator
                             .ac_linked_root(&widget)
                             .map_err(|e| format!("{key}: {e}"))?;
