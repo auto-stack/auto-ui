@@ -1,5 +1,6 @@
 """Emit the subset of editor service IDs explicitly imported by a static root."""
 from pathlib import Path
+import desktop_frames
 from static_bindings import check
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +18,12 @@ EDITOR = (
     "cancel-anchor-reveal::b", "reveal-range:siib:b", "parse-json:s:j")
 DIALOG = ("open:s:s", "save:s:s")
 TYPES = dict(s="str", i="i32", b="bool", j="json")
+DESKTOP = {
+    "auto.http.get-json.v1": (1, "(str)->json", "http.client", True),
+    "auto.http.post-json.v1": (3, "(str,str)->str", "http.client", True),
+    "auto.widget.process.exit.v1": (47, "(i32)->unit", "widget.host/1", False),
+    "auto.widget.env.get.v1": (48, "(str)->str", "widget.host/1", False),
+}
 
 
 def catalog():
@@ -31,17 +38,20 @@ def catalog():
 
 def imports(receipt):
     abi = receipt["host"]["table_abi"]
-    counts = {"ac.host.table/1": 27, "ac.host.table/8": 64, "ac.host.table/9": 66}
+    counts = {"ac.host.table/1": 27, "ac.host.table/7": 49, "ac.host.table/8": 64,
+              "ac.host.table/9": 66, "ac.host.table/10": 104}
     check(abi in counts, f"unsupported desktop editor ABI {abi}")
-    services = dict(catalog())
+    services = {name: (index, sig, "widget.host/1" if index >= 64 else "widget.editor/1", False)
+                for name, (index, sig) in catalog()}
+    services.update(DESKTOP)
+    services.update(desktop_frames.catalog())
     ids = []
     for row in receipt["host_services"]:
         name = row["symbol"]
         check(name in services, f"unsupported editor service {name}")
-        index, signature = services[name]
-        capability = "widget.host/1" if index >= 64 else "widget.editor/1"
+        index, signature, capability, suspend = services[name]
         check(row.get("capability") == capability, f"expected {capability} for {name}")
-        check(row["sig"] == signature and row["suspend"] is False and
+        check(row["sig"] == signature and row["suspend"] is suspend and
               index < counts[abi] and index not in ids, f"incompatible editor import {name}")
         ids.append(index)
     check(ids, "missing editor services")
@@ -52,6 +62,29 @@ def adapter(receipt):
     abi, count, ids = imports(receipt)
     allowed = " | ".join(map(str, ids))
     source = (HERE / "editor_host.rs").read_text("utf8")
+    # Generate only services in the receipt. JSON calls complete inline using
+    # the compiled application routes. There is no HTTP client or listener.
+    extra = {
+        1: (1, 'api_reply(id, s(0)?, "")'),
+        3: (2, 'api_reply(id, s(0)?, s(1)?)'),
+        47: (1, 'std::process::exit(n(0)? as i32)'),
+        48: (1, 'text_reply(std::env::var(s(0)?).unwrap_or_default())'),
+    }
+    extra.update(desktop_frames.extensions(ids))
+    extensions = [i for i in ids if i in extra]
+    for marker, arms in [
+        ("// @desktop_arities@", [f"{i} => {extra[i][0]}," for i in extensions]),
+        ("// @desktop_calls@", [f"{i} => {extra[i][1]}," for i in extensions]),
+    ]:
+        check(source.count(marker) == 1, "missing desktop dispatcher extension point")
+        source = source.replace(marker, "\n        ".join(arms))
+    if 1 in ids or 3 in ids:
+        source += """
+fn api_reply(id: u32, uri: &str, payload: &str) -> Result<Arg, i32> {
+    let raw = crate::desktop_api::dispatch(id, uri, payload)?;
+    text_reply(String::from_utf8(raw).map_err(|_| FAILURE)?)
+}
+"""
     return source + f"""
 #[repr(C)]
 struct StaticTable {{

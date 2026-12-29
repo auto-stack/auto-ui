@@ -85,7 +85,7 @@ def compiler_args(opts, res):
     overrides = {"auto_ui_runtime": opts.runtime / "libauto_ui_runtime.rlib"}
     if opts.host:
         overrides["auto_host_runtime"] = opts.host
-    if opts.app == "jade":
+    if opts.app == "jade" or opts.mode == "ac-static":
         overrides["autodown_core"] = opts.runtime / "libautodown_core.rlib"
     if opts.log_lib:
         overrides["log"] = opts.log_lib
@@ -131,6 +131,10 @@ def build(o):
         subprocess.run(gen, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     src = project / "generated/src/main.rs"
     source = src.read_text("utf8")
+    static_args = []
+    if o.mode == "ac-static":
+        import static_editor
+        source, static_args = static_editor.link(o, project, source, inputs, version, controls(o.root, project, o.app))
     if o.mode == "ac-store":
         source = link_app_root(o.ac_surface, o.ac_bridge, out, controls(o.root, project, o.app),
                                source, allow_native=o.app == "jade")
@@ -140,7 +144,7 @@ def build(o):
     (out / "app.rc").write_text('1 ICON "app.ico"\n', encoding="ascii")
     subprocess.run([o.rc, "/nologo", "/fo", "app.res", "app.rc"], env=env, cwd=out, check=True)
     binary = out / "bin" / ("auto-" + o.app + ".exe")
-    args = compiler_args(o, out / "app.res") + [str(code), "-o", str(binary)]
+    args = compiler_args(o, out / "app.res") + static_args + [str(code), "-o", str(binary)]
     (out / "args.json").write_text(json.dumps(args, indent=2), encoding="utf8")
     env.update(CARGO_MANIFEST_DIR=str(src.parents[1]), CARGO_PKG_VERSION=version)
     ready = time.perf_counter()
@@ -153,6 +157,9 @@ def build(o):
         raise ValueError("application or package changed during build")
     recipe = dict(mode=o.mode, app=o.app, version=version, inputs=inputs, native_sha256=digest(code),
                   generate_ms=round((ready-start)*1000), generator=gen, emitter_sha256=digest(o.ui_tool))
+    if static_args:
+        recipe["static_sha256"] = {str(p): digest(p) for p in [
+            o.ac_receipt, o.ac_surface, out/"surface.json", out/"link.rsp", *out.glob("*.rs")]}
     if not o.emit_only:
         recipe.update(compile_ms=round((done-start)*1000), rustc_ms=round((done-ready)*1000),
                       bytes=binary.stat().st_size, sha256=digest(binary))
@@ -162,10 +169,15 @@ def build(o):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("app", choices=["edit", "jade"])
-    p.add_argument("mode", choices=["a2r", "ac-store"])
+    p.add_argument("mode", choices=["a2r", "ac-store", "ac-static"])
     for opt in ("root", "sdk", "runtime", "auto", "ui-tool", "rc", "icon", "out"):
         p.add_argument("--" + opt, type=lambda s: Path(s).resolve(), required=True)
-    for opt in ("ac-surface", "ac-bridge", "host", "log-lib"):
+    for opt in ("ac-surface", "ac-bridge", "host", "log-lib", "ac-receipt"):
         p.add_argument("--" + opt, type=lambda s: Path(s).resolve())
     p.add_argument("--emit-only", action="store_true")
-    build(p.parse_args())
+    options = p.parse_args()
+    actual = (bool(options.ac_surface), bool(options.ac_bridge), bool(options.ac_receipt))
+    if actual != {"a2r": (False, False, False), "ac-static": (True, False, True),
+                  "ac-store": (True, True, False)}[options.mode]:
+        p.error("ac-static needs --ac-surface and --ac-receipt, ac-store needs --ac-surface and --ac-bridge")
+    build(options)
