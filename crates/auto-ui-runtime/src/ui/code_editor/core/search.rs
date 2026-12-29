@@ -866,6 +866,88 @@ pub fn execute(key: &str, request_json: &str) -> String {
     let rev = core.revision();
 
     match action {
+        "restore_view" => {
+            // Restore the direction of a selection as well as its extent.
+            // A reveal would move the caret to the right endpoint and
+            // recenter the viewport, losing both pieces of information.
+            let reject = || base_reply("rejected", "stale_view", "invalid saved editor view",
+                &req_id, doc_id, gen, query_gen, rev).to_string();
+            if core.is_paged() || req.get("revision").and_then(Value::as_u64) != Some(rev) {
+                return reject();
+            }
+            let text = core.text();
+            let index = LineIndex::build(&text);
+            let point = |name: &str| {
+                let offset = usize::try_from(req.get(name)?.as_u64()?).ok()?;
+                let (line, column) = index.byte_to_line_col(&text, offset);
+                (index.cursor_to_byte(&text, line, column) == offset)
+                    .then(|| Cursor::new(line, column))
+            };
+            let (Some(anchor), Some(head), Some(y)) =
+                (point("anchor"), point("head"), req.get("scroll_y").and_then(Value::as_u64))
+            else { return reject() };
+            {
+                let mut editor = core.editor_lock();
+                if core.revision() != rev {
+                    return reject();
+                }
+                editor.set_cursor(head);
+                editor.set_selection(if anchor == head { Selection::None } else { Selection::Normal(anchor) });
+                editor.with_buffer_mut(|b| b.set_redraw(true));
+            }
+            with_font_system(|fs| core.sync_external_scroll(fs, y as f32));
+            core.request_caret_follow(y as f32);
+            core.mark_external_cursor();
+            base_reply("ok", "", "", &req_id, doc_id, gen, query_gen, rev).to_string()
+        }
+        "set_ranges" => {
+            // A caller may own a search (including its selection scope and
+            // case folding). Accept its exact ranges without selecting text
+            // or rerunning a different search. Offsets are UTF-8 bytes.
+            let reject = |reason: &str| {
+                base_reply("rejected", reason, "invalid external highlights", &req_id,
+                    doc_id, gen, query_gen, rev).to_string()
+            };
+            if core.is_paged() || req.get("revision").and_then(Value::as_u64) != Some(rev) {
+                return reject("stale_or_paged");
+            }
+            let Some(items) = req.get("ranges").and_then(Value::as_array) else {
+                return reject("invalid_ranges");
+            };
+            let active_index = match req.get("active") {
+                None | Some(Value::Null) => None,
+                Some(index) => match index.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    Some(n) if n < items.len() => Some(n),
+                    _ => return reject("invalid_active_index"),
+                },
+            };
+            let text = core.text();
+            let mut matches = Vec::with_capacity(items.len());
+            let mut previous_end = 0;
+            for item in items {
+                let offset = |k: &str| item.get(k)?.as_u64().and_then(|n| usize::try_from(n).ok());
+                let (Some(start), Some(end)) = (offset("start"), offset("end")) else {
+                    return reject("invalid_range");
+                };
+                if start < previous_end || start >= end || text.get(start..end).is_none() {
+                    return reject("invalid_range");
+                }
+                matches.push(MatchRange { start, end });
+                previous_end = end;
+            }
+            let mut slot = core.search_session.lock().unwrap();
+            if core.revision() != rev {
+                return reject("stale_revision");
+            }
+            *slot = (!matches.is_empty()).then_some(SearchSession {
+                doc_id, gen, query_gen, revision: rev, options: SearchOptions::default(),
+                compiled: None, error: None, matches, active_index, anchor: 0,
+                scope: None, scope_coverage: "full", window_base: 0, doc_bytes: text.len(),
+            });
+            let mut result = base_reply("ok", "", "", &req_id, doc_id, gen, query_gen, rev);
+            result["count"] = json!(items.len());
+            result.to_string()
+        }
         "clear" => {
             core.clear_search_session();
             let (text, _wb, base_line, doc_bytes, is_paged) = snapshot_text(&core);
@@ -1495,6 +1577,41 @@ mod tests {
     fn call(key: &str, req: Value) -> Value {
         let raw = execute(key, &req.to_string());
         serde_json::from_str(&raw).expect("valid JSON response")
+    }
+
+    #[test]
+    fn externally_computed_highlights_check_identity_and_utf8_before_replacing() {
+        let key = "external-ranges";
+        let core = make_editor(key, "a你🙂b");
+        let rev = core.revision();
+        let cursor = core.cursor_info();
+        let mut req = json!({"action":"set_ranges","revision":rev,"active":1,
+            "ranges":[{"start":1,"end":4},{"start":4,"end":8}]});
+        assert_eq!(call(key, req.clone())["status"], "ok");
+        let snapshot = core.search_highlights_for_render().unwrap();
+        assert_eq!(snapshot.active_index, Some(1));
+        assert_eq!(snapshot.matches.len(), 2);
+        assert_eq!(core.cursor_info(), cursor);
+        let view = json!({"action":"restore_view","revision":rev,"anchor":8,"head":1,"scroll_y":0});
+        assert_eq!(call(key, view)["status"], "ok");
+        assert_eq!(core.cursor_info(), (0, 1, 7));
+        assert_eq!(core.revision(), rev);
+        for (path, invalid) in [
+            ("/revision", json!(rev + 1)),
+            ("/active", json!(2)),
+            ("/ranges/1/start", json!(3)),
+            ("/ranges/0/end", json!(5)),
+            ("/ranges/1/end", json!(10)),
+        ] {
+            let mut bad = req.clone();
+            *bad.pointer_mut(path).unwrap() = invalid;
+            assert_eq!(call(key, bad)["status"], "rejected");
+            assert_eq!(core.search_highlights_for_render().unwrap().matches, snapshot.matches);
+        }
+        req["ranges"] = json!([]);
+        req["active"] = Value::Null;
+        assert_eq!(call(key, req)["status"], "ok");
+        assert!(core.search_highlights_for_render().is_none());
     }
 
     #[test]
