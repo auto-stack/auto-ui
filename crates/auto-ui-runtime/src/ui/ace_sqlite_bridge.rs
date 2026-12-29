@@ -6,7 +6,7 @@
 //! 真实结果集/错误诊断/事务终态入 `evidence()`——样本展示与真实 SQL
 //! 结果两层证据互相独立。opt-in：仅当测试入口显式安装（
 //! `--sqlite-db <path>` / [`NodeDesktopBridge::install_sqlite_bridge`]），
-//! 其他 app 零行为变化。库实现复用 auto-lang `a2r-std::sqlite`
+//! 其他 app 零行为变化。库实现复用 auto-lang `auto_native_std::sqlite`
 //! （rusqlite 0.30 bundled，Plan 415-B1 受检面）；种子 fixture 逐行复制自
 //! 冻结 026 源模型字面量（`ace_sqlite_bridge_seed`，review 对回 T-01 钉版）。
 
@@ -18,7 +18,7 @@ use crate::ui::ace_state_bridge::AceStateValue;
 
 /// 宿主桥：一条真实 SQLite 连接 + 事务状态 + 事件 evidence。
 pub struct SqliteHostBridge {
-    db: a2r_std::sqlite::SqliteDb,
+    db: auto_native_std::sqlite::SqliteDb,
     db_path: PathBuf,
     in_tx: bool,
     events: Vec<serde_json::Value>,
@@ -41,15 +41,15 @@ fn quote(s: &str) -> String {
 
 impl SqliteHostBridge {
     /// 打开（不存在则创建）真实库文件并写入种子。失败具名返回
-    /// （a2r-std open 失败时落内存库并记 `last_error`——此处 fail-closed，
+    /// （auto-native-std open 失败时落内存库并记 `last_error`——此处 fail-closed，
     /// 真实库是本桥的验收对象，不允许静默降级）。
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("sqlite bridge mkdir {}: {e}", parent.display()))?;
         }
-        let db = a2r_std::sqlite::open(path.to_string_lossy().as_ref());
-        let err = a2r_std::sqlite::last_error();
+        let db = auto_native_std::sqlite::open(path.to_string_lossy().as_ref());
+        let err = auto_native_std::sqlite::last_error();
         if !err.is_empty() {
             return Err(format!("sqlite open {}: {err}", path.display()));
         }
@@ -69,9 +69,9 @@ impl SqliteHostBridge {
 
     fn seed(&mut self) -> Result<(), String> {
         for ddl in seed::DDL {
-            a2r_std::sqlite::clear_error();
+            auto_native_std::sqlite::clear_error();
             self.db.exec(ddl);
-            let err = a2r_std::sqlite::last_error();
+            let err = auto_native_std::sqlite::last_error();
             if !err.is_empty() {
                 return Err(format!("sqlite seed ddl `{ddl}`: {err}"));
             }
@@ -114,9 +114,9 @@ impl SqliteHostBridge {
                 quote(r.cols[3]),
                 quote(r.cols[4]),
             );
-            a2r_std::sqlite::clear_error();
+            auto_native_std::sqlite::clear_error();
             self.db.exec(&sql);
-            let err = a2r_std::sqlite::last_error();
+            let err = auto_native_std::sqlite::last_error();
             if !err.is_empty() {
                 return Err(format!("sqlite seed insert {table}#{}: {err}", r.id));
             }
@@ -144,7 +144,7 @@ impl SqliteHostBridge {
             return;
         }
         let started = Instant::now();
-        a2r_std::sqlite::clear_error();
+        auto_native_std::sqlite::clear_error();
         let upper = sql.trim_start().to_ascii_uppercase();
         let is_query = upper.starts_with("SELECT")
             || upper.starts_with("WITH")
@@ -152,10 +152,10 @@ impl SqliteHostBridge {
             || upper.starts_with("EXPLAIN");
         let (rows, error) = if is_query {
             let rows = self.db.query(&sql);
-            (rows.len(), a2r_std::sqlite::last_error())
+            (rows.len(), auto_native_std::sqlite::last_error())
         } else {
             let n = self.db.exec(&sql);
-            let err = a2r_std::sqlite::last_error();
+            let err = auto_native_std::sqlite::last_error();
             (if err.is_empty() { n.max(0) as usize } else { 0 }, err)
         };
         self.push_event("RunSql", serde_json::json!({
@@ -181,7 +181,7 @@ impl SqliteHostBridge {
         let country = state_str(states, "newCountry").unwrap_or_default();
         // 首个 staging 写开真实事务（CommitTx/RollbackTx 收尾）。
         if !self.in_tx {
-            a2r_std::sqlite::clear_error();
+            auto_native_std::sqlite::clear_error();
             self.db.exec("BEGIN");
             self.in_tx = true;
         }
@@ -193,9 +193,9 @@ impl SqliteHostBridge {
             quote(city),
             quote(country),
         );
-        a2r_std::sqlite::clear_error();
+        auto_native_std::sqlite::clear_error();
         let affected = self.db.exec(&sql);
-        let error = a2r_std::sqlite::last_error();
+        let error = auto_native_std::sqlite::last_error();
         self.push_event("SaveNewRow", serde_json::json!({
             "sql": sql,
             "ok": error.is_empty(),
@@ -214,9 +214,9 @@ impl SqliteHostBridge {
             return;
         }
         let op = if commit { "COMMIT" } else { "ROLLBACK" };
-        a2r_std::sqlite::clear_error();
+        auto_native_std::sqlite::clear_error();
         self.db.exec(op);
-        let error = a2r_std::sqlite::last_error();
+        let error = auto_native_std::sqlite::last_error();
         self.in_tx = false;
         self.push_event(
             if commit { "CommitTx" } else { "RollbackTx" },
@@ -229,11 +229,11 @@ impl SqliteHostBridge {
             self.db.exec("ROLLBACK");
             self.in_tx = false;
         }
-        a2r_std::sqlite::clear_error();
+        auto_native_std::sqlite::clear_error();
         for table in ["customers", "products", "orders"] {
             self.db.exec(&format!("DELETE FROM {table}"));
         }
-        let err = a2r_std::sqlite::last_error();
+        let err = auto_native_std::sqlite::last_error();
         self.push_event("ResetDb", serde_json::json!({ "ok": err.is_empty(), "error": err }));
         let _ = self.seed();
     }

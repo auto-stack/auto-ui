@@ -13,7 +13,7 @@
 // - **单调时源**：`Instant`（进程起点起算）→ 毫秒 i64（可换算，供②验收
 //   形）；首帧段分解（spawn→首帧 begin→首帧 present）由读侧差分得出。
 // - **只读可达**：VM 内建 9918/9919（auto.frame.begin_ms/present_ms）+
-//   a2r 臂同源（a2r_std::frame::{begin_ms,present_ms}——701 time 族先例）。
+//   a2r 臂同源（auto_native_std::frame::{begin_ms,present_ms}——701 time 族先例）。
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::OnceLock;

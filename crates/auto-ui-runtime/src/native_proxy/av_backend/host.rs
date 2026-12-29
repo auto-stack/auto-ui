@@ -13,8 +13,8 @@ use ace_syntax_runtime::{
     lexer::lex_all,
     snapshot::{PageStore, Snapshot},
 };
-use a2r_std::{http, sys};
-use auto_host_runtime::a2r_std::{fs, re};
+use auto_host_runtime::native_std::{fs, re};
+use auto_native_std::{http, sys};
 use serde_json::{json, Value};
 
 use super::{ProxyReply, ProxyRequest};
@@ -848,7 +848,7 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default()),
         "http_post_json" => {
-            let response = a2r_std::http::request("POST", text("url")?)
+            let response = auto_native_std::http::request("POST", text("url")?)
                 .header("Content-Type", "application/json")
                 .body(text("body")?)
                 .send();
@@ -858,7 +858,7 @@ fn dispatch(operation: &str, args: &Value) -> Option<Value> {
         "fs_session_list" => json!(""),
         "fs_session_mutate" => json!(false),
         "file_size" => json!(fs::file_size(text("path")?)),
-        "file_sha256" => json!(a2r_std::hash::try_file_sha256(text("path")?).unwrap_or_default()),
+        "file_sha256" => json!(auto_native_std::hash::try_file_sha256(text("path")?).unwrap_or_default()),
         "local_timestamp" => json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()),
         "dir_names" => json!(fs::dir_names(text("path")?)),
         "read_dir" => {

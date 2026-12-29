@@ -1,6 +1,6 @@
 //! File descriptors stay with the AV request that issued them.
 
-use a2r_std::http::{file_response, FileResponse};
+use auto_native_std::http::{file_response, FileResponse};
 use auto_web::http_file_service::{serve_file_response, FileReply, FileReplyBody, ServeFileRequest};
 use serde_json::Value;
 use std::time::{Duration, Instant};

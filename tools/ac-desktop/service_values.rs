@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::cmp::Ordering;
 
 pub fn truth(v: &Value) -> bool {
-    auto_host_runtime::a2r_std::json_condition(v)
+    auto_host_runtime::native_std::json_condition(v)
 }
 fn int(v: &Value) -> Result<i64, String> {
     v.as_i64().ok_or_else(|| "expected integer".into())
@@ -142,7 +142,7 @@ pub fn eval(key: &str, values: &mut [Value], ids: &[u32]) -> Result<Value, Strin
         ("method.to_codepoint", 1) => int(x)?.into(),
         ("method.char_at", 2) => {
             let i = i32::try_from(n(1)?).unwrap_or(-1);
-            auto_host_runtime::a2r_std::str::char_at(s(0)?, i).into()
+            auto_host_runtime::native_std::str::char_at(s(0)?, i).into()
         }
         ("method.contains", 2) if x.is_array() => x.as_array().unwrap().contains(y).into(),
         ("method.contains", 2) => s(0)?.contains(s(1)?).into(),
@@ -152,9 +152,9 @@ pub fn eval(key: &str, values: &mut [Value], ids: &[u32]) -> Result<Value, Strin
         ("method.lower", 1) => s(0)?.to_lowercase().into(),
         // find and sub use UTF-8 offsets paired with byte_len. The desktop
         // slice and substr methods instead use Unicode scalar offsets.
-        ("method.find", 2) => auto_host_runtime::a2r_std::str_find(s(0)?, s(1)?).into(),
+        ("method.find", 2) => auto_host_runtime::native_std::str_find(s(0)?, s(1)?).into(),
         ("method.sub", 3) if x.is_string() => {
-            auto_host_runtime::a2r_std::str::str_slice(s(0)?, n(1)?, n(2)?).into()
+            auto_host_runtime::native_std::str::str_slice(s(0)?, n(1)?, n(2)?).into()
         }
         ("method.split", 2) => s(0)?
             .split(s(1)?)

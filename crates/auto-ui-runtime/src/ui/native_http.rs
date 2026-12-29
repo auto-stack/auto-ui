@@ -21,12 +21,12 @@ fn response_body(response: (u32, String)) -> String {
 
 #[doc(hidden)]
 pub fn post(url: &str, body: &str, base: &str) -> String {
-    response_body(a2r_std::http::post_sync(&resolve_url(url, base), body, ""))
+    response_body(auto_native_std::http::post_sync(&resolve_url(url, base), body, ""))
 }
 
 #[doc(hidden)]
 pub fn get(url: &str, base: &str) -> String {
-    response_body(a2r_std::http::get_sync(&resolve_url(url, base)))
+    response_body(auto_native_std::http::get_sync(&resolve_url(url, base)))
 }
 
 #[cfg(test)]
