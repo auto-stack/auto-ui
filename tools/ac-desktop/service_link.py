@@ -49,8 +49,8 @@ def symbols(meta):
     result += ['_=>Err("unknown AC service entry".into()),', '}', '}']
     return '\n'.join(result)
 
-def routes(meta, source, calendar=False):
-    arms, seen = [], set()
+def declared_routes(source, calendar=False):
+    seen = set()
     for start in re.finditer(r'^[ \t]*(#\s*\[\s*api\b)', source, re.M):
         route = desktop_api.ROUTE.match(source, start.start(1))
         if not route:
@@ -58,11 +58,21 @@ def routes(meta, source, calendar=False):
         method, path, name, params, _ = route.groups()
         if calendar and (not path.startswith('/api/v1/') or name == 'test_setup'):
             continue
+        if (method, path) in seen:
+            raise ValueError(f'duplicate service route {method} {path}')
+        seen.add((method, path))
+        yield method, path, name, params
+    if not seen:
+        raise ValueError('missing service routes')
+
+
+def routes(meta, source, calendar=False):
+    arms = []
+    for method, path, name, params in declared_routes(source, calendar):
         index, names = meta['functions']['api.' + name]
         fields = [s.split() for s in params.split(',') if s.strip()]
-        if names != [k for k, t in fields] or (method, path) in seen:
+        if names != [k for k, t in fields]:
             raise ValueError(f'invalid API signature or duplicate route {name}')
-        seen.add((method, path))
         service = 1 if method == 'GET' else 3
         if calendar:
             keys = ','.join(map(json.dumps, names))
@@ -75,8 +85,6 @@ def routes(meta, source, calendar=False):
         lines += [f'let result=crate::service_runtime::invoke({index},vec![{values}]).map_err(|_| FAILURE)?;',
                   'serde_json::to_vec(&result).map_err(|_| FAILURE)']
         arms.append(f'({service}, "{path}") => {{\n' + '\n'.join(lines) + '\n},\n')
-    if not arms:
-        raise ValueError('missing service routes')
     if calendar:
         return (HERE / 'calendar_host.rs').read_text('utf8').replace('// GENERATED ROUTES', ''.join(arms))
     return 'mod desktop_api {\n' + desktop_api.dispatcher(arms) + '\n}\n'

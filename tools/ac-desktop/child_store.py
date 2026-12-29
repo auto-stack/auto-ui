@@ -38,8 +38,9 @@ def child_bridge(store, host, remaining, handlers, fields, *, required_events=No
             raise ValueError(f"missing or ambiguous {msg}::{key}")
         payload = variants[0].split(", ") if variants[0] else []
         event = f"St_{store}_{key}" if qualified else "St_" + key
-        if any(t not in KINDS for t in payload) or handlers.get(event, {}).get("payload") != [
-                KINDS[t] for t in payload]:
+        handler = handlers.get(event, {})
+        signature = [KINDS.get(t, t if "record_param" in handler else None) for t in payload]
+        if None in signature or handler.get("payload") != signature:
             raise ValueError(f"invalid child event {event}")
         if required_events is not None:
             required_events.add(event)

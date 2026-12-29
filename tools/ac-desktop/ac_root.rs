@@ -33,6 +33,7 @@ enum Kind {
     Text,
     List(Elem, Element),
     Rows(Elem, usize, Members),
+    Record(usize, Members),
 }
 static CELLS: &[(&str, Field, Kind)] = &[
     // @cells@
@@ -404,10 +405,11 @@ fn read(ptr: i64, field: Field, kind: &Kind) -> Result<Value> {
     // SAFETY: this copy provides a writable buffer and status location. The
     // root is leased and all accessor frames were checked by the generator.
     let bytes = copy(|out, cap, status| unsafe { field(ptr, out, cap, status) })?;
-    if !matches!(kind, Kind::Text | Kind::Wide) && bytes.len() != 4 {
+    if !matches!(kind, Kind::Text | Kind::Wide | Kind::Record(..)) && bytes.len() != 4 {
         return Err("bad scalar width".into());
     }
     Ok(match *kind {
+        Kind::Record(extent, members) => record(&bytes, extent, members)?,
         Kind::Integer => word(&bytes)?.into(),
         Kind::Wide => wide_word(&bytes)?,
         Kind::Float => float_word(&bytes)?,

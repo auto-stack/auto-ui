@@ -100,6 +100,18 @@ class Children(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent multi-Store"):
             assemble(doc, None, pkg)
 
+    def test_child_record_requires_matching_declared_type(self):
+        enum = "pub enum UiStoreMsg {\n    Change(Profile),\n}\n"
+        call = "self.store.on(UiStoreMsg::Change(row));"
+        frame = dict(payload=["Profile"], record_param=[
+            dict(name="code", kind="scalar", type="int", width=4)])
+        handler = {"St_Change": frame}
+        _, _, code = child_bridge("UiStore", enum, call, handler, {})
+        self.assertIn("Change(Profile)", code)
+        for other in [dict(payload=["Profile"]), dict(frame, payload=["Wrong"])]:
+            with self.assertRaisesRegex(ValueError, "invalid child event"):
+                child_bridge("UiStore", enum, call, {"St_Change": other}, {})
+
     def test_no_child_uses_no_extra_pointer(self):
         self.assertEqual(child_bridge("UiStore", self.enum, "", {}, []), ("", "", ""))
 

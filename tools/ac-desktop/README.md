@@ -359,3 +359,12 @@ Set `AC_SERDE_JSON_RLIB` to the absolute path of the SDK's serde_json rlib
 to compile and run the native list accessor tests on x64 Windows.
 Set `AC_SURFACE_BIN` and `AC_BRIDGE_BIN` and run
 `python -B -m unittest discover` for the offline desktop suite.
+
+Use a matching ac-services with --routes support. independent.py writes
+every exposed route into routes.json, including dynamically selected
+endpoints. The service compiler checks the complete source first, then
+retains the transitive calls and required constants. Without --routes the
+compiler keeps the complete module set. Do not derive the set from a
+benchmark trace. The static ABI also supports checked record arguments
+and serialized record state. See the native code generation semantics
+in docs/specs/runtime/native-codegen-semantics.md.

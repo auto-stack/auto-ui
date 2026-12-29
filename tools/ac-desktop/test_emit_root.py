@@ -41,6 +41,47 @@ class ApplicationRoot(unittest.TestCase):
                            check=True, cwd=tmp)
             subprocess.run([exe], check=True, cwd=tmp)
 
+    def test_record_field_uses_serialized_export_and_checked_payload(self):
+        schema = api_receipt()
+        cell = schema["cells"][0]
+        record = dict(cell.pop("elements"), type="Item")
+        del cell["element_entry"]
+        cell.update(type="Item", width=24, record=record, record_entry="acmod.record.10.v1")
+        event = schema["entries"][1]
+        event.update(payload=["Item"], record_param=record["fields"])
+        src = generate(schema)
+        self.assertIn('link_name="acmod.record.10.v1"', src)
+        self.assertNotIn('link_name="acmod.field.10.v1"', src)
+        self.assertIn('Kind::Record(24,', src)
+        self.assertIn('Wire::Struct(&[("number",Wire::Int),("title",Wire::Text)])', src)
+        cell["record_entry"] = "acmod.record.12.v1"
+        with self.assertRaisesRegex(ValueError, "record cell"):
+            generate(schema)
+
+    def test_record_payload_rejects_ambiguous_or_incompatible_frames(self):
+        schema = api_receipt()
+        event = schema["entries"][1]
+        x = dict(name="value", kind="scalar", type="int", width=4)
+        for fields in [[], [x, x], [dict(x, width=8)], [dict(x, type="char")]]:
+            event.update(payload=["Item"], record_param=fields)
+            with self.assertRaises(ValueError):
+                generate(schema)
+        event.update(record_param=[x], payload=["str"])
+        with self.assertRaises(ValueError):
+            generate(schema)
+
+    def test_record_payload_encodes_typed_lists(self):
+        schema = api_receipt()
+        event = schema["entries"][1]
+        fields = schema["cells"][0]["elements"]["fields"]
+        event.update(payload=["Page"], record_param=[
+            dict(name="rows", kind="list", elem_kind="record", elem_fields=fields),
+            dict(name="labels", kind="list", elem_kind="str", elem_type="str", elem_width=0)])
+        src = generate(schema)
+        self.assertIn('Wire::List(&Wire::Struct', src)
+        self.assertIn('Wire::List(&Wire::Text)', src)
+        self.assertIn('wire.as_ptr() as i64', src)
+
     def test_unbound_root_preserves_init_and_abi_checks(self):
         schema = api_receipt()
         del schema["host"]

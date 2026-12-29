@@ -127,8 +127,10 @@ def assemble(doc, out, package, host=None, *, required_events=None):
         raise ValueError("root source mismatch")
     handlers = checked_handlers(package)
     for name in root["events"]:
-        signature = [KINDS[t] for t in face["messages"][name]]
-        if handlers.get(name, {}).get("payload") != signature:
+        handler = handlers.get(name, {})
+        signature = [KINDS.get(t, t if "record_param" in handler else None)
+                     for t in face["messages"][name]]
+        if None in signature or handler.get("payload") != signature:
             raise ValueError(f"incompatible {name} payload")
     if set(root["events"]) != {k for k in handlers if not k.startswith("St_")}:
         raise ValueError("incomplete public event coverage")

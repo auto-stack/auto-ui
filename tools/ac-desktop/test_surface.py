@@ -22,6 +22,30 @@ class SurfaceTests(unittest.TestCase):
         p.write_text(text, encoding="utf8")
         return p
 
+    def test_record_with_string_member_is_not_a_named_string_action(self):
+        src = self.source("app", """
+type Profile {
+    name Str
+    years int
+}
+widget App {
+    model { var title str = "" }
+    msg { Receive(Profile), Edit(str) }
+    on {
+        .Receive(p) -> { .title = p.name }
+        .Edit(t) -> { .title = t }
+    }
+    view { text .title }
+}
+""")
+        doc = emit_surface(self.tool, self.tmp/"ui.json", [src], "App",
+                           static=True, independent=True)
+        code = doc["widgets"]["App"]["static_root"]["rust"]
+        self.assertIn("Receive(Profile)", code)
+        self.assertNotIn("AppMsg::Receive(a.to_string())", code)
+        self.assertIn("AppMsg::Edit(a.to_string())", code)
+        self.assertEqual(code.count("fn __ac_dispatch("), 1)
+
     def test_layout(self):
         src = self.source("layout", '''
 widget App {
@@ -103,9 +127,10 @@ widget App {
         root = data["widgets"]["App"]["static_root"]
         self.assertEqual(root["declarations"], ["Reserved"])
         self.assertNotIn("Reserved", root["events"])
-        self.assertNotIn('on("Reserved"', root["rust"])
+        self.assertNotIn('__ac_dispatch("Reserved"', root["rust"])
         self.assertEqual(set(root["events"]), {"Init", "Choose"})
-        self.assertIn('on("Choose", &[serde_json::json!(arg0)])',root["rust"])
+        self.assertIn('__ac_dispatch("Choose", &[serde_json::json!(arg0)])', root["rust"])
+        self.assertIn('self.__ac.0.borrow_mut().on(event, args)', root["rust"])
         self.assertNotIn('NotesMsg::',root["rust"])
         self.assertNotIn('as_str().unwrap_or_default().to_string() == 2',root["rust"])
         self.assertIn('font-bold',root["rust"])
@@ -131,7 +156,8 @@ widget App {
                "entries":[{"kind":"handler", "msg":"Step", "payload":[]}],
                "cells":[{"name":"count", "type":"int", "width":4}]}
         code = linked_store.assemble(doc, self.tmp, pkg)
-        self.assertIn('on("Step", &[])', code)
+        self.assertIn('__ac_dispatch("Step", &[])', code)
+        self.assertIn('self.__ac.0.borrow_mut().on(event, args)', code)
         self.assertNotIn("self.store.", code)
         self.assertNotIn("struct None", code)
         doc["native_front"]["store"] = "unexpected"

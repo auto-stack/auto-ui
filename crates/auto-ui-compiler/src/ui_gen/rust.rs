@@ -3086,9 +3086,9 @@ fn collect_local_elems(
                         v.name, msg_type, v.name
                     ));
                 } else if v.payload.len() == 1
-                    && format!("{:?}", v.payload[0])
-                        .to_ascii_lowercase()
-                        .contains("str")
+                    // The named action protocol carries one string. The
+                    // debug name of a record can include string fields.
+                    && self.auto_type_to_rust(&v.payload[0]) == "String"
                 {
                     let input_text = if self.input_variants.contains(&v.name) {
                         "auto_ui_runtime::ui::iced::store_input_text(a); "

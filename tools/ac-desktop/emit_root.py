@@ -34,6 +34,56 @@ def host_binding(receipt):
     return f"unsafe {{\n                crate::{service}::bind(context.0)?;\n            }}"
 
 
+def record_members(elem, key, scalar):
+    extent = elem["record_size"]
+    check(type(extent) is int and 0 < extent <= 1 << 20, f"invalid aggregate size {key}")
+    layout, keys = [], set()
+    for field in elem["fields"]:
+        member = name(field["name"])
+        check(member not in keys, f"duplicate {member}")
+        keys.add(member)
+        if field["kind"] == "str" and field["type"] == "str":
+            field_kind = "Member::Text"
+        else:
+            offset = field["offset"]
+            check(field["kind"] == "scalar" and field["type"] in ("int", "bool", "float", "i64")
+                  and field["width"] == scalar[field["type"]][1]
+                  and type(offset) is int and 0 <= offset <= extent - field["width"],
+                  f"unsupported AC member {member}")
+            field_kind = f'Member::{scalar[field["type"]][0]}({offset})'
+        layout.append(f'("{member}",{field_kind})')
+    check(layout, f"empty record {key}")
+    return ",".join(layout)
+
+
+def wire_schema(fields, leaf=False):
+    check(isinstance(fields, list) and fields, "empty record payload")
+    members, keys = [], set()
+
+    def atom(kind, ty, width):
+        variant = {("scalar", "int", 4): "Int", ("scalar", "i64", 8): "Wide",
+                   ("scalar", "bool", 4): "Bool", ("scalar", "float", 4): "Float",
+                   ("str", "str", 0): "Text"}.get((kind, ty, width))
+        check(variant and type(width) is int, "unsupported record payload member")
+        return "Wire::" + variant
+
+    for field in fields:
+        key = name(field["name"])
+        check(key not in keys, f"duplicate payload member {key}")
+        keys.add(key)
+        if field["kind"] == "list":
+            check(not leaf, "nested list in record payload")
+            if field["elem_kind"] == "record":
+                member = wire_schema(field["elem_fields"], True)
+            else:
+                member = atom(field["elem_kind"], field["elem_type"], field["elem_width"])
+            member = f"Wire::List(&{member})"
+        else:
+            member = atom(field["kind"], field["type"], field["width"])
+        members.append(f'("{key}",{member})')
+    return 'Wire::Struct(&[' + ','.join(members) + '])'
+
+
 def generate(receipt, *, required_events=None):
     header(receipt)
     check(not receipt.get("absent_handlers"), "AC package omitted handlers")
@@ -65,7 +115,17 @@ def generate(receipt, *, required_events=None):
         decl.append(f'#[link_name="{sym}"] fn field{i}(ptr:i64,out:i64,cap:i32,status:i64)->i32;')
         scalar = {"int": ("Integer", 4), "bool": ("Boolean", 4),
                   "float": ("Float", 4), "i64": ("Wide", 8), "Str": ("Text", 16)}
-        if ty in scalar:
+        if "record" in cell or "record_entry" in cell:
+            rec = cell["record"]
+            reader = cell["record_entry"]
+            extent = rec["record_size"]
+            check(ty not in scalar and name(ty) == rec["type"] and cell["width"] == extent
+                  and reader == f"acmod.record.{m[1]}.v1", f"invalid record cell {key}")
+            # The raw cell may contain pointers. Read the serialized export.
+            decl[-1] = f'#[link_name="{reader}"] fn field{i}(ptr:i64,out:i64,cap:i32,status:i64)->i32;'
+            layout = record_members(rec, key, scalar)
+            descriptor = f'Kind::Record({extent},&[{layout}])'
+        elif ty in scalar:
             variant, width = scalar[ty]
             check(cell["width"] == width, f"width mismatch: {key}")
             descriptor = f"Kind::{variant}"
@@ -88,23 +148,8 @@ def generate(receipt, *, required_events=None):
                 cells.append(f'("{key}",field{i},Kind::List(elem{i},Element::{element}))')
                 continue
             check(ty.startswith("[]"), f"untyped record {key}")
-            check(type(extent) is int and 0 < extent <= 1 << 20, f"invalid aggregate size {key}")
-            layout, keys = [], set()
-            for field in elem["fields"]:
-                member = name(field["name"])
-                check(member not in keys, f"duplicate {member}")
-                keys.add(member)
-                if field["kind"] == "str" and field["type"] == "str":
-                    field_kind = "Member::Text"
-                else:
-                    offset = field["offset"]
-                    check(field["kind"] == "scalar" and field["type"] in ("int", "bool", "float", "i64")
-                          and field["width"] == scalar[field["type"]][1]
-                          and type(offset) is int and 0 <= offset <= extent - field["width"],
-                          f"unsupported AC member {member}")
-                    field_kind = f'Member::{scalar[field["type"]][0]}({offset})'
-                layout.append(f'("{member}",{field_kind})')
-            descriptor = f'Kind::Rows(elem{i},{extent},&[{",".join(layout)}])'
+            layout = record_members(elem, key, scalar)
+            descriptor = f'Kind::Rows(elem{i},{extent},&[{layout}])'
         cells.append(f'("{key}",field{i},{descriptor})')
     check(cells, "empty AC state")
     # The observer emits one bit per receipt cell, not per field export.
@@ -133,8 +178,15 @@ def generate(receipt, *, required_events=None):
         check(msg != "Init" or not row["payload"], "Init expects no arguments")
         events.add(msg)
         params, values, setup = ["i64"], ["ptr"], []
+        check("record_param" not in row or len(row["payload"]) == 1, "bad record arity")
         for j, arg in enumerate(row["payload"]):
-            if arg == "str":
+            if "record_param" in row:
+                check(name(arg) not in ("int", "float", "bool", "str"), f"invalid record message {msg}")
+                schema = wire_schema(row["record_param"])
+                params.extend(["i64", "i32"])
+                setup.append(f"let wire=encode_record(&args[0], &{schema})?;")
+                values.extend(["wire.as_ptr() as i64", "wire.len() as i32"])
+            elif arg == "str":
                 params.extend(["i64", "i32"])
                 setup.append(f'let s{j}=args[{j}].as_str().ok_or("{msg}: expected string at {j}")?;')
                 values.extend([f"s{j}.as_ptr() as i64", f'i32::try_from(s{j}.len()).map_err(|_| "string too large")?'])
@@ -161,6 +213,8 @@ def generate(receipt, *, required_events=None):
     if required_events is not None:
         check(required_events <= events, "missing bound AC event")
     template = Path(__file__).with_name("ac_root.rs").read_text(encoding="utf8")
+    if any("record_param" in row for row in receipt["entries"]):
+        template += "\n" + Path(__file__).with_name("record_wire.rs").read_text(encoding="utf8")
     if text_only:
         template = template.replace("ac_rt_context_", "ac_rt_text_context_")
     if "Init" not in events:
