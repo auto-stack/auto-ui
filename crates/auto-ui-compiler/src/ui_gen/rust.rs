@@ -2477,6 +2477,10 @@ fn collect_local_elems(
 
     /// Generate constructor
     fn generate_constructor(&self, widget: &AuraWidget) -> String {
+        self.constructor_with_initial_projection(widget, false)
+    }
+
+    fn constructor_with_initial_projection(&self, widget: &AuraWidget, project_ac: bool) -> String {
         let widget_name = &widget.name;
         let mut code = String::new();
 
@@ -2728,6 +2732,8 @@ fn collect_local_elems(
             let msg_name = self.current_msg_name();
             if sync_init {
                 code.push_str(&format!("        self.on({}::Init);\n", msg_name));
+            } else if project_ac {
+                code.push_str("        self.__ac_sync();\n");
             }
             for (child_name, site) in self.child_instances() {
                 if self.is_persistent_child(child_name, site)

@@ -1,0 +1,87 @@
+use auto_host_runtime::session::CompilerSession;
+use auto_ui_compiler::aura::extract::extract_widget_from_decl;
+use auto_ui_compiler::aura::AuraWidget;
+use auto_ui_compiler::ui_gen::RustGenerator;
+use auto_ui_dialect::{UiCode, UiDialect, UiParser, UiStmt};
+
+fn fixture(handler: &str) -> (RustGenerator, AuraWidget) {
+    RustGenerator::clear_project_caches();
+    let source = r#"
+store Notes {
+    msg { Toggle }
+    model { var enabled bool = true }
+    on { .Toggle -> { .enabled = false } }
+}
+widget Child { view { text "child" } }
+widget App {
+    msg { Toggle }
+    view { Child {} }
+    on {
+        // INIT
+        .Toggle -> { store.Toggle() }
+    }
+}
+"#
+    .replace("// INIT", handler);
+    let session = CompilerSession::ui().with_backend("rust");
+    let mut parser = UiParser::from(source.as_str()).with_session(session);
+    let ast = UiCode(parser.parse_domain(&UiDialect).expect("parse"));
+    let mut gen = RustGenerator::new();
+    let mut app = None;
+    for stmt in ast.domain_stmts() {
+        match stmt {
+            UiStmt::StoreDecl(d) => {
+                gen.prime_store_field_types(d);
+                gen.register_store("store", d.name.as_str());
+            }
+            UiStmt::WidgetDecl(d) if d.name.as_str() == "App" => {
+                app = Some(extract_widget_from_decl(d).expect("extract"));
+            }
+            UiStmt::WidgetDecl(d) => gen.register_ac_child(d),
+            _ => {}
+        }
+    }
+    (gen, app.expect("app"))
+}
+
+#[test]
+fn no_init_projects_once_before_child_setup_without_fabricating_an_event() {
+    let (mut gen, app) = fixture("");
+    let root = gen.ac_linked_root(&app).unwrap();
+    assert_eq!(root["events"], serde_json::json!(["Toggle"]));
+    let code = root["rust"].as_str().unwrap();
+    assert!(!code.contains("::Init"));
+    let init = code
+        .split_once("fn __init_after_sync(&mut self) {")
+        .unwrap()
+        .1
+        .split_once("\n    }")
+        .unwrap()
+        .0;
+    assert_eq!(init.matches("self.__ac_sync();").count(), 1);
+    assert!(init.find("self.__ac_sync();").unwrap() < init.find("Child::new(").unwrap());
+    assert!(!gen.generate_rust(&app).unwrap().contains("__ac_sync"));
+    RustGenerator::clear_store_names();
+    assert!(gen.ac_linked_root(&app).unwrap_err().contains("Store"));
+}
+
+#[test]
+fn explicit_init_remains_a_required_event_and_dispatches_once() {
+    let (mut gen, app) = fixture(".Init -> { store.Toggle() }");
+    let root = gen.ac_linked_root(&app).unwrap();
+    assert_eq!(root["events"], serde_json::json!(["Init", "Toggle"]));
+    let code = root["rust"].as_str().unwrap();
+    let constructor = code.split_once("impl Component for App").unwrap().0;
+    assert_eq!(constructor.matches("self.on(AppMsg::Init);").count(), 1);
+    assert!(!constructor.contains("self.__ac_sync();"));
+    assert_eq!(code.matches("self.__ac_sync();").count(), 2);
+    assert!(!code.contains(".on(\"Init\","));
+}
+
+#[test]
+fn a_misclassified_init_cannot_use_the_no_init_path() {
+    let (mut gen, mut app) = fixture(".Init -> { store.Toggle() }");
+    let init = app.lifecycle.remove(0);
+    app.handlers.insert(".Init".into(), init.payload);
+    assert!(gen.ac_linked_root(&app).unwrap_err().contains("Init"));
+}

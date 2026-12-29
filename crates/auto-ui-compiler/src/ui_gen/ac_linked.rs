@@ -8,10 +8,10 @@ impl RustGenerator {
     pub fn ac_linked_root(&mut self, widget: &AuraWidget) -> Result<Value, String> {
         self.prepare_surface(widget).map_err(|e| e.to_string())?;
         let store = self.canonical_store_name().ok_or("expected a Store")?;
-        if !self.has_init
-            || self.init_api_info.is_some()
+        if self.init_api_info.is_some()
             || widget.setup.is_some()
             || !widget.watchers.is_empty()
+            || (!self.has_init && widget.actions.is_some())
             || self.router_root
             || self.router_page
         {
@@ -21,7 +21,10 @@ impl RustGenerator {
         let name = &widget.name;
         let mut code = self.generate_msg_enum(widget).map_err(|e| e.to_string())?;
         let structure = self.generate_struct(widget);
-        let ctor = self.generate_constructor(widget);
+        // Root::new opens AC state even if the component has no Init event.
+        // Project that state before persistent children read their props.
+        // An explicit Init instead owns the first sync through its event arm.
+        let ctor = self.constructor_with_initial_projection(widget, !self.has_init);
         let prefix = format!("pub struct {name} {{");
         if structure.matches(&prefix).count() != 1 || ctor.matches("Self {").count() < 2 {
             return Err("unknown native component layout".into());
@@ -87,6 +90,9 @@ impl RustGenerator {
                 v.clone(),
                 format!("            {msg}::{v}{pattern} => {{ {call} self.__ac_sync(); }}\n"),
             );
+        }
+        if self.has_init != arms.contains_key("Init") {
+            return Err("inconsistent static Init lifecycle".into());
         }
         let on = self.generate_on_method(widget, &arms);
         for key in arms.keys() {
