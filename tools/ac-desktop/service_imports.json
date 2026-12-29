@@ -1,0 +1,318 @@
+{
+ "Env.get": [
+  1
+ ],
+ "Env.set": [
+  2
+ ],
+ "File.copy": [
+  2
+ ],
+ "File.create_dir": [
+  1
+ ],
+ "File.exists": [
+  1
+ ],
+ "File.is_dir": [
+  1
+ ],
+ "File.read_bytes": [
+  1
+ ],
+ "File.read_text": [
+  1
+ ],
+ "File.read_text_range": [
+  3
+ ],
+ "File.size": [
+  1
+ ],
+ "File.write_bytes": [
+  2
+ ],
+ "File.write_text": [
+  2
+ ],
+ "Hash.file_sha256": [
+  1
+ ],
+ "List.new": [
+  1
+ ],
+ "Regex.replace": [
+  4
+ ],
+ "Regex.test": [
+  2
+ ],
+ "diff_dirs": [
+  2
+ ],
+ "diff_files": [
+  3
+ ],
+ "diff_files_window": [
+  5
+ ],
+ "diff_snapshots": [
+  2
+ ],
+ "env.get": [
+  1
+ ],
+ "env.set": [
+  2
+ ],
+ "fs.b64_inspect": [
+  1
+ ],
+ "fs.canonical": [
+  1
+ ],
+ "fs.copy_recursive": [
+  2
+ ],
+ "fs.create_dir": [
+  1
+ ],
+ "fs.delete": [
+  1
+ ],
+ "fs.dir_names": [
+  1
+ ],
+ "fs.exists": [
+  1
+ ],
+ "fs.file_identity": [
+  1
+ ],
+ "fs.file_size": [
+  1
+ ],
+ "fs.is_dir": [
+  1
+ ],
+ "fs.list_dir": [
+  1
+ ],
+ "fs.metadata": [
+  1
+ ],
+ "fs.mkdir_all": [
+  1
+ ],
+ "fs.mtime": [
+  1
+ ],
+ "fs.read_dir": [
+  1
+ ],
+ "fs.read_file_b64": [
+  1
+ ],
+ "fs.read_text": [
+  1
+ ],
+ "fs.remove_dir": [
+  1
+ ],
+ "fs.remove_dir_all": [
+  1
+ ],
+ "fs.rename": [
+  2
+ ],
+ "fs.size": [
+  1
+ ],
+ "fs.tree": [
+  2
+ ],
+ "fs.versioned_read": [
+  1
+ ],
+ "fs.versioned_write": [
+  4
+ ],
+ "fs.write_b64_exclusive": [
+  2
+ ],
+ "fs.write_text": [
+  2
+ ],
+ "http.get": [
+  1
+ ],
+ "http.last_status": [
+  0
+ ],
+ "http.post_bearer": [
+  3
+ ],
+ "http.post_json": [
+  2
+ ],
+ "http.transfer_download": [
+  3
+ ],
+ "json.as_int": [
+  1
+ ],
+ "json.as_string": [
+  1
+ ],
+ "json.encode": [
+  1
+ ],
+ "json.from_value": [
+  1
+ ],
+ "json.get": [
+  2
+ ],
+ "json.get_at": [
+  2
+ ],
+ "json.len": [
+  1
+ ],
+ "json.parse": [
+  1
+ ],
+ "json.to_value": [
+  1
+ ],
+ "method.body": [
+  1
+ ],
+ "method.byte_len": [
+  1
+ ],
+ "method.char_at": [
+  2
+ ],
+ "method.contains": [
+  2
+ ],
+ "method.ends_with": [
+  2
+ ],
+ "method.find": [
+  2
+ ],
+ "method.is_terminal": [
+  1
+ ],
+ "method.len": [
+  1
+ ],
+ "method.lower": [
+  1
+ ],
+ "method.pop": [
+  1
+ ],
+ "method.push": [
+  2
+ ],
+ "method.replace": [
+  3
+ ],
+ "method.slice": [
+  3
+ ],
+ "method.sort": [
+  1
+ ],
+ "method.split": [
+  2
+ ],
+ "method.starts_with": [
+  2
+ ],
+ "method.str": [
+  1
+ ],
+ "method.sub": [
+  3
+ ],
+ "method.substr": [
+  3
+ ],
+ "method.to_codepoint": [
+  1
+ ],
+ "method.trim": [
+  1
+ ],
+ "op.Add": [
+  2
+ ],
+ "op.Div": [
+  2
+ ],
+ "op.Eq": [
+  2
+ ],
+ "op.Ge": [
+  2
+ ],
+ "op.Gt": [
+  2
+ ],
+ "op.Le": [
+  2
+ ],
+ "op.Lt": [
+  2
+ ],
+ "op.Mul": [
+  2
+ ],
+ "op.Ne": [
+  2
+ ],
+ "op.Neg": [
+  1
+ ],
+ "op.Not": [
+  1
+ ],
+ "op.Rem": [
+  2
+ ],
+ "op.Sub": [
+  2
+ ],
+ "op.field": [
+  2
+ ],
+ "op.index": [
+  2
+ ],
+ "op.set": [
+  3,
+  4
+ ],
+ "str.uuid": [
+  0
+ ],
+ "time.local_clock_json": [
+  0
+ ],
+ "time.local_timestamp": [
+  0
+ ],
+ "time.now_ms": [
+  0
+ ],
+ "time.now_sec": [
+  0
+ ],
+ "time.sleep_ms": [
+  1
+ ]
+}

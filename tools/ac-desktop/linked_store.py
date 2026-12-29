@@ -112,8 +112,12 @@ def projection(cells, bindings, types, mirrors, timer):
     return "\n".join(arms), child
 
 
-def linked_surface(tool, out, inputs, package, host):
-    doc = emit_surface(tool, out/"surface.json", inputs, "App", static=True)
+def linked_surface(tool, out, inputs, package, host=None):
+    doc = emit_surface(tool, out/"surface.json", inputs, "App", static=True, independent=host is None)
+    return assemble(doc, out, package, host)
+
+
+def assemble(doc, out, package, host=None):
     face = doc["widgets"]["App"]
     root = face["static_root"]
     store = root["store"]
@@ -131,6 +135,9 @@ def linked_surface(tool, out, inputs, package, host):
     # Preserve the typed data transfer object. There must be no live native
     # implementation of the Store behind the generated AC view.
     store_open = f"pub struct {store} {{"
+    front = doc["native_front"] if host is None else None
+    if front is not None:
+        host = front["store"]
     if host.count(store_open) != 1:
         raise ValueError("ambiguous native Store")
     fields = host.split(store_open)[1].split("\n}")[0]
@@ -174,6 +181,29 @@ impl App {
     }
 }
 """
+    if front is not None:
+        pre, children, helpers = "", front["children"], front["helpers"]
+        snapshot = front["snapshot"]
+    else:
+        pre, children, helpers, snapshot = split_legacy(host, store)
+    owner, attach, forwarding = child_bridge(
+        store, host, pre + root["rust"] + children + helpers, handlers, child_fields)
+    if owner:
+        component = component.replace("// @attach@", attach)
+        component = re.sub(
+            r"(?m)^( +)self\.store = (?:self\.\w+\.store\.clone\(\)|__child\.store);$",
+            r"\g<0>\n\1if self.__ac.1 != Some(self.__ac.0.borrow().version()) { self.__ac_sync(); }",
+            component)
+    (out/"root.rs").write_text(component, encoding="utf8")
+    model = f"#[derive(Clone, Debug, Default)]\n{store_open}{owner}{fields}\n}}\nimpl {store} {{ fn new() -> Self {{ Self::default() }} }}\n"
+    model += "impl " + store + " {\n" + snapshot + "\n}\n"
+    source = pre + component + "\n" + children + model + forwarding + helpers
+    if f"impl Component for {store}" in source:
+        raise ValueError("residual Rust Store logic")
+    return source
+
+
+def split_legacy(host, store):
     a = host.index("#[derive(Clone, Debug, PartialEq)]\npub enum AppMsg {")
     b = host.index("// Auto-generated from Auto language", a)
     helper = host.find("#[allow(unused)]\nfn ", a, b)
@@ -186,22 +216,6 @@ impl App {
     j = host.index("#[allow(unused)]\nfn ", host.index(f"impl Component for {store}"))
     if not a < b <= i < j or host[i:j].count("impl Component for ") != 1:
         raise ValueError("expected an isolated Store")
-    owner, attach, forwarding = child_bridge(
-        store, host, host[:a] + root["rust"] + host[b:i] + host[j:], handlers, child_fields)
-    if owner:
-        component = component.replace("// @attach@", attach)
-        # Complete a child projection before routing callbacks. No RefCell
-        # borrow may survive into __ac_sync or a navigation callback.
-        component = re.sub(
-            r"(?m)^( +)self\.store = (?:self\.\w+\.store\.clone\(\)|__child\.store);$",
-            r"\g<0>\n\1if self.__ac.1 != Some(self.__ac.0.borrow().version()) { self.__ac_sync(); }",
-            component)
-    (out/"root.rs").write_text(component, encoding="utf8")
-    model = f"#[derive(Clone, Debug, Default)]\n{store_open}{owner}{fields}\n}}\nimpl {store} {{ fn new() -> Self {{ Self::default() }} }}\n"
     begin = host.index("    fn state_snapshot(&self)", host.index(f"impl Component for {store}"))
     end = host.index("\n    }", begin) + len("\n    }")
-    model += "impl " + store + " {\n" + host[begin:end] + "\n}\n"
-    source = host[:a] + component + "\n" + host[b:i] + model + forwarding + host[j:]
-    if f"impl Component for {store}" in source:
-        raise ValueError("residual Rust Store logic")
-    return source
+    return host[:a], host[b:i], host[j:], host[begin:end]

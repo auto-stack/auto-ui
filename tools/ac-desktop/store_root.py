@@ -11,10 +11,11 @@ from pathlib import Path
 import subprocess
 
 
-def emit_surface(tool, path, inputs, root=None, *, allow_native=False, local_names=None, static=False):
+def emit_surface(tool, path, inputs, root=None, *, allow_native=False, local_names=None, static=False, independent=False):
     env = dict(os.environ, RUST_MIN_STACK="33554432")
     env.pop("AC_STORE_ROOT", None)
     env["AC_LINK_STATIC"] = "1" if static else "0"
+    env["AC_HOST_FRONT"] = "1" if independent else "0"
     env.pop("AC_STORE_LOCAL_NAMES", None)
     if local_names:
         env["AC_STORE_LOCAL_NAMES"] = json.dumps(local_names)

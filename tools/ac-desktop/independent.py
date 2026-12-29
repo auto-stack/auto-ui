@@ -1,0 +1,226 @@
+"""Link a static AC root and native service object to the AutoUI desktop SDK."""
+from pathlib import Path
+import json
+import re
+import shutil
+import editor_service
+import emit_root
+import linked_store
+import service_link
+
+HERE = Path(__file__).resolve().parent
+
+
+def entry(pac):
+    def value(key, default):
+        m = re.search(rf'^{key}:\s*"([^"]+)"', pac, re.M)
+        return m[1] if m else default
+    title = value("title_zh", value("title", value("name", "AutoUI")))
+    window = value("window", "")
+    settings = {"AUTO_VM_TITLE": title, "ICED_BACKEND": "tiny-skia"}
+    if window:
+        settings["AUTO_VM_WINDOW"] = window
+    setup = '\n'.join(f'if std::env::var_os("{k}").is_none() {{ std::env::set_var("{k}", {json.dumps(v,ensure_ascii=False)}); }}'
+                      for k, v in settings.items())
+    return """
+fn install_generated_ui_host() {
+    auto_host_runtime::set_ui_host_install_hook(auto_ui_runtime::install_ui_host_capabilities);
+    auto_ui_runtime::install_ui_host_capabilities();
+}
+fn main() -> auto_ui_runtime::ui::AppResult<()> {
+    install_generated_ui_host();
+""" + setup + """
+    auto_ui_runtime::ui::iced::run_app::<App>()
+}
+"""
+
+
+def calendar_desktop(source, project, version):
+    """Match the desktop presentation and switches in Calendar's build-native.py.
+
+    Its adapt() also rewrites A2R backend code and explicitly requires api_impl.
+    Keep only the desktop presentation contract here. AC supplies the repository.
+    """
+    source = source.replace('format!("{}", wd)', 'wd.as_str().unwrap_or_default().to_owned()')
+    source = source.replace(r'format!("{}\n{}", "●".to_string()', 'format!("{}  {}", "●".to_string()')
+    source = source.replace('w-full min-h-screen bg-muted/30 text-foreground',
+                            'w-full min-h-screen bg-background text-foreground')
+    source = source.replace('border-primary bg-primary/5 rounded-lg items-stretch',
+                            'border-primary bg-accent rounded-lg items-stretch')
+    source = source.replace('self.store.wi_error.clone()',
+                            'if self.store.wi_error.contains("WORK_ITEMS_FP_CRED") { '
+                            '"请先连接 AutoTodo 行动项服务".to_owned() } else { self.store.wi_error.clone() }')
+    setup = '    install_generated_ui_host();'
+    source = source.replace(setup, setup + """
+    if std::env::args().any(|arg| arg == "--self-check") { return calendar_self_check(); }
+    if std::env::args().any(|arg| arg == "--version") { println!("{}", """ +
+                            json.dumps('AutoCalendar ' + version) + """); return Ok(()); }
+""")
+    return source + '\n' + (project/'scripts/native-smoke.rs').read_text('utf-8-sig')
+
+
+def link(surface, manifest, obj, project, inputs, out):
+    out.mkdir(parents=True, exist_ok=True)
+    package = json.loads(manifest.read_bytes())
+    source = linked_store.linked_surface(surface, out, inputs, package)
+    root = emit_root.generate(package)
+    services = package.get('host_services', [])
+    calendar = 'crate::calendar_host::bind' in root
+    http = any(item['symbol'].startswith('auto.http.') for item in services)
+    modules = ''
+    if http:
+        if obj is None:
+            raise ValueError('the desktop component imports a service, but no object was supplied')
+        modules = service_link.stage(obj, project/'src/back', out, package, calendar)
+    elif obj is not None:
+        raise ValueError('unexpected service object for an application without API imports')
+    (out/'ac_root.rs').write_text(root, 'utf8')
+    args = emit_root.link_args(package, manifest.parent, out/'link.rsp')
+    if services and not calendar:
+        (out/'editor_host.rs').write_text(editor_service.adapter(package), 'utf8')
+        modules += 'mod editor_host;\n'
+        if 'mod __native_editor_ops {' not in source:
+            ui = HERE.parents[1]/'crates/auto-ui-compiler/src/ui_gen'
+            source += '\nmod __native_editor_ops {\n' + '\n'.join(
+                (ui/f'editor_{name}.rs').read_text('utf8') for name in ('bridge','anchor','outline')) + '\n}\n'
+        if package['host']['table_abi'] == 'ac.host.table/10':
+            shutil.copyfile(HERE/'editor_desktop_ops.rs', out/'desktop_ops.rs')
+            modules += '#[path="desktop_ops.rs"] mod __ac_desktop_ops;\n'
+    prelude = """use auto_ui_runtime::ui::{Component, View};
+mod ac_root;
+"""
+    result = prelude + modules + source + entry((project/'pac.at').read_text('utf8'))
+    if calendar:
+        result = calendar_desktop(result, project, package['build']['version'])
+    if http:
+        args.append('-Clink-arg=' + str(obj))
+    return result, args
+
+
+def sources(workspace, app):
+    project = workspace / ('auto-' + app)
+    if app == 'edit':
+        project = project / 'specs/auto-edit'
+    files = sorted((project / 'src/front').rglob('*.at'))
+    theme = None if app == 'edit' else project / 'vendor/themes/themes.at'
+    packages = {}
+    tree = workspace / 'auto-lang/packages/blueprints/navigation/filetree'
+    if app == 'calendar':
+        todo = workspace / 'auto-todo/src/front/components'
+        files.append(todo / 'fp_schedule_tasks_panel.at')
+        packages.update(workitemsfp=todo, stylekit=project / 'vendor/stylekit/src/front')
+    else:
+        if app == 'edit':
+            components = workspace / 'auto-ui/packages'
+            for name in ('file-dialog', 'command-palette', 'pagination'):
+                packages[name.replace('-', '_')] = components / name
+            files.extend(components / p for p in (
+                'file-dialog/file_dialog.at', 'command-palette/command_palette.at',
+                'command-palette/palette_data.at', 'command-palette/palette_search.at',
+                'pagination/pagination_control.at'))
+        else:
+            files.extend(tree / p for p in ('tree_util.at', 'tree_icon.at'))
+        packages['bps.navigation.filetree'] = tree
+    return project, files, packages, theme
+
+
+def flags(opts):
+    deps = opts.sdk / 'deps'
+    args = ['rustc', '--edition=2021', '--crate-name', 'auto_' + opts.app,
+            '--cfg', 'feature="ui-iced"', '-Awarnings', '--error-format=short',
+            '-Ldependency=' + str(deps), '-Ldependency=' + str(opts.runtime),
+            '-Ldependency=' + str(opts.autodown.parent)]
+    libs = {'auto_ui_runtime': opts.runtime / 'libauto_ui_runtime.rlib',
+            'auto_host_runtime': opts.host, 'autodown_core': opts.autodown}
+    for name in ('serde_json', 'serde', 'auto_val'):
+        (libs[name],) = deps.glob('lib' + name + '-*.rlib')
+    for name, path in libs.items():
+        args.extend(['--extern', name + '=' + str(path.resolve(strict=True))])
+    args += ['-Clinker=rust-lld.exe', '-Copt-level=s', '-Cstrip=symbols', '-Ccodegen-units=8',
+             '-Cembed-bitcode=no', '-Clink-arg=/STACK:268435456', '-Clink-arg=/DEBUG:NONE',
+             '-Clink-arg=/OPT:REF', '-Clink-arg=/OPT:ICF', '-Clink-arg=/SUBSYSTEM:WINDOWS',
+             '-Clink-arg=/ENTRY:mainCRTStartup', '-Clink-arg=' + str(opts.resource)]
+    native = {p.parent for p in (opts.sdk / 'build').glob('*/out/**/*.lib')}
+    import os
+    cargo = Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo'))
+    native.update(p.parent for p in cargo.glob('registry/src/*/windows_x86_64_msvc-*/lib/windows.*.lib'))
+    return args + ['-Lnative=' + str(p) for p in sorted(native)]
+
+
+def build(opts):
+    import os
+    import subprocess
+    import time
+    started = time.perf_counter()
+    out = opts.out
+    project, paths, packages, theme = sources(opts.workspace, opts.app)
+    if out.is_relative_to(project):
+        raise ValueError('the output directory must be outside the application')
+    out.mkdir(parents=True, exist_ok=False)
+    env = dict(os.environ, CARGO_NET_OFFLINE='true', TEMP=str(out), TMP=str(out),
+               RUST_MIN_STACK=str(128 << 20), CARGO_MANIFEST_DIR=str(project))
+    pac = project / 'pac.at'
+    version = re.search(r'^version:\s*"([^"]+)"', pac.read_text('utf8'), re.M)[1]
+    env['CARGO_PKG_VERSION'] = version
+
+    def hashes():
+        files = {pac, *paths, *(project / 'src/back').glob('*.at')}
+        if opts.app == 'calendar':
+            files.add(project / 'scripts/native-smoke.rs')
+        for folder in packages.values():
+            files.update(folder.rglob('*.at'))
+        if theme:
+            files.add(theme)
+        return {str(p): service_link.digest(p) for p in sorted(files)}
+
+    inputs = hashes()
+    command = [opts.ac_native, 'build-package', project / 'src/front', '--entry', 'app::app',
+               '--version', version, '--release', '--static', '--output', out / 'package']
+    for name in ('ac_text_runtime.lib', 'ace_collections_runtime.lib'):
+        command += ['--support-lib', opts.support / name]
+    if theme:
+        command += ['--theme', theme]
+    for name, path in packages.items():
+        command += ['--package', name + '=' + str(path)]
+    command += ['--back-api', project / 'src/back/api.at']
+    times = {}
+
+    def run(name, cmd):
+        t = time.perf_counter()
+        (out / (name + '.json')).write_text(json.dumps(list(map(str, cmd)), indent=2), 'utf8')
+        subprocess.run(cmd, env=env, cwd=out, check=True)
+        times[name] = time.perf_counter() - t
+
+    run('components', command)
+    manifest = out / 'package/app.acstatic.json'
+    pkg = json.loads(manifest.read_bytes())
+    if any(m['source_sha256'] not in inputs.values() for m in pkg['modules']):
+        raise ValueError('untracked source in static component package')
+    obj = None
+    if any(s['symbol'].startswith('auto.http.') for s in pkg.get('host_services', [])):
+        run('services', [opts.ac_services, project / 'src/back', out / 'back'])
+        obj = out / 'back.obj'
+    t = time.perf_counter()
+    source, extra = link(opts.ac_surface, manifest, obj, project, paths, out)
+    code = out / 'desktop.rs'
+    code.write_text(source, 'utf8')
+    times['ui'] = time.perf_counter() - t
+    if inputs != hashes():
+        raise ValueError('application inputs changed during build')
+    exe = out / ('auto-' + opts.app + '.exe')
+    run('link', flags(opts) + extra + [code, '-o', exe])
+    times['total'] = time.perf_counter() - started
+    report = dict(app=opts.app, version=version, profile='release', inputs=inputs,
+                  seconds=times, sha256=service_link.digest(exe), bytes=exe.stat().st_size)
+    (out / 'build.json').write_text(json.dumps(report, indent=2), 'utf8')
+    print(exe, times)
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('app', choices=('calendar', 'edit', 'jade'))
+    for opt in ('workspace', 'ac-native', 'ac-services', 'ac-surface', 'support',
+                'sdk', 'runtime', 'host', 'autodown', 'resource', 'out'):
+        parser.add_argument('--' + opt, type=lambda x: Path(x).resolve(), required=True)
+    build(parser.parse_args())

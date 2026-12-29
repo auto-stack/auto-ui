@@ -306,3 +306,41 @@ the same linker response and editor SDK as the other linked probe. Run
 from a fresh temporary directory. It checks Unicode file creation, update,
 readback, registered editor text, second-root isolation and rejected
 external or wrong-method requests.
+
+## Independent Calendar, Edit and Jade builds
+
+Build `ac-native` and `ac-services` from the matching `ace-native` release,
+then build `ac-surface` from `auto-ui-compiler`. The Windows x64 desktop SDK
+uses `auto-native-std`. The registry portion of `auto-generation-core`
+can be built without web generation. Use matching AutoUI, language, host,
+editor and AutoDown libraries built with the same Rust toolchain.
+
+Run in this directory. Supply a precompiled x64 icon/version resource for
+the chosen app. The output directory must be fresh. The workspace contains
+sibling application checkouts and their imported packages.
+
+```powershell
+python -B independent.py calendar --workspace $workspace `
+    --ac-native $native --ac-services $services --ac-surface $surface `
+    --support $staticLibDir --sdk $cargoReleaseDir --runtime $uiLibDir `
+    --host $hostRlib --autodown $autoDownRlib --resource $appRes --out $output
+```
+
+The other profiles are `edit` and `jade`. The build records source hashes,
+timings, tool arguments and executable hash under the output directory.
+Only the resulting EXE is needed for the desktop checks. Calendar accepts
+`--self-check` and uses a temporary data root for that check.
+
+AC emits native App and Store objects plus a native service object. AutoUI
+generates typed controls, child components and frontend helpers from its
+own parsed declarations. The host is compiled with rustc. Each local
+request calls a statically linked endpoint with its own value stack.
+The service ABI checks object and source hashes, supported operations,
+arities, and route signatures. A new operation needs an implementation
+and an import declaration. This service path currently covers the three
+tested trees with flat back modules and synchronous GET/POST contracts.
+Arbitrary async services and other targets require additional coverage.
+Older adapter paths are retained for compatibility.
+
+Set `AC_SURFACE_BIN` and `AC_BRIDGE_BIN` and run
+`python -B -m unittest discover` for the offline desktop suite.

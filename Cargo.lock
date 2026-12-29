@@ -6,18 +6,7 @@ version = 4
 name = "a2r-std"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "futures",
- "getrandom 0.2.17",
- "redis",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sysinfo",
- "tokio",
- "zip",
+ "auto-native-std",
 ]
 
 [[package]]
@@ -1179,12 +1168,12 @@ dependencies = [
 name = "auto-host-runtime"
 version = "0.1.0"
 dependencies = [
- "a2r-std",
  "auto-ace-session",
  "auto-atom",
  "auto-bindgen",
  "auto-diagnostics",
  "auto-media-core",
+ "auto-native-std",
  "auto-terminal-core",
  "auto-text-core",
  "auto-val",
@@ -1275,6 +1264,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-native-std"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "getrandom 0.2.17",
+ "redis",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tokio",
+ "zip",
+]
+
+[[package]]
 name = "auto-parser-core"
 version = "0.1.0"
 dependencies = [
@@ -1302,10 +1309,10 @@ dependencies = [
 name = "auto-stdlib-assembly"
 version = "0.1.0"
 dependencies = [
- "a2r-std",
  "ace-semantics-contract",
  "auto-diagnostics",
  "auto-host-runtime",
+ "auto-native-std",
  "auto-val",
  "dirs 6.0.0",
  "miette",
@@ -1390,7 +1397,6 @@ dependencies = [
 name = "auto-ui-runtime"
 version = "0.2.0"
 dependencies = [
- "a2r-std",
  "accesskit",
  "accesskit_windows",
  "ace-a2x-core",
@@ -1415,6 +1421,7 @@ dependencies = [
  "auto-host-runtime",
  "auto-lang-ace-host",
  "auto-media-core",
+ "auto-native-std",
  "auto-parser-core",
  "auto-project-model",
  "auto-terminal-core",

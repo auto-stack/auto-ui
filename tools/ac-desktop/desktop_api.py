@@ -99,6 +99,10 @@ def adapter(api: str, native: str) -> str:
         service = 1 if method == "GET" else 3
         arms.append(f'        ({service}, "{path}") => {{\n' +
                     "".join(f"            {line}\n" for line in lines) + "        },\n")
+    return dispatcher(arms)
+
+
+def dispatcher(arms):
     return """const UNSUPPORTED: i32 = -1102;
 const DENIED: i32 = -1103;
 const FAILURE: i32 = -1107;
