@@ -135,6 +135,7 @@ fn is_outer_int_cast(expr: &str) -> bool {
 pub struct RustGenerator {
     /// Current widget name
     current_widget: Option<String>,
+    timers: native_timers::Schedule,
 
     /// PLAN-627: 当前 widget 的 `#[api]` 函数名清单（use back.api 两形态
     /// 抽取）——限定名调用 `api.X(...)` 的改写门（head 方法名 ∈ 此清单
@@ -512,6 +513,7 @@ impl RustGenerator {
     pub fn new() -> Self {
         Self {
             current_widget: None,
+            timers: Default::default(),
             api_imports: Vec::new(),
             message_variants: Vec::new(),
             needs_imports: true,
@@ -1625,6 +1627,7 @@ fn collect_local_elems(
 
     /// Reset state for new widget
     fn reset(&mut self) {
+        self.timers = Default::default();
         self.message_variants.clear();
         self.input_fields.clear();
         self.code_editor_sources.clear();
@@ -2216,6 +2219,7 @@ fn collect_local_elems(
         // Reserve names after explicit and inferred parent messages are complete.
         self.ensure_child_store_aliases(widget);
         self.assign_repeated_child_names();
+        self.timers = self.timer_schedule(widget)?;
         Ok(code)
     }
 
@@ -2266,7 +2270,7 @@ fn collect_local_elems(
         code.push_str("#[derive(Clone, Debug, PartialEq)]\n");
         code.push_str(&format!("pub enum {} {{\n", msg_name));
         code.push_str(&self.rich_messages(widget, false));
-        if self.pumps_desktop() { code.push_str("    __DesktopPulse,\n"); }
+        if self.timers.has_pulse() { code.push_str("    __DesktopPulse,\n"); }
 
         for variant in &self.message_variants {
             if !variant.payload.is_empty() {
@@ -3020,29 +3024,8 @@ fn collect_local_elems(
             code.push_str(&snapshot);
         }
 
-        // Plan 407: tick_msg() + tick_interval_ms() — for run_app subscription.
-        // Plan 051 C7: the standalone Rust/Iced runner has one generic
-        // periodic subscription, so expose the first `timer { ... }` entry
-        // through that hook. Desktop/VM mode supports all entries via its
-        // dynamic timer registry; this keeps the Rust path useful for the
-        // common single-settle-timer case without changing Component's API.
-        // A declared `var interval` is the primary Tick channel. `timer { }`
-        // entries ride the extra_timers hook below while that primary exists;
-        // keeping the historical first-timer fallback when it does not.
-        let has_widget_tick = widget.tick_interval.is_some();
-        let periodic_timer = if self.pumps_desktop() {
-            Some((50u32, "__DesktopPulse"))
-        } else if has_widget_tick {
-            None
-        } else {
-            widget.timers.first().map(|timer| {
-                let interval = u32::try_from(timer.every_ms).unwrap_or(u32::MAX);
-                (interval, timer.event.as_str())
-            })
-        };
-        if let Some((interval, event)) =
-            widget.tick_interval.map(|interval| (interval, "Tick")).or(periodic_timer)
-        {
+        let has_widget_tick = widget.tick_interval.is_some() && !self.timers.has_pulse();
+        if let Some((interval, event)) = self.timers.subscription() {
             let msg_name = self.current_msg_name();
             code.push_str(&format!(
                 "    fn tick_interval_ms(&self) -> Option<u32> {{ Some({}) }}\n",
@@ -3839,7 +3822,7 @@ fn collect_local_elems(
                 ));
             }
 
-            code.push_str(&self.desktop_heartbeat(widget));
+            code.push_str(&self.desktop_heartbeat());
                     self.forward_child_messages(widget, &msg_name, &mut code);
 
             // Wildcard arm must come AFTER all named arms (including child forwarding).
@@ -28136,3 +28119,5 @@ pub mod editor_ops;
 mod editor_lossless_codegen;
 #[path = "ac_dialog.rs"]
 mod ac_dialog;
+#[path = "native_timers.rs"]
+mod native_timers;

@@ -58,8 +58,6 @@ impl RustGenerator {
             || widget.setup.is_some()
             || self.init_api_info.is_some()
             || !widget.watchers.is_empty()
-            || widget.timers.len() > 1
-            || widget.timers.iter().any(|t| t.when.is_some())
         {
             return Err("unsupported store-root lifecycle".into());
         }

@@ -14,7 +14,6 @@ impl RustGenerator {
             || !widget.watchers.is_empty()
             || self.router_root
             || self.router_page
-            || widget.timers.iter().any(|t| t.when.is_some())
         {
             return Err("unsupported static component lifecycle".into());
         }
