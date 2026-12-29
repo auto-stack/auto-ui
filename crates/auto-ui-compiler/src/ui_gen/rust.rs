@@ -401,6 +401,8 @@ thread_local! {
     /// PLAN-052：组件名 → 是否声明 Init 处理器（路由页切页重放 Init 门）。
     pub static WIDGET_HAS_INIT: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
+    static STATIC_ROUTE_PAGES: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
     /// PLAN-052：store 型名 → 声明消息名集——多处 store 调用归属解析
     /// （`store.SetToken` 在 AuthStore 无变体时回落到声明它的 ArticleStore）。
     pub static STORE_VARIANTS: std::cell::RefCell<
@@ -590,6 +592,7 @@ impl RustGenerator {
         WIDGET_CANONICAL_STORE.with(|x| x.borrow_mut().clear());
         WIDGET_STORES.with(|x| x.borrow_mut().clear());
         WIDGET_HAS_INIT.with(|x| x.borrow_mut().clear());
+        STATIC_ROUTE_PAGES.with(|x| x.borrow_mut().clear());
         STORE_VARIANTS.with(|x| x.borrow_mut().clear());
         CHILD_PROP_RUST_TYPES.with(|x| x.borrow_mut().clear());
         CHILD_MSG_TYPES.with(|x| x.borrow_mut().clear());
@@ -1965,7 +1968,9 @@ fn collect_local_elems(
         // PLAN-039 T-14（组件传型）：自注册 Msg 型（无 msg 块且无子件
         // → "()"；有子件 → {}Msg——与 msg_type 的 child gate 同口径）。
         {
-            let msg_ty = if widget.messages.is_empty() && widget_has_children(widget) {
+            let msg_ty = if STATIC_ROUTE_PAGES.with(|s| s.borrow().contains(&widget.name))
+                || widget.messages.is_empty() && widget_has_children(widget)
+            {
                 format!("{}Msg", widget.name)
             } else if widget.messages.is_empty() {
                 "()".to_string()
@@ -2002,6 +2007,7 @@ fn collect_local_elems(
             Some(rb)
                 if rb.routes.len() == 1
                     && rb.routes[0].path == "/"
+                    && !STATIC_ROUTE_PAGES.with(|s| s.borrow().contains(&rb.routes[0].module))
                     && rb.routes[0].params.is_empty() =>
             {
                 let module = route_child_name(&rb.routes[0]);
@@ -2034,7 +2040,8 @@ fn collect_local_elems(
             }
         };
         // PLAN-052：页面件判定——handler 内引用 `router.*`（push/param）。
-        self.router_page = widget.handlers.iter().any(|(_, payload)| match payload {
+        self.router_page = STATIC_ROUTE_PAGES.with(|s| s.borrow().contains(&widget.name))
+            || widget.handlers.iter().any(|(_, payload)| match payload {
             LogicPayload::AstStmts(stmts) => stmts_use_router(stmts),
             _ => false,
         });
@@ -2227,7 +2234,7 @@ fn collect_local_elems(
     pub fn generate_rust(&mut self, widget: &AuraWidget) -> GenResult<String> {
         let mut code = self.prepare_surface(widget)?;
         // Message enum (includes wrapper variants for child components + Init lifecycle)
-        if !self.message_variants.is_empty() || !self.child_components.is_empty() {
+        if !self.message_variants.is_empty() || !self.child_components.is_empty() || self.router_page {
             code.push_str(&self.generate_msg_enum(widget)?);
             code.push('\n');
         }
@@ -2439,6 +2446,7 @@ fn collect_local_elems(
         // 导航请求——点击/推送后由父 App 消费）。
         if self.router_root {
             code.push_str("    pub __route: String,\n");
+            code.push_str("    __route_history: Vec<String>,\n");
             code.push_str(
                 "    pub __route_params: std::collections::HashMap<String, String>,\n",
             );
@@ -2629,7 +2637,11 @@ fn collect_local_elems(
                     // L3: persistent instance — placeholder init via Default.
                     // Real props are applied post-construct below.
                     let field = Self::child_instance_field(child_name, site);
-                    if !own_names.contains(&field) {
+                    if self.static_route_child(child_name) {
+                        code.push_str(&format!(
+                            "            {field}: {child_name}::__new_uninit(),\n"
+                        ));
+                    } else if !own_names.contains(&field) {
                         code.push_str(&format!(
                             "            {}: {}::default(),\n",
                             field, child_name
@@ -2713,7 +2725,7 @@ fn collect_local_elems(
         }
         // PLAN-052：路由态初值（根："/" 起始；页面件：空参数/无请求）。
         if self.router_root {
-            code.push_str("            __route: \"/\".to_string(),\n");
+            code.push_str("            __route: String::new(),\n            __route_history: Vec::new(),\n");
             code.push_str(
                 "            __route_params: std::collections::HashMap::new(),\n",
             );
@@ -2746,6 +2758,9 @@ fn collect_local_elems(
                 {
                     let field = Self::child_instance_field(child_name, site);
                     let constructor_args = site.map_or("", |site| site.constructor_args.as_str());
+                    if self.static_route_child(child_name) {
+                        continue;
+                    }
                     let stmt = format!("self.{} = {}::new({});", field, child_name, constructor_args);
                     if let Some(collection) = first_indexed_collection(constructor_args) {
                         code.push_str(&format!(
@@ -2768,7 +2783,7 @@ fn collect_local_elems(
                         .unwrap_or_else(|| "/".to_string()),
                     _ => "/".to_string(),
                 };
-                code.push_str(&format!("        self.__apply_route({:?});\n", first));
+                code.push_str(&format!("        if self.__route.is_empty() {{ self.__apply_route({:?}); }}\n", first));
             }
             code.push_str("    }\n");
             if has_keyed_persistent {
@@ -2933,7 +2948,7 @@ fn collect_local_elems(
         code.push_str(&format!("impl Component for {} {{\n", widget_name));
 
         // Message type
-        let msg_type = if !self.message_variants.is_empty()
+        let msg_type = if !self.message_variants.is_empty() || self.router_page
             // PLAN-039 T-14（组件传型）：child_components 非空时 msg enum
             // 已发（包装变体在）——type Msg 对齐 enum，子 view 的
             // map_msg 包装链才闭合（CardFace 无 msg 块但有 CardSuit/
@@ -3287,6 +3302,12 @@ fn collect_local_elems(
     /// Generate on() method implementation
     /// PLAN-052：多路由根的路由应用方法（固有 impl）——匹配路径 → 当前
     /// 路由态/参数表 + 目标页参数与 store 同步 + 重放页 Init。
+    fn static_route_child(&self, name: &str) -> bool {
+        STATIC_ROUTE_PAGES.with(|s| s.borrow().contains(name))
+            && matches!(&self.outlet_route, OutletRoute::Multi(routes)
+                if routes.iter().any(|r| r.module == name))
+    }
+
     fn generate_apply_route_method(&self) -> String {
         let widget = self.current_widget.clone().unwrap_or_default();
         let mut arms = String::new();
@@ -3308,7 +3329,19 @@ fn collect_local_elems(
                         field, child_alias, parent_alias
                     ));
                 }
-                if msg_ty != "()" && has_init {
+                if self.static_route_child(&child) {
+                    // Do not run Init on inactive pages, or before the
+                    // destination params and the parent Store are installed.
+                    body.push_str(&format!("            self.{field}.__init_after_sync();\n"));
+                    for (child_alias, parent_alias) in &pairs {
+                        body.push_str(&format!(
+                            "            self.{parent_alias} = self.{field}.{child_alias}.clone();\n"
+                        ));
+                    }
+                    body.push_str(&format!(
+                        "            if let Some(path) = self.{field}.__nav_request.take() {{ self.__apply_route(&path); }}\n"
+                    ));
+                } else if msg_ty != "()" && has_init {
                     body.push_str(&format!(
                         "            self.on({}::{}({}::Init));\n",
                         self.current_msg_name(), child, msg_ty
@@ -3321,7 +3354,7 @@ fn collect_local_elems(
             }
         }
         format!(
-            "impl {widget} {{\n    /// PLAN-052：应用路由——匹配路径 → 当前路由态/参数表 + 目标页参数\\n    /// 与 store 同步 + 重放页 Init。\n    pub fn __apply_route(&mut self, __path: &str) {{\n        if let Some((_pat, __page, __params)) = __route_match(__ROUTES, __path) {{\n            self.__route = __path.to_string();\n            self.__route_params = __params;\n            match __page {{\n{arms}                _ => {{}}\n            }}\n        }} else {{\n            self.__route = __path.to_string();\n            self.__route_params.clear();\n        }}\n    }}\n}}\n",
+            "impl {widget} {{\n    /// PLAN-052：应用路由——匹配路径 → 当前路由态/参数表 + 目标页参数\\n    /// 与 store 同步 + 重放页 Init。\n    pub fn __apply_route(&mut self, __path: &str) {{\n        if !self.__route.is_empty() && self.__route != __path {{ self.__route_history.push(std::mem::take(&mut self.__route)); }}\n        if let Some((_pat, __page, __params)) = __route_match(__ROUTES, __path) {{\n            self.__route = __path.to_string();\n            self.__route_params = __params;\n            match __page {{\n{arms}                _ => {{}}\n            }}\n        }} else {{\n            self.__route = __path.to_string();\n            self.__route_params.clear();\n        }}\n    }}\n}}\n",
             widget = widget,
             arms = arms
         )
@@ -3337,7 +3370,7 @@ fn collect_local_elems(
 
         code.push_str("    fn on(&mut self, msg: Self::Msg) {\n");
 
-        if !self.message_variants.is_empty() {
+        if !self.message_variants.is_empty() || self.router_root || self.router_page {
             code.push_str("        match msg {\n");
 
             // PLAN-052：路由导航变体——根直接应用；页面件落 __nav_request
@@ -3934,7 +3967,9 @@ fn collect_local_elems(
                         ));
                     }
                     // PLAN-052：路由页导航请求 → 根路由态。
-                    if self.router_root {
+                    if matches!(&self.outlet_route, OutletRoute::Multi(routes)
+                        if routes.iter().any(|route| route.module == child_name))
+                    {
                         code.push_str(&format!(
                             "                if let Some(__p) = self.{}.__nav_request.take() {{ self.__apply_route(&__p); }}\n",
                             field_name

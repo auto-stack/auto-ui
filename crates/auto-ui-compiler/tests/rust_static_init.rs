@@ -39,6 +39,7 @@ fn parse_fixture(source: &str) -> (RustGenerator, AuraWidget) {
                 gen.register_store("store", d.name.as_str());
             }
             UiStmt::WidgetDecl(d) if d.name.as_str() == "App" => {
+                gen.register_ac_child(d);
                 app = Some(extract_widget_from_decl(d).expect("extract"));
             }
             UiStmt::WidgetDecl(d) => gen.register_ac_child(d),
@@ -46,6 +47,45 @@ fn parse_fixture(source: &str) -> (RustGenerator, AuraWidget) {
         }
     }
     (gen, app.expect("app"))
+}
+
+#[test]
+fn static_routes_activate_the_destination_only_and_consume_ac_navigation() {
+    let (mut gen, app) = parse_fixture(r#"
+store Notes {
+    msg { Toggle }
+    model { var enabled bool = true }
+    on { .Toggle -> { .enabled = false } }
+}
+widget home { view { text "home" } }
+widget detail {
+    model { var ready bool = false }
+    view { text "detail" }
+    on { .Init -> { .ready = true } }
+}
+widget App {
+    routes {
+        "/" -> use home
+        "/detail/:id" -> use detail
+    }
+    view { outlet }
+}
+"#);
+    let face = gen.ac_surface(&app).unwrap();
+    assert!(face["prelude"].as_str().unwrap().contains("fn __route_match"));
+    let root = gen.ac_linked_root(&app).unwrap();
+    let code = root["rust"].as_str().unwrap();
+    assert!(code.contains("home(homeMsg)"));
+    assert!(code.contains("detail(detailMsg)"));
+    assert!(code.contains("AppMsg::__Navigate(__p) =>"));
+    assert!(code.contains("fn __ac_navigation("));
+    assert!(code.contains("self.__route_history.pop()"));
+    assert!(code.contains("self.detail.__init_after_sync();"));
+    assert!(code.contains("self.detail.__route_params = self.__route_params.clone();"));
+    assert!(code.contains("detail: detail::__new_uninit()"));
+    assert!(!code.contains("detail::default()"));
+    assert!(!code.contains("self.detail = detail::new("));
+    assert!(code.contains("if self.__route.is_empty()"));
 }
 
 #[test]
