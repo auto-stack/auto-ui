@@ -79,12 +79,15 @@ def main():
         p.add_argument('--'+key, required=key in ('project', 'out', 'sdk', 'rc'), type=lambda v: Path(v).resolve(strict=False))
     p.add_argument('--ac', type=Path, help="ac-native.exe. Omit for A2R baseline")
     p.add_argument('--runtime', type=Path, help="directory containing AC release .lib files")
+    p.add_argument('--surface', type=Path, help='compile the view with the official AC AutoUI frontend')
     p.add_argument('--benchmark', action='store_true', help='instrumented build, never for distribution')
     p.add_argument('--dynamic', action='store_true', help='legacy loadable AC target for compatibility')
     a = p.parse_args()
     if a.dynamic and not a.ac:
         p.error('--dynamic requires --ac')
     static = bool(a.ac) and not a.dynamic
+    if a.surface and not static:
+        p.error('--surface requires a static AC build')
     if not static and not all((a.root, a.auto, a.ui_tool)):
         p.error('A2R and the legacy dynamic mode require --root, --auto, --ui-tool')
     if a.ac and not a.runtime:
@@ -120,7 +123,11 @@ def main():
     if static:
         from native_view import NativeWindow
         import static_bindings
-        window = NativeWindow(project)
+        surface = None
+        if a.surface:
+            from store_root import emit_surface
+            surface = emit_surface(a.surface.resolve(), out/'surface.json', sorted(front.glob('*.at')))
+        window = NativeWindow(project, surface)
         source.parent.mkdir(parents=True)
         for file in ('calculator.rc', 'calculator.ico'):
             shutil.copyfile(project/'desktop'/file, native/file)

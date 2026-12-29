@@ -1,0 +1,91 @@
+//! A static package owns the root and its Store. AutoUI receives a typed
+//! snapshot after dispatch. No host implementation of a Store handler is used.
+use super::*;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+impl RustGenerator {
+    pub fn ac_linked_root(&mut self, widget: &AuraWidget) -> Result<Value, String> {
+        self.prepare_surface(widget).map_err(|e| e.to_string())?;
+        let store = self.canonical_store_name().ok_or("expected a Store")?;
+        if !self.has_init
+            || self.init_api_info.is_some()
+            || widget.setup.is_some()
+            || !widget.watchers.is_empty()
+            || self.router_root
+            || self.router_page
+            || widget.timers.iter().any(|t| t.when.is_some())
+        {
+            return Err("unsupported static component lifecycle".into());
+        }
+        let msg = self.current_msg_name();
+        let name = &widget.name;
+        let mut code = self.generate_msg_enum(widget).map_err(|e| e.to_string())?;
+        let structure = self.generate_struct(widget);
+        let ctor = self.generate_constructor(widget);
+        let prefix = format!("pub struct {name} {{");
+        if structure.matches(&prefix).count() != 1 || ctor.matches("Self {").count() < 2 {
+            return Err("unknown native component layout".into());
+        }
+        code.push_str(&structure.replacen(&prefix, &format!("{prefix}\n    __ac: AcInstance,"), 1));
+        let init = ctor
+            .find("\n        Self {")
+            .ok_or("missing instance initializer")?;
+        code.push_str(&ctor[..init]);
+        code.push_str(&ctor[init..].replacen(
+            "Self {",
+            "Self {\n            __ac: AcInstance::new(),",
+            1,
+        ));
+        self.scan_input_fields(&widget.view_tree);
+        let mut arms = BTreeMap::new();
+        for variant in &self.message_variants {
+            let v = &variant.name;
+            if matches!(v.as_str(), "__MenubarToggle" | "__MenubarClose") {
+                continue;
+            }
+            let mut args: Vec<_> = (0..variant.payload.len())
+                .map(|i| format!("arg{i}"))
+                .collect();
+            let pattern = if args.is_empty() {
+                String::new()
+            } else {
+                format!("({})", args.join(","))
+            };
+            if self.input_variants.contains(v)
+                && args.len() == 1
+                && self.auto_type_to_rust(&variant.payload[0]) == "String"
+            {
+                args[0] = "auto_ui_runtime::ui::iced::last_input_text()".to_owned();
+            }
+            let values = args
+                .iter()
+                .map(|p| format!("serde_json::json!({p})"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let call = if v == "Init" {
+                // Root::new already performed initial dispatch.
+                String::new()
+            } else {
+                format!("self.__ac.0.borrow_mut().on({v:?}, &[{values}]).expect(\"AC event {v}\");")
+            };
+            arms.insert(
+                v.clone(),
+                format!("            {msg}::{v}{pattern} => {{ {call} self.__ac_sync(); }}\n"),
+            );
+        }
+        let on = self.generate_on_method(widget, &arms);
+        for key in arms.keys() {
+            if !on.contains(&arms[key]) {
+                return Err(format!("missing static dispatch {key}"));
+            }
+        }
+        code.push_str(&self.component_with_update(widget, &on));
+        if !widget.computed.is_empty() {
+            code.push_str(&self.generate_computed_impl(widget));
+        }
+        Ok(
+            json!({"store":store,"events":arms.keys().collect::<Vec<_>>(),"rust":self.resolve_ac_reads(&code)}),
+        )
+    }
+}

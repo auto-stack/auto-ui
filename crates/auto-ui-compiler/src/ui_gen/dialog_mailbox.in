@@ -1,0 +1,49 @@
+
+// Generated alongside the desktop file picker. The protocol implementation
+// is shared with the SDK. No AV session, command polling thread or global slot.
+#[derive(Clone,Default)]
+pub(super) struct Mailbox(std::sync::Arc<std::sync::Mutex<Session>>);
+impl std::fmt::Debug for Mailbox {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.write_str("FileDialogMailbox")
+    }
+}
+#[derive(Default)]
+struct Session {
+    model: DialogModel,
+    last: String,
+    pending: std::collections::VecDeque<serde_json::Value>,
+}
+impl Mailbox {
+    pub(super) fn pump(&self, command: &str, view: &mut String, event: &mut String) {
+        let mut slot = self.0.lock().expect("FileDialog mailbox");
+        if !command.is_empty() && slot.last != command {
+            slot.last = command.to_owned();
+            match parse_command(command) {
+                Ok(Command::Open{config}) => {
+                    if slot.model.open(config) {
+                        slot.pending.clear();
+                        event.clear();
+                    }
+                }
+                Ok(cmd) => apply_command(&mut slot.model, cmd),
+                Err(e) => slot.pending.push_back(error_event(Failure::new(
+                    "invalid_path",format!("FileDialog request: {e}"),true))),
+            }
+        }
+        slot.model.poll();
+        for next in slot.model.take_events() {
+            slot.pending.push_back(match next {
+                DialogEvent::Accepted(files) => serde_json::json!({
+                    "kind":"accepted", "payload":serde_json::json!({"files":files}).to_string()
+                }),
+                DialogEvent::Cancelled => serde_json::json!({"kind":"cancelled","payload":""}),
+                DialogEvent::Error(e) => error_event(e),
+            });
+        }
+        *view = serde_json::to_string(&slot.model.projection()).expect("dialog projection");
+        if event.is_empty() {
+            if let Some(next) = slot.pending.pop_front() { *event = next.to_string(); }
+        }
+    }
+}
