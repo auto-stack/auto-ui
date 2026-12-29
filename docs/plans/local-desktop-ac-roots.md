@@ -103,5 +103,21 @@ V-03 实测。两轮 Windows 实窗共 84 次启动和退出。第二轮交替�
 
 另以不含 A2R 的本地 SDK 复建三款程序，构建参数中不引用旧 A2R 缓存。界面代码、原生服务对象、静态清单和 EXE 大小与对照版一致，重新链接后 EXE 哈希不同。三个窗口均通过[启动和退出复检](D:/autostack/plan-artifacts/desktop-ac-roots/independent/audit/isolated/results.json)。
 
+### 2026-12-29 状态同步、体积和原生语法复验
+
+本地工作树 D:/autostack/.wt/desktop-ac-roots，分支 local/desktop-ac-roots。未改动应用、正式安装与主线，无上传。
+
+V-01 与 V-02 按根、调用位置、行标识及挂载代次管理带生命周期的循环子件。验证稳定键重排、隐藏再挂载、旧事件失效与属性监听。父子组件多 Store 按类型及当前模块别名绑定，消息可重名，字段仍须全局唯一。避免回写孩子持有的旧分区快照。独立前端 30 项 Rust 回归、12 个循环程序、9 个多 Store 程序及 4 个拒绝用例均通过。见 [语义规范](../specs/runtime/native-codegen-semantics.md)及[用例记录](D:/autostack/plan-artifacts/desktop-ac-roots/projection/multi/summary.json)。
+
+列表以上次序列化长度估算容量，逐行读取并按字节判断，数据增长会重新申请。对全量清单检查 ABI 后，仅为子件需要的 Store 消息生成适配函数，已校验的对象打包为本地静态库供链接器选择。设置 AC_SURFACE_BIN、AC_BRIDGE_BIN 及 AC_SERDE_JSON_RLIB 后在 tools/ac-desktop 运行 python -B -m unittest discover，58 项通过，其中包含两项 Rust 行读取测试。按构建入参顺序重放三个应用，最终前端输出逐字节一致。Vue refs、HTML5 拖放等仍有明确边界，T-01 保持进行中。
+
+本地基线 7f86dfee6，执行 9d19074c4、6c2eb02c6、c1c973cdd、14992d226。
+
+V-03 对 Calendar、Edit 和 Jade 使用相同的 16、12、58 份应用 Auto 文件及各自同一份 Windows 资源。最终静态包沿用 Cranelift speed，AC 服务沿用 speed_and_size，未改 Cranelift 后端。以独立 SDK 编译 AC，以中性 SDK 复建 A2R，八个共享库摘要一致。两条路径各有三个 x64 GUI Release。
+
+三款 AC 依次为 43.49、49.08、54.29 MiB，较上轮减少 1.00、0.34、3.52 MiB。42 个窗口均启动并正常结束。两批交互按上轮 AC / 新 AC / A2R 记录，Calendar 六步 13.19 / 13.37 / 14.54 ms，Edit 标签切换百次 63.99 / 47.01 / 38.76 ms，Jade 查找开关百次 58.02 / 55.14 / 61.74 ms、阅读切换百次 95.35 / 82.41 / 80.74 ms。独立探针的同步部分依次为 Edit 3.34 → 1.91 ms、Jade 查找 2.41 → 1.57 ms、Jade 阅读 7.09 → 3.57 ms。构建时间受其他进程影响，不作为固定加速比。
+
+[完整报告](D:/autostack/plan-artifacts/desktop-ac-roots/projection/验证报告.md)含原始计时、输入验证和复现命令。Jade 的 AC 和 A2R 版均通过手工保存和重开校验，均在 Windows 盘符路径下复现自动草稿 err:path。通用异步、任意载荷和跨平台尚未验收，保留未完成项。
+
 ## 10. 待澄清事项
 正式编号待 Spark 分配。未授权上传或主线合入。
