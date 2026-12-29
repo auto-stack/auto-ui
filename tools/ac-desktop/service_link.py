@@ -90,11 +90,36 @@ def routes(meta, source, calendar=False):
     return 'mod desktop_api {\n' + desktop_api.dispatcher(arms) + '\n}\n'
 
 
+# Only exact literal dispatch keys are eligible. Keep guards, all overloads,
+# alternate spellings and the unknown-call fallback. Unrecognised syntax
+# stays compiled. Tests can still exercise the complete intrinsic library.
+_ARM = re.compile(r'^        \(("[\w.]+"(?: \| "[\w.]+")*), [^\n]+?\)(?: if [^\n]+)? =>', re.M)
+
+
+def closed_intrinsics(source, imports):
+    head, sep, tail = source.partition("    Ok(match (")
+    if not sep or tail.splitlines()[0] not in ("key, ids.len()) {", "name, args) {"):
+        return source
+    body, fallback, rest = tail.partition("\n        _ =>")
+    if not fallback:
+        return source
+
+    def select(match):
+        arm = match.group()
+        names = re.findall(r'"([\w.]+)"', match[1])
+        return arm if any(key in imports for key in names) else "        #[cfg(test)]\n" + arm
+
+    return head + sep + _ARM.sub(select, body) + fallback + rest
+
+
 def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False):
     meta = verify(obj, back, receipt)
     out.mkdir(parents=True, exist_ok=True)
     for item in ('service_runtime.rs', 'service_values.rs', 'service_io.rs'):
-        (out / item).write_bytes((HERE / item).read_bytes())
+        source = (HERE / item).read_text('utf8')
+        if item != 'service_runtime.rs':
+            source = closed_intrinsics(source, meta['imports'])
+        (out / item).write_text(source, 'utf8')
     (out / 'constants.json').write_text(json.dumps(meta['constants']), 'utf8')
     (out / 'service_symbols.rs').write_text(symbols(meta), 'utf8')
     (out / 'service_routes.rs').write_text(routes(meta, (back / 'api.at').read_text('utf8'), calendar), 'utf8')

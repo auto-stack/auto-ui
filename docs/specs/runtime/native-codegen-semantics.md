@@ -378,9 +378,14 @@ the same two Stores in opposite orders. Bind the corresponding owners
 before dispatching child `Init` and keep the projections local to the
 owning root. Reject duplicate imports and conflicting aliases.
 
-The AC package uses flat `st_<field>` cells. Field names must be unique
-across Stores, including when reads are qualified. Resolve `.store.owner`
-by the field's unique owner. Multi-Store events use
+The AC package retains `st_<field>` for a unique Store field. If the
+same field is declared by several Store types, each such field uses
+`st_<type byte count>_<StoreType>_<field>`. The length is the UTF-8 byte
+count of the type name. This key is independent of module-local aliases
+and import order. Use an explicit type for cross-Store access, such as
+`AuthStore.token`. In a Store handler `.token` denotes its own field.
+Unresolved owner names, ambiguous implicit cross-Store access and actual
+cell collisions are errors. Multi-Store events use
 `St_<StoreType>_<message>`. For example, both `AuthStore.Init()` and
 `FeedStore.Init()` may exist. In that case `store.Init()` is ambiguous
 and must fail generation. Child calls require a matching message and
@@ -409,5 +414,21 @@ Read a record state cell through its serialized record_entry. Its
 record_size fixed bytes use offsets, followed by length-prefixed strings.
 Do not copy pointer-bearing fields from the raw cell into the view.
 Static record arguments require the collection runtime even in a model
-containing only integers. Declare record-owned text with Str. Not all
-owned record initializers pass the language ownership verifier yet.
+containing only integers. Declare record-owned text with Str. The generated
+state observer clones a resource-owning record before returning the
+value. This includes a record declared first in the model. Authored
+functions retain the normal ownership rules. Nested record projection
+still requires a serialized record entry and a supported field layout.
+
+### Service calls and host builds
+
+A nested service call can read a caller slot while its caller is suspended.
+Use independent values on mutation and return. A service must never retain
+a reference past the request. File reads, writes and existence checks
+remain observable for each call. Record new mutating intrinsics in the
+receiver check. The desktop build keeps every overload or alias required
+by the checked imports. Unrecognized dispatch patterns remain available.
+
+The optional `--compact-host` flag selects Rust size optimization with one
+code generation unit for host glue. Static AC objects, service compilation
+and the SDK retain their configured profiles.
