@@ -198,7 +198,12 @@ nor an existing generated Rust file. Native handlers, projections and
 arithmetic come from the AC compiler. Link the verified ac.static/1 inventory
 at build time. No application DLL is written or loaded at startup.
 
-The host owns one active root per static image. First dispatch and stale
+A static image can own multiple live roots. Each owns a stable address,
+a runtime context, a storage version and its own projection cache. Acquire
+one non-reentrant lease across each operation and its dependent reads.
+Release the state and retire its context before recycling the address.
+The runtime serializes these leases even across threads. A view clone
+shares its original root. First dispatch and stale
 clones obtain the complete app state. Ordinary dispatch reads the fields
 selected by the AC bitmap in receipt order. Compare actual values before
 invalidating projections whose expanded dependencies intersect the change.
@@ -213,3 +218,89 @@ for ordinary expressions. In particular `(a || b) && c` must retain its
 left grouping and negation must apply to the entire selected expression.
 This applies before the product assembly script. The generator, static
 binding and real component tests exercise these separate contracts.
+
+### Native desktop view and event boundaries
+
+The offline `ac-surface` command consumes the AutoUI dialect and AURA.
+Each `auto.ui.surface/1` result associates its view expressions, bindings
+and component signatures with source hashes. Surface generation alone
+does not prove that a complete application can be linked or executed.
+The static scalar host remains subject to its state and binding limits.
+
+For native Store interoperation, `ac.store/1` contains only handlers
+lowered in full to host operations. Reject unsupported handlers by default.
+An explicit mixed build may keep whole handlers in the Rust host and must
+list those handlers separately, including declarations without a body.
+Do not count those declarations as executed handlers. Never retry part of
+an operation in a second backend. Keep child events, action registration,
+timers and computed expressions in the shared component implementation.
+
+A linked static Store uses `ac.static/1` for both root and Store events.
+Check module identities, host services, field names, the entire public
+event set, payloads, record layouts and link hashes before building.
+Initialize once per active root. Read the typed snapshot under that
+root's lease. No native-host Store handler may be left behind. This
+mode may still require A2R for the native repository, control helpers
+and typed child components. Test destruction after edits and list reads
+as well as on an empty model.
+
+For a static editor guest check each service ID, capability, signature,
+table version and suspension flag against the imported subset. Dispatch
+only declared IDs. Preserve UTF-8 bytes and reject invalid argument
+kinds and booleans. Retain reply bytes until the guest has copied them.
+The eleven-argument frame is valid only for the scheduled anchor operation.
+The editor registry uses its own keys. Independent root state alone
+does not isolate two controls deliberately using the same editor key.
+
+The synchronous entry selects inspection support in debug builds and
+the production runner in release builds. The optional local inspector
+remains an explicit choice. The asynchronous initialization path has
+its own task runner and needs separate testing.
+
+Table 10 extends the checked desktop catalog to 104 entries. Operations 75
+and 88 use the extended frame for six and five arguments. Validate arity
+before reading extra slots. A host accepts only declared operations. Its
+app-local JSON dispatcher checks the API module digest and typed backend
+signatures, and completes calls synchronously in process. Unknown routes,
+external URLs and mismatched service indices fail without network fallback.
+
+Retain message variants without handlers as declarations. Exclude them
+from the number of executable AC dispatches. For a typed child that emits
+a Store message, verify its complete payload against the owning root's
+`St_` entry and forward through that root. The child receives a projected
+snapshot. A child that directly assigns to shared state needs separate
+lowering. The desktop adapter rejects that case.
+
+Pass finite f32 event coordinates as bits in the i32 carrier. Preserve i64
+state fields at full width and check element layout before projecting
+integer, text, dynamic, object and record lists. A duplicate signature,
+unknown aggregate or missing reader fails generation.
+
+The native generator schedules multiple timer entries on the component.
+Each instance retains its own elapsed time per entry. Disabled periods do
+not accumulate a backlog. Supported guards are boolean literals, boolean
+model and Store fields, and their negations. Reject an unrecognized guard
+during static generation. Preserve the desktop pump for dialog and editor
+work even when there are no application timers. A model interval represented
+as subscription metadata must agree with the static value. An omitted
+handler in the package receipt blocks the application link, including
+omissions reachable only through initialization.
+
+The package constructor initializes the state for each new root. If the
+component has no explicit Init message, project that state before setting
+up its children. When Init exists, require a zero-argument frame and
+dispatch it once. A missing constructor or a handler omitted by the
+compiler is a link error. Do not turn an omitted handler into an implicit
+no-op.
+
+A keyed code editor may deliver an empty change marker. Read the current
+text using the key from the view before dispatching a single-string event.
+Preserve a non-empty explicit argument. Reject a single marker associated
+with distinct keys. For a regular input, read the renderer's input value.
+
+The hidden AC focus queue must be a list of strings paired with a native
+focus consumer. Pass its last pending target to the component. A generated
+Store may contain a trailing copy of the whole typed App model. Accept it
+only when each copied field has the corresponding root type and cell,
+and none overrides a Store cell. Keep those mirrors synchronized after the
+root projection. Reject partial matches and unrecognized extra cells.
