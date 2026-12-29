@@ -647,7 +647,7 @@ pub fn probe_health(spec: &HealthSpec) -> HealthVerdict {
 // literal 与受管引用；服务进程配置随 spawn 投递；宿主后端配置（地址 +
 // literal + 受管凭据）只投递给**独立进程后端**（native exe / Rust API
 // launcher 子进程）。in-proc VM 的 `Env.get` 是进程全局（auto-lang
-// `a2r-std/src/env.rs`），凭据无法按宿主隔离——这是已记录的最小接口缺口，
+// `auto-native-std/src/env.rs`），凭据无法按宿主隔离——这是已记录的最小接口缺口，
 // 运行时不得用"轮流设置同名全局变量"冒充隔离。
 // ─────────────────────────────────────────────────────────────────────────
 

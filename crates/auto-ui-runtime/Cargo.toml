@@ -148,8 +148,8 @@ auto-media-core = { path = "../../../auto-lang/crates/auto-media-core", default-
 auto-text-core = { path = "../../../auto-lang/crates/auto-text-core" }
 # PLAN-808: terminal host-domain core（TerminalHostProvider 端口）。
 auto-terminal-core = { path = "../../../auto-lang/crates/auto-terminal-core" }
-# a2r-std：frame_bench 帧时间戳通道同源（PLAN-716 组B 契约）。
-a2r-std = { path = "../../../auto-lang/crates/a2r-std" }
+# auto-native-std：frame_bench 帧时间戳通道同源（PLAN-716 组B 契约）。
+auto-native-std = { path = "../../../auto-lang/crates/auto-native-std" }
 auto-web = { path = "../../../auto-web/crates/auto-web", optional = true }
 # Plan 019 批次七: autodown-core（跨仓 path 指向 auto-down 主检出 crate）。
 autodown-core = { path = "../../../auto-down/autodown/packages/engine/rust", optional = true }

@@ -1,6 +1,6 @@
 //! Native AC service intrinsics. The host runtime owns filesystem semantics,
 //! including atomic version checks. This module only converts service frames.
-use auto_host_runtime::a2r_std::{self, diff, env, fs, http, json, re, time};
+use auto_host_runtime::native_std::{self, diff, env, fs, http, json, re, time};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -84,7 +84,7 @@ pub fn invoke(name: &str, args: &[Value]) -> Result<Value, String> {
         ("fs.versioned_write", [p, expected, body, mode]) => {
             fs::versioned_write(text(p)?, text(expected)?, text(body)?, text(mode)?).into()
         }
-        ("Hash.file_sha256", [p]) => a2r_std::hash::file_sha256(text(p)?).into(),
+        ("Hash.file_sha256", [p]) => native_std::hash::file_sha256(text(p)?).into(),
         ("Regex.test", [s, pattern]) => re::test(text(s)?, text(pattern)?).into(),
         ("Regex.replace", [s, pattern, replacement, flags]) => {
             re::replace(text(s)?, text(pattern)?, text(replacement)?, text(flags)?).into()
@@ -105,7 +105,7 @@ pub fn invoke(name: &str, args: &[Value]) -> Result<Value, String> {
         ("json.len", [v]) => json::len(v).into(),
         ("json.as_int", [v]) => json::as_int(v).into(),
         ("json.as_string", [v]) => json::as_string(v).into(),
-        ("str.uuid", []) => a2r_std::uuid().into(),
+        ("str.uuid", []) => native_std::uuid().into(),
         ("time.local_clock_json", []) => time::local_clock_json().into(),
         ("time.local_timestamp", []) => time::local_timestamp().into(),
         ("time.now_ms", []) => time::now_ms().into(),
@@ -173,7 +173,7 @@ mod tests {
     struct Workspace(PathBuf);
     impl Workspace {
         fn new() -> Self {
-            let base = std::env::temp_dir().join(format!("ac-service-{}", a2r_std::uuid()));
+            let base = std::env::temp_dir().join(format!("ac-service-{}", native_std::uuid()));
             std::fs::create_dir(&base).unwrap();
             Self(base)
         }

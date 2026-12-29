@@ -1,6 +1,6 @@
 //! Request-scoped upload capabilities carried by the existing AV host channel.
 
-use a2r_std::http::{
+use auto_native_std::http::{
     cancel_upload_session, upload_commit, upload_error, upload_metadata, upload_receive,
     upload_reject, upload_request_from_parts, UploadReceipt, UploadRequest, UploadSession,
 };

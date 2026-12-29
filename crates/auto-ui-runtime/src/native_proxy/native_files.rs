@@ -283,9 +283,9 @@ impl FileBackendSession {
             return Err("invalid in-process upload request".into());
         }
         let path = checked_api_path(target).ok_or("invalid in-process upload path")?;
-        let limits = a2r_std::http::UploadServeLimits::from_env();
+        let limits = auto_native_std::http::UploadServeLimits::from_env();
         if body.len() as u64 > limits.max_wire_bytes {
-            let receipt = a2r_std::http::upload_error(413, "upload body exceeds wire limit");
+            let receipt = auto_native_std::http::upload_error(413, "upload body exceeds wire limit");
             return Ok((receipt.status, receipt.json.into_bytes()));
         }
         let req = ParsedRequest {
