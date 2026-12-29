@@ -161,6 +161,27 @@ impl RustGenerator {
                     .find(|c: char| !c.is_alphanumeric() && c != '_')
                     .unwrap_or(tail.len());
                 if self.computed_names.contains(&tail[..len]) {
+                    // Message arguments and simple view conditions are
+                    // extracted as paths rather than Expr::Dot. Apply the
+                    // same typed access as the AST emitter for known object
+                    // literals. Never consume a method or an unknown field.
+                    let name = &tail[..len];
+                    let suffix = tail[len..].strip_prefix("()").unwrap_or(&tail[len..]);
+                    if let (Some(shape), Some(path)) =
+                        (self.computed_records.get(name), suffix.strip_prefix('.'))
+                    {
+                        let end = path.find(|c: char| !c.is_alphanumeric() && c != '_')
+                            .unwrap_or(path.len());
+                        let field = &path[..end];
+                        if shape.contains_key(field) && !path[end..].trim_start().starts_with('(') {
+                            out.push_str(&self.value_field_access_shaped(
+                                &format!("self.{name}()"), field, Some(shape)
+                            ));
+                            rest = &path[end..];
+                            ident = false;
+                            continue;
+                        }
+                    }
                     out.push_str(&rest[..5 + len]);
                     rest = &tail[len..];
                     if !rest.trim_start().starts_with('(') {

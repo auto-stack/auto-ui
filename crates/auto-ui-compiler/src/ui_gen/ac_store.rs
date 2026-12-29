@@ -48,6 +48,18 @@ impl RustGenerator {
                     .collect(),
             );
         });
+        CHILD_PROP_TYPES.with(|m| {
+            let fields = decl.props.iter().filter_map(|prop| {
+                let kind = match rust_type_of(&prop.ty).as_str() {
+                    "i32" | "u32" | "i64" | "u64" => "int",
+                    "bool" => "bool",
+                    "String" => "str",
+                    _ => return None,
+                };
+                Some((prop.name.to_string(), kind.to_owned()))
+            }).collect();
+            m.borrow_mut().insert(name.clone(), fields);
+        });
         CHILD_MSG_TYPES.with(|m| {
             let msg = if decl.messages.is_empty() && decl.on.is_none()
                 && !STATIC_ROUTE_PAGES.with(|s| s.borrow().contains(&name))
