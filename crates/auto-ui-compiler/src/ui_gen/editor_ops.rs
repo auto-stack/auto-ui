@@ -9,6 +9,7 @@ pub fn append_runtime(code: &mut String) {
             || code.contains("__native_editor_ops::drain_anchor(");
         let outline = code.contains("__native_editor_ops::extract_outline(")
             || code.contains("__native_editor_ops::resolve_anchor(");
+        let rich = code.contains("__native_editor_ops::rich_view(");
         code.push_str("\nmod __native_editor_ops {\n");
         code.push_str(include_str!("editor_bridge.rs"));
         if outline {
@@ -18,6 +19,10 @@ pub fn append_runtime(code: &mut String) {
         if anchor {
             code.push('\n');
             code.push_str(include_str!("editor_anchor.rs"));
+        }
+        if rich {
+            code.push('\n');
+            code.push_str(include_str!("editor_lossless.rs"));
         }
         code.push_str("\n}\n");
     }
