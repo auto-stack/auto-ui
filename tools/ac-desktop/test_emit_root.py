@@ -22,6 +22,16 @@ def api_receipt():
 
 
 class ApplicationRoot(unittest.TestCase):
+    def test_optional_init_still_requires_complete_package(self):
+        schema = api_receipt()
+        schema["entries"].pop()
+        source = generate(schema)
+        self.assertIn("fn state_init(ptr:i64)", source)
+        self.assertNotIn('root.on("Init", &[])?;', source)
+        schema["absent_handlers"] = [dict(msg="Init", reason="lowering failed")]
+        with self.assertRaisesRegex(ValueError, "omitted handlers"):
+            generate(schema)
+
     def test_typed_frames(self):
         source = generate(api_receipt())
         self.assertIn("fn msg1(a0:i64,a1:i64,a2:i32)->i32", source)
@@ -34,6 +44,8 @@ class ApplicationRoot(unittest.TestCase):
             lambda r: r.update(module="unsupported.dll"),
             lambda r: r["entries"][1].update(params=["i64"]),
             lambda r: r["entries"][2].update(msg="Changed"),
+            lambda r: r["entries"][2].update(payload=["int"], params=["i64", "i32"]),
+            lambda r: r["entries"][0].update(kind="other"),
             lambda r: r["entries"][1].update(msg="bad-name"),
             lambda r: r["entries"][0].update(thunk=1),
             lambda r: r["state"].update(release_entry="unrelated"),
