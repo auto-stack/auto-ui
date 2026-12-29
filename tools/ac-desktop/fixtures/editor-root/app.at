@@ -1,0 +1,35 @@
+widget App {
+    model {
+        var snapshot str = ""
+        var parsed str = ""
+        var changed bool = false
+        var scheduled bool = false
+        var revealed bool = false
+    }
+    msg Msg { Capture, Replace, Schedule, Parse, Reveal }
+    on {
+        .Capture -> {
+            .snapshot = code_editor_view_snapshot("editor-test")
+        }
+        .Replace -> {
+            .changed = code_editor_replace_range("editor-test", 1, 2, "文")
+        }
+        .Schedule -> {
+            .scheduled = code_editor_schedule_anchor_reveal(
+                7, "editor-test", "source", 2, "intro", "h1",
+                1, 8, 11, 13, "简介",
+            )
+        }
+        .Parse -> {
+            var data = code_editor_parse_json("{\"ok\":true}")
+            .parsed = json.stringify(data)
+        }
+        .Reveal -> {
+            .revealed = code_editor_reveal_range("editor-test", 1, 2, true)
+        }
+    }
+    view {
+        text .snapshot {}
+        text .parsed {}
+    }
+}

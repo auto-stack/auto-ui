@@ -4822,11 +4822,13 @@ fn wrap_example(
             main_widget = main_widget,
         )
     } else {
-        // No async init: use standard run_app. Wrapped in run_app_devtools so
-        // F12 opens the rust-mode DevTools inspector (Plan 311).
+        // F12 inspection is a developer feature. The release wrapper starts
+        // with no MCP server unless the host explicitly opts into a port.
         format!(
-            r#"println!("Running with Iced backend");
-        return auto_ui_runtime::ui::iced::run_app_devtools::<{main_widget}>();"#,
+            r#"#[cfg(debug_assertions)]
+        return auto_ui_runtime::ui::iced::run_app_devtools::<{main_widget}>();
+        #[cfg(not(debug_assertions))]
+        return auto_ui_runtime::ui::iced::run_app::<{main_widget}>();"#,
             main_widget = main_widget,
         )
     };
@@ -12896,6 +12898,24 @@ pub fn create_work(title str) Work {
         assert!(!names.contains(&"pac.at".to_string()));
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn native_sync_entry_selects_inspection_only_in_debug_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = wrap_example(
+            "desktop",
+            "pub struct App { pub n: i64 }\n",
+            tmp.path(),
+            &PacSource::legacy(),
+        );
+        let normalized = main.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(normalized.contains(
+            "#[cfg(debug_assertions)] return auto_ui_runtime::ui::iced::run_app_devtools::<App>();"
+        ));
+        assert!(normalized.contains(
+            "#[cfg(not(debug_assertions))] return auto_ui_runtime::ui::iced::run_app::<App>();"
+        ));
     }
 
     #[test]

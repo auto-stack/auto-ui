@@ -61,7 +61,30 @@ def prepare(args):
     link, artifacts = [], []
     mode = "a2r"
     external = args.root / "auto-todo/src/front/components/fp_schedule_tasks_panel.at"
-    if args.ac_surface:
+    if args.ac_receipt:
+        # The static package executes the application, including Store events.
+        # Retain only view helpers, native controls and the in-process API.
+        import calendar_service
+        import emit_root
+        from linked_store import linked_surface
+        mode = "ac-static-native-host"
+        package = json.loads(args.ac_receipt.read_bytes())
+        if package["build"]["version"] != version:
+            raise ValueError("AC package does not match application version")
+        graph = sorted((native/"src/front").rglob("*.at")) + [external]
+        tracked = {sha(p) for p in graph}
+        tracked.update(sha(p) for p in (native/"vendor").rglob("*.at"))
+        tracked.update(sha(p) for p in external.parent.glob("*.at"))
+        tracked.add(sha(native/"src/back/api.at"))
+        for unit in package["modules"]:
+            if unit["source_sha256"] not in tracked:
+                raise ValueError(f"unverified package module {unit['key']}")
+        link.extend(emit_root.emit(args.ac_receipt, native))
+        merged = linked_surface(args.ac_surface, native, graph, package, merged)
+        artifacts += [args.ac_surface, args.ac_receipt, native/"root.rs", native/"surface.json",
+                      native/"ac_root.rs", native/"link.rsp", native/"calendar_service.rs",
+                      native/"calendar_service.json", native/"host.rs"]
+    elif args.ac_surface:
         from store_root import compile_root
         mode = "ac-store-rust"
         units = sorted((native/"src/front").rglob("*.at")) + [external]
@@ -81,6 +104,17 @@ def prepare(args):
         artifacts += [args.ac_surface, args.ac_bridge, root, native/"surface.json",
                       native/"events.json", native/"events.obj"]
     rust = script["adapt"](merged, version)
+    if args.ac_receipt:
+        host = native / "host.rs"
+        host.write_text(rust, encoding="utf8")
+        calendar_service.prepare(args.ac_receipt, host, native/"src/back/api.at", native)
+        rust += '\ninclude!("calendar_service.rs");\nmod ac_root {include!("ac_root.rs");}\n'
+    # Accept older cached A2R generators as well as the cfg-gated entry.
+    if "iced::run_app::<App>();" not in rust:
+        dev = "return auto_ui_runtime::ui::iced::run_app_devtools::<App>();"
+        if rust.count(dev) != 1:
+            raise ValueError("unknown Calendar release entry")
+        rust = rust.replace(dev, "return auto_ui_runtime::ui::iced::run_app::<App>();")
     entry = "fn main() -> auto_ui_runtime::ui::AppResult<()> {"
     if rust.count(entry) != 1:
         raise ValueError("unexpected Calendar entry point")
@@ -122,7 +156,8 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(), required=True)
     parser.add_argument("--ac-surface", type=lambda p: Path(p).resolve())
     parser.add_argument("--ac-bridge", type=lambda p: Path(p).resolve())
+    parser.add_argument("--ac-receipt", type=lambda p: Path(p).resolve())
     options = parser.parse_args()
-    if bool(options.ac_surface) != bool(options.ac_bridge):
-        parser.error("--ac-surface and --ac-bridge must be used together")
+    if int(bool(options.ac_surface)) != int(bool(options.ac_bridge)) + int(bool(options.ac_receipt)):
+        parser.error("--ac-surface needs exactly one of --ac-bridge or --ac-receipt")
     prepare(options)

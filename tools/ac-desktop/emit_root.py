@@ -18,11 +18,19 @@ def generate(receipt):
     size = state["size"]
     check(state["abi"] == "ac.state/1" and state["align"] == 8
           and type(size) is int and 0 < size <= 256 << 20, "invalid AC state size")
-    check(receipt["context_exports"] == CONTEXT, "per-root context exports required")
-    check(receipt["host"]["table_abi"] == "ac.host.table/1"
-          and receipt["host"]["bind_entry"] == "acmod.host.bind.v1", "missing AC host binding")
-    check(all(item["symbol"] in {"auto.http.get-json.v1", "auto.http.post-json.v1"}
-              for item in receipt["host_services"]), "expected application API services only")
+    text_context = [sym.replace("ac_rt_", "ac_rt_text_") for sym in CONTEXT]
+    text_only = receipt["context_exports"] == text_context
+    check(text_only or receipt["context_exports"] == CONTEXT, "per-root context exports required")
+    check(receipt["host"]["bind_entry"] == "acmod.host.bind.v1", "missing AC host binding")
+    service = "calendar_host"
+    if any(item["symbol"].startswith("auto.widget.") for item in receipt["host_services"]):
+        from editor_service import imports
+        imports(receipt)
+        service = "editor_host"
+    else:
+        check(receipt["host"]["table_abi"] == "ac.host.table/1", "expected host table v1")
+        check(all(item["symbol"] in {"auto.http.get-json.v1", "auto.http.post-json.v1"}
+                  for item in receipt["host_services"]), "expected application API services only")
     decl = []
     for op, params in (("size", ""), ("release", "ptr:i64")):
         symbol = state[op + "_entry"]
@@ -43,6 +51,7 @@ def generate(receipt):
             check(cell["width"] == width, f"width mismatch: {key}")
             descriptor = f"Kind::{variant}"
         else:
+            check(not text_only, "record lists need the collection context")
             elem, reader = cell["elements"], cell["element_entry"]
             check(ty.startswith("[]") and cell["width"] == 16 and elem["kind"] == "record"
                   and reader == f"acmod.list.{m[1]}.elem.v1", f"unsupported AC aggregate {key}")
@@ -98,9 +107,14 @@ def generate(receipt):
         sig = ",".join(f"a{n}:{ty}" for n, ty in enumerate(params))
         decl.append(f'#[link_name="{symbol}"] fn msg{i}({sig})->i32;')
         arms.append(f'("{msg}",{len(row["payload"])}) => {{ {" ".join(setup)} unsafe {{msg{i}({",".join(values)})}} }},')
-    check(opened and "Init" in events, "missing Init message")
+    check(opened and ("Init" in events or service == "editor_host"), "missing Init message")
     template = Path(__file__).with_name("ac_root.rs").read_text(encoding="utf8")
+    if text_only:
+        template = template.replace("ac_rt_context_", "ac_rt_text_context_")
+    if "Init" not in events:
+        template = template.replace('root.on("Init", &[])?;', "")
     return (template.replace("EXPECTED_ROOT_BYTES", str(size))
+            .replace("crate::calendar_host::bind", f"crate::{service}::bind")
             .replace("// @abi@", "\n".join(decl))
             .replace("// @cells@", ",\n".join(cells))
             .replace("// @dispatch@", "\n".join(arms)))
@@ -113,6 +127,9 @@ def emit(manifest, output):
     output.mkdir(exist_ok=True, parents=True)
     source = generate(data)
     rsp = link_args(data, manifest.parent, output / "link.rsp")
+    if "crate::editor_host::bind" in source:
+        from editor_service import adapter
+        (output / "editor_host.rs").write_text(adapter(data), encoding="utf8")
     (output / "ac_root.rs").write_text(source, encoding="utf8")
     return rsp
 
