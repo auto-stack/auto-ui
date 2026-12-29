@@ -19,7 +19,7 @@ def linked_surface(tool, out, inputs, package, host):
     if package["root_component"]["name"] != "App" or package["source_sha256"] != doc["inputs"][face["source"]]:
         raise ValueError("root source mismatch")
     handlers = {e["msg"]: e for e in package["entries"] if e["kind"] == "handler"}
-    kinds = {"String": "str", "i32": "int", "bool": "bool"}
+    kinds = {"String": "str", "i32": "int", "bool": "bool", "f32": "float"}
     for name in root["events"]:
         signature = [kinds[t] for t in face["messages"][name]]
         if handlers[name]["payload"] != signature:

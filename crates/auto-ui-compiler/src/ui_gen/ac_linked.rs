@@ -39,9 +39,24 @@ impl RustGenerator {
         ));
         self.scan_input_fields(&widget.view_tree);
         let mut arms = BTreeMap::new();
+        // A message declaration can reserve a name without defining an
+        // event. Preserve its enum variant and the ordinary ignored-message
+        // semantics. Never manufacture an AC call or count it as coverage.
+        let mut bodies = std::collections::BTreeSet::new();
+        for (pattern, _) in &widget.handlers {
+            bodies.insert(self.extract_variant_name(pattern));
+        }
+        for lifecycle in &widget.lifecycle {
+            bodies.insert(lifecycle.name.clone());
+        }
+        let mut declarations = Vec::new();
         for variant in &self.message_variants {
             let v = &variant.name;
             if matches!(v.as_str(), "__MenubarToggle" | "__MenubarClose") {
+                continue;
+            }
+            if !bodies.contains(v) {
+                declarations.push(v.clone());
                 continue;
             }
             let mut args: Vec<_> = (0..variant.payload.len())
@@ -85,7 +100,7 @@ impl RustGenerator {
             code.push_str(&self.generate_computed_impl(widget));
         }
         Ok(
-            json!({"store":store,"events":arms.keys().collect::<Vec<_>>(),"rust":self.resolve_ac_reads(&code)}),
+            json!({"store":store,"events":arms.keys().collect::<Vec<_>>(),"declarations":declarations,"rust":self.resolve_ac_reads(&code)}),
         )
     }
 }

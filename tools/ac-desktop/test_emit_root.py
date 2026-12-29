@@ -60,6 +60,30 @@ class ApplicationRoot(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     generate(schema)
 
+    def test_projection_requires_consistent_list_types(self):
+        schema = api_receipt()
+        cell = schema["cells"][0]
+        cell.update(type="List", elements=dict(kind="dyn", type="dyn", width=16,
+                                                record_size=0, fields=[], offsets=[]))
+        self.assertIn("Kind::List(elem0,Element::Json)", generate(schema))
+        cell.update(type="[]int")
+        with self.assertRaises(ValueError):
+            generate(schema)
+        cell["elements"].update(kind="scalar", type="int", width=4)
+        self.assertIn("Kind::List(elem0,Element::Integer)", generate(schema))
+        cell["elements"]["width"] = 8
+        with self.assertRaises(ValueError):
+            generate(schema)
+
+    def test_float_payload_uses_i32_carrier(self):
+        schema = api_receipt()
+        event = schema["entries"][1]
+        event.update(payload=["float"], params=["i64", "i32"])
+        self.assertIn("float_bits(&args[0])?", generate(schema))
+        event["params"] = ["i64", "f32"]
+        with self.assertRaises(ValueError):
+            generate(schema)
+
 
 if __name__ == "__main__":
     unittest.main()

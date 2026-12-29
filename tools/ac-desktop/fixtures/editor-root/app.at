@@ -1,13 +1,25 @@
 widget App {
     model {
+        var pos float = 1.25
+        var clock i64 = 1073741825
+        var names list = []
+        var counts list = []
+        var tabs list = []
         var snapshot str = ""
         var parsed str = ""
         var changed bool = false
         var scheduled bool = false
         var revealed bool = false
     }
-    msg Msg { Capture, Replace, Schedule, Parse, Reveal }
+    msg Msg { Point(float, float), Capture, Replace, Schedule, Parse, Reveal }
     on {
+        .Point(x, y) -> {
+            .pos = x + y
+            .clock = .clock + .clock
+            .names.push("页🌲")
+            .counts.push(7)
+            .tabs.push({key: "第1页", dirty: true, count: 5})
+        }
         .Capture -> {
             .snapshot = code_editor_view_snapshot("editor-test")
         }
