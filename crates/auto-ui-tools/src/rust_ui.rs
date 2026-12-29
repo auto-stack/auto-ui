@@ -6626,7 +6626,7 @@ pub fn generate_shell_pack_lib(output_dir: &Path) -> AutoResult<()> {
 
 /// 交付闭包内受管源码 crate（相对 crates/；含 auto-lang 全库——语言源码
 /// 尚未拆完，属如实披露的受管包含，非"纯 core/独立 UI 仓"）。
-pub const DELIVERY_CRATES: [&str; 49] = [
+pub const DELIVERY_CRATES: [&str; 50] = [
     "auto-lang",
     "auto-val",
     "auto-atom",
@@ -6672,7 +6672,10 @@ pub const DELIVERY_CRATES: [&str; 49] = [
     "shim-metadata",
     "auto-bindgen",
     "auto-macros",
+    // Generated Rust keeps the compatibility crate. The desktop runtime and
+    // the compatibility crate both resolve the same native implementation.
     "a2r-std",
+    "auto-native-std",
     "auto-ui-compiler",
     // PLAN-814 T-01 骨架起 auto-lang 的必需 path 依赖（UI 运行域骨架——
     // B/T-04 迁入真实 renderer/宿主 adapter；当前为文档骨架，闭包零额外面）。
@@ -13089,6 +13092,24 @@ pub fn f2(names: Vec<String>) -> String {
         root
     }
 
+    #[test]
+    fn delivery_native_std_has_one_shared_source() {
+        let root = test_producer_root().join("crates");
+        for name in ["a2r-std", "auto-native-std", "auto-host-runtime"] {
+            assert_eq!(DELIVERY_CRATES.iter().filter(|&&c| c == name).count(), 1);
+            assert!(root.join(name).join("src/lib.rs").is_file(), "{name}");
+        }
+        for name in ["a2r-std", "auto-host-runtime"] {
+            let manifest = std::fs::read_to_string(root.join(name).join("Cargo.toml")).unwrap();
+            let manifest: toml::Value = toml::from_str(&manifest).unwrap();
+            assert_eq!(
+                manifest["dependencies"]["auto-native-std"]["path"].as_str(),
+                Some("../auto-native-std"),
+                "{name} must resolve the bundled native standard library"
+            );
+        }
+    }
+
     /// PLAN-792：pin 提取——单版本槽精确钉扎、多版本槽显式登记（清单无法
     /// 对同名多槽包重复声明直依赖）、锁缺失受管判红。
     #[test]
@@ -13206,6 +13227,10 @@ pub fn f2(names: Vec<String>) -> String {
             manifest.contains("\"crates/auto-lang\""),
             "受管闭包成员在列"
         );
+        for name in ["a2r-std", "auto-native-std"] {
+            let path = format!("\"crates/{name}\"");
+            assert_eq!(manifest.matches(path.as_str()).count(), 1, "{name}");
+        }
         // 缺段判红
         let bare = dir.path().join("bare");
         std::fs::create_dir_all(&bare).unwrap();
