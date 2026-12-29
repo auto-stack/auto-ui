@@ -1,0 +1,125 @@
+"""Generate a checked Rust JSON adapter for a linked AC desktop root."""
+import argparse
+import json
+from pathlib import Path
+import re
+from static_bindings import CONTEXT, check, header, link_args
+
+
+def name(value):
+    check(isinstance(value, str) and re.fullmatch(r"[a-zA-Z_]\w*", value, re.ASCII),
+          f"invalid AC name {value!r}")
+    return value
+
+
+def generate(receipt):
+    header(receipt)
+    state = receipt["state"]
+    size = state["size"]
+    check(state["abi"] == "ac.state/1" and state["align"] == 8
+          and type(size) is int and 0 < size <= 256 << 20, "invalid AC state size")
+    check(receipt["context_exports"] == CONTEXT, "per-root context exports required")
+    check(receipt["host"]["table_abi"] == "ac.host.table/1"
+          and receipt["host"]["bind_entry"] == "acmod.host.bind.v1", "missing AC host binding")
+    check(all(item["symbol"] in {"auto.http.get-json.v1", "auto.http.post-json.v1"}
+              for item in receipt["host_services"]), "expected application API services only")
+    decl = []
+    for op, params in (("size", ""), ("release", "ptr:i64")):
+        symbol = state[op + "_entry"]
+        check(symbol == f"acmod.state.{op}.v1", "unknown AC state ABI")
+        decl.append(f'#[link_name="{symbol}"] fn state_{op}({params})->i32;')
+    cells, seen, used = [], set(), set()
+    for i, cell in enumerate(receipt["cells"]):
+        key, ty = name(cell["name"]), cell["type"]
+        sym = cell["field_entry"]
+        m = re.fullmatch(r"acmod\.field\.([0-9]+)\.v1", sym)
+        check(m and key not in seen and sym not in used, f"invalid cell {key}")
+        seen.add(key)
+        used.add(sym)
+        decl.append(f'#[link_name="{sym}"] fn field{i}(ptr:i64,out:i64,cap:i32,status:i64)->i32;')
+        scalar = {"int": ("Integer", 4), "bool": ("Boolean", 4), "Str": ("Text", 16)}
+        if ty in scalar:
+            variant, width = scalar[ty]
+            check(cell["width"] == width, f"width mismatch: {key}")
+            descriptor = f"Kind::{variant}"
+        else:
+            elem, reader = cell["elements"], cell["element_entry"]
+            check(ty.startswith("[]") and cell["width"] == 16 and elem["kind"] == "record"
+                  and reader == f"acmod.list.{m[1]}.elem.v1", f"unsupported AC aggregate {key}")
+            decl.append(f'#[link_name="{reader}"] fn elem{i}(ptr:i64,index:i32,out:i64,cap:i32,status:i64)->i32;')
+            extent = elem["record_size"]
+            check(type(extent) is int and 0 < extent <= 1 << 20, f"invalid aggregate size {key}")
+            layout, keys = [], set()
+            for field in elem["fields"]:
+                member = name(field["name"])
+                check(member not in keys, f"duplicate {member}")
+                keys.add(member)
+                if field["kind"] == "str" and field["type"] == "str":
+                    field_kind = "Member::Text"
+                else:
+                    offset = field["offset"]
+                    check(field["kind"] == "scalar" and field["type"] in ("int", "bool")
+                          and field["width"] == 4 and type(offset) is int and 0 <= offset <= extent - 4,
+                          f"unsupported AC member {member}")
+                    field_kind = f'Member::{scalar[field["type"]][0]}({offset})'
+                layout.append(f'("{member}",{field_kind})')
+            descriptor = f'Kind::Rows(elem{i},{extent},&[{",".join(layout)}])'
+        cells.append(f'("{key}",field{i},{descriptor})')
+    check(cells, "empty AC state")
+    events, arms, opened = set(), [], False
+    for i, row in enumerate(receipt["entries"]):
+        if row["kind"] not in ("init", "handler"):
+            continue
+        symbol = row["symbol"]
+        check(row["ordinal"] == i and symbol == f"acmod.call.{i}.v1"
+              and row["result"] == ["i32"] and row["thunk"] is None, f"unexpected AC call {symbol}")
+        if row["kind"] == "init":
+            check(not opened and row["params"] == ["i64"] and not row["payload"], "bad initial frame")
+            opened = True
+            decl.append(f'#[link_name="{symbol}"] fn state_init(ptr:i64)->i32;')
+            continue
+        msg = name(row["msg"])
+        check(msg not in events, f"duplicate AC event {msg}")
+        events.add(msg)
+        params, values, setup = ["i64"], ["ptr"], []
+        for j, arg in enumerate(row["payload"]):
+            if arg == "str":
+                params.extend(["i64", "i32"])
+                setup.append(f'let s{j}=args[{j}].as_str().ok_or("{msg}: expected string at {j}")?;')
+                values.extend([f"s{j}.as_ptr() as i64", f'i32::try_from(s{j}.len()).map_err(|_| "string too large")?'])
+            elif arg == "bool":
+                params.append("i32")
+                values.append(f'i32::from(args[{j}].as_bool().ok_or("{msg}: expected bool at {j}")?)')
+            else:
+                check(arg == "int", f"unsupported argument {msg}: {arg}")
+                params.append("i32")
+                values.append(f'args[{j}].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or("{msg}: expected i32 at {j}")?')
+        check(params == row["params"], f"frame mismatch for {msg}")
+        sig = ",".join(f"a{n}:{ty}" for n, ty in enumerate(params))
+        decl.append(f'#[link_name="{symbol}"] fn msg{i}({sig})->i32;')
+        arms.append(f'("{msg}",{len(row["payload"])}) => {{ {" ".join(setup)} unsafe {{msg{i}({",".join(values)})}} }},')
+    check(opened and "Init" in events, "missing Init message")
+    template = Path(__file__).with_name("ac_root.rs").read_text(encoding="utf8")
+    return (template.replace("EXPECTED_ROOT_BYTES", str(size))
+            .replace("// @abi@", "\n".join(decl))
+            .replace("// @cells@", ",\n".join(cells))
+            .replace("// @dispatch@", "\n".join(arms)))
+
+
+def emit(manifest, output):
+    manifest = Path(manifest)
+    data = json.loads(manifest.read_text(encoding="utf8"))
+    output = Path(output)
+    output.mkdir(exist_ok=True, parents=True)
+    source = generate(data)
+    rsp = link_args(data, manifest.parent, output / "link.rsp")
+    (output / "ac_root.rs").write_text(source, encoding="utf8")
+    return rsp
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("manifest", type=Path)
+    p.add_argument("output", type=Path)
+    args = p.parse_args()
+    print(*emit(args.manifest, args.output))

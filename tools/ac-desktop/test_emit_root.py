@@ -1,0 +1,65 @@
+"""Static guest emission must reject unsafe or unsupported call frames."""
+import unittest
+
+from emit_root import generate
+from test_static_bindings import receipt
+
+
+def api_receipt():
+    schema = receipt()
+    schema["host"] = {"table_abi": "ac.host.table/1", "bind_entry": "acmod.host.bind.v1"}
+    schema["host_services"] = [{"symbol": "auto.http.get-json.v1"}]
+    schema["cells"][0] = dict(
+        name="rows", type="[]Item", width=16, field_entry="acmod.field.10.v1",
+        element_entry="acmod.list.10.elem.v1",
+        elements=dict(kind="record", record_size=24, fields=[
+            dict(name="number", kind="scalar", type="int", width=4, offset=0),
+            dict(name="title", kind="str", type="str", width=0, offset=8),
+        ]))
+    for i, (row, message) in enumerate(zip(schema["entries"], [None, "Changed", "Init"])):
+        row.update(ordinal=i, symbol=f"acmod.call.{i}.v1", thunk=None, msg=message)
+    return schema
+
+
+class ApplicationRoot(unittest.TestCase):
+    def test_typed_frames(self):
+        source = generate(api_receipt())
+        self.assertIn("fn msg1(a0:i64,a1:i64,a2:i32)->i32", source)
+        self.assertIn('("rows",field0,Kind::Rows(elem0,24,', source)
+        self.assertIn('root.on("Init", &[])?;', source)
+        self.assertIn("if size != 96", source)
+
+    def test_invalid_signatures_and_modules(self):
+        for mutate in [
+            lambda r: r.update(module="unsupported.dll"),
+            lambda r: r["entries"][1].update(params=["i64"]),
+            lambda r: r["entries"][2].update(msg="Changed"),
+            lambda r: r["entries"][1].update(msg="bad-name"),
+            lambda r: r["entries"][0].update(thunk=1),
+            lambda r: r["state"].update(release_entry="unrelated"),
+            lambda r: r.update(context_exports=[]),
+            lambda r: r["host_services"][0].update(symbol="unknown"),
+        ]:
+            with self.subTest(mutate=mutate):
+                schema = api_receipt()
+                mutate(schema)
+                with self.assertRaises(ValueError):
+                    generate(schema)
+
+    def test_invalid_aggregate(self):
+        for mutate in [
+            lambda c: c.update(element_entry="acmod.list.99.elem.v1"),
+            lambda c: c["elements"].update(record_size=0),
+            lambda c: c["elements"]["fields"][0].update(offset=23),
+            lambda c: c["elements"]["fields"][1].update(name="number"),
+            lambda c: c["elements"]["fields"][1].update(kind="list"),
+        ]:
+            with self.subTest(mutate=mutate):
+                schema = api_receipt()
+                mutate(schema["cells"][0])
+                with self.assertRaises(ValueError):
+                    generate(schema)
+
+
+if __name__ == "__main__":
+    unittest.main()
