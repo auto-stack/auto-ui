@@ -106,13 +106,7 @@ impl RustGenerator {
             s.push_str(if init { "            __focus_request: None, __focus_epoch: Default::default(),\n" }
                         else {"    __focus_request: Option<String>,\n    __focus_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,\n"});
         }
-        if self.pumps_desktop() {
-            s.push_str(if init {
-                "            __elapsed_ms: 0,\n"
-            } else {
-                "    __elapsed_ms: u64,\n"
-            });
-        }
+        s.push_str(&self.timers.state(init));
         s
     }
     pub(super) fn desktop_sync(
@@ -151,8 +145,8 @@ impl RustGenerator {
         code.push_str("        None\n    }\n");
         code
     }
-    pub(super) fn desktop_heartbeat(&self, widget: &AuraWidget) -> String {
-        if !self.pumps_desktop() {
+    pub(super) fn desktop_heartbeat(&self) -> String {
+        if !self.timers.has_pulse() {
             return String::new();
         }
         let msg = self.current_msg_name();
@@ -167,22 +161,7 @@ impl RustGenerator {
                 }}
 "#));
         }
-        if let Some((period, event)) = widget
-            .timers
-            .first()
-            .map(|t| (t.every_ms, t.event.as_str()))
-            .or_else(|| widget.tick_interval.map(|n| (n as u64, "Tick")))
-        {
-            let period = period.max(1);
-            s.push_str(&format!(
-                r#"                self.__elapsed_ms += 50;
-                while self.__elapsed_ms >= {period} {{
-                    self.__elapsed_ms -= {period};
-                    self.on({msg}::{event});
-                }}
-"#
-            ));
-        }
+        s.push_str(&self.timers.dispatch(&msg));
         for (name, site) in self.desktop_children() {
             let field = Self::child_instance_field(name, Some(site));
             let args = &site.constructor_args;
