@@ -1641,6 +1641,7 @@ fn collect_local_elems(
         self.active_ref_loop_vars.borrow_mut().clear();
         self.active_loop_var_collections.borrow_mut().clear();
         self.active_str_list_locals.borrow_mut().clear();
+        self.handler_int_list_vars.borrow_mut().clear();
         self.active_value_locals.borrow_mut().clear();
         self.current_fn_returns_value_vec.set(false);
         // PLAN-052：value_returning 不在此清——generate() 入口先于
@@ -11529,6 +11530,9 @@ fn collect_local_elems(
                     }
                 }
             }
+            // The parent's fields originate in a HashMap. Keep cloned child
+            // assignments deterministic across independent generator runs.
+            sync_fields.sort();
             let store_pairs = self.child_store_sync_pairs(tag);
 
             if sync_fields.is_empty() && store_pairs.is_empty() {
@@ -14235,6 +14239,20 @@ fn collect_local_elems(
             }
             _ => param,
         };
+        // Event arguments come from the view extractor as paths. A computed
+        // receiver is a getter, including when a field of its result is passed.
+        // Leave loop variables, calls and more complex expressions untouched.
+        let computed;
+        let param = match param.strip_prefix("self.").and_then(|path| path.split_once('.')) {
+            Some((head, tail)) if self.computed_names.contains(head)
+                && tail.split('.').all(|part| !part.is_empty()
+                    && part.chars().all(|c| c == '_' || c.is_alphanumeric())) =>
+            {
+                computed = format!("self.{head}().{tail}");
+                computed.as_str()
+            }
+            _ => param,
+        };
         // PLAN-284：事件实参里的 `if cond { a } else { b }` 形态不能按点号直切；
         // 先改写条件内的 Value 字段/索引访问，再按目标载荷型为字符串分支补 `.to_string()`。
         let payload_ty = self
@@ -14635,6 +14653,9 @@ fn collect_local_elems(
     /// PLAN-039 T-12：pub 化——auto-man 侧 store 文件级自由 fn（kanban
     /// `fn esc` 株）的函数体翻译复用此链（join/postprocess 全含）。
     pub fn generate_handler_body(&self, payload: &LogicPayload) -> String {
+        // The generator is also reused for sibling free functions. An int
+        // list in one body must not narrow a namesake text list in the next.
+        self.handler_int_list_vars.borrow_mut().clear();
         self.active_str_list_locals.borrow_mut().clear();
         self.active_value_locals.borrow_mut().clear();
         self.active_ref_loop_vars.borrow_mut().clear();
@@ -14664,6 +14685,7 @@ fn collect_local_elems(
         fix_contains_string_pattern_for_ui(&mut body);
         // PLAN-036 T-02：String 局部收 Value 元素赋值降串（face_apps src）。
         fix_string_local_value_element_assign(&mut body);
+        self.handler_int_list_vars.borrow_mut().clear();
         self.active_str_list_locals.borrow_mut().clear();
         self.active_value_locals.borrow_mut().clear();
         self.active_ref_loop_vars.borrow_mut().clear();
@@ -14984,6 +15006,7 @@ fn collect_local_elems(
                 // Explicit List<str> keeps its element type even for [].
                 // Iteration and bounds-checked indexing below use owned text.
                 if declared == "Vec<String>" && !name.starts_with('.') {
+                    self.handler_int_list_vars.borrow_mut().remove(name);
                     self.active_str_list_locals.borrow_mut().insert(name.to_owned());
                     self.active_value_locals.borrow_mut().remove(name);
                     let mutable = if matches!(store.kind, auto_ui_dialect::ir::StoreKind::Var) { "mut " } else { "" };
@@ -14995,6 +15018,7 @@ fn collect_local_elems(
                     return format!("let {mutable}{name}: Vec<String> = {init}");
                 }
                 if declared == "Vec<i32>" && !name.starts_with('.') {
+                    self.active_str_list_locals.borrow_mut().remove(name);
                     self.handler_int_list_vars.borrow_mut().insert(name.to_owned());
                     let mutable = if matches!(store.kind, auto_ui_dialect::ir::StoreKind::Var) { "mut " } else { "" };
                     let init = if matches!(store.expr, Expr::Array(ref values) if values.is_empty()) {
