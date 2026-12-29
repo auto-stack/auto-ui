@@ -4,6 +4,19 @@ import re
 KINDS = {"String": "str", "i32": "int", "bool": "bool", "f32": "float"}
 
 
+def assign(path, ty):
+    # from_value::<Vec<Value>> recursively rebuilds the already parsed tree.
+    # Move its elements directly and keep typed deserialization for records.
+    expr = {
+        "Vec<serde_json::Value>": 'match value { serde_json::Value::Array(v) => v, _ => panic!("bad AC list") }',
+        "String": 'match value { serde_json::Value::String(v) => v, _ => panic!("bad AC text") }',
+        "i32": 'value.as_i64().and_then(|v| i32::try_from(v).ok()).expect("bad AC int")',
+        "i64": 'value.as_i64().expect("bad AC i64")',
+        "bool": 'value.as_bool().expect("bad AC bool")',
+    }.get(ty, f'serde_json::from_value(value).expect("bad {path}")')
+    return f"self.{path} = {expr};"
+
+
 def child_bridge(store, host, remaining, handlers, fields):
     msg = store + "Msg"
     # Retain only constructors that native children call. All other message
@@ -33,21 +46,26 @@ def child_bridge(store, host, remaining, handlers, fields):
         declarations.append(declaration)
         arms.append(f'            {msg}::{pattern} => root.on("{event}", &[{values}]),')
     sync = "\n".join(
-        f'        self.{name}=serde_json::from_value(state.remove("st_{name}").expect("missing st_{name}")).expect("bad st_{name}");'
-        for name in sorted(fields))
+        f"                {i} => {{ {assign(name, ty)} }}"
+        for i, (name, ty) in sorted(fields.items()))
     source = f"""
 #[derive(Debug, Clone, PartialEq)]
 pub enum {msg} {{ {", ".join(declarations)} }}
 impl {store} {{
     fn on(&mut self, msg: {msg}) {{
-        let mut root = self.__owner.as_ref().expect("unbound AC Store").0.borrow_mut();
+        let owner = self.__owner.as_ref().expect("unbound AC Store");
+        let mut root = owner.0.borrow_mut();
         match msg {{
 {chr(10).join(arms)}
         }}.expect("AC child event");
-        let mut snapshot = root.state().expect("AC child state");
+        let changes = root.changes(owner.1, true).expect("AC child state");
         drop(root);
-        let state = snapshot.as_object_mut().expect("AC child object");
+        for (i, value) in changes.fields {{
+            match i {{
 {sync}
+                _ => {{}}
+            }}
+        }}
     }}
 }}
 """

@@ -38,6 +38,9 @@ class ApplicationRoot(unittest.TestCase):
         self.assertIn('("rows",field0,Kind::Rows(elem0,24,', source)
         self.assertIn('root.on("Init", &[])?;', source)
         self.assertIn("if size != 96", source)
+        self.assertIn("const DIRTY_BYTES: usize = 1;", source)
+        self.assertIn("fn state_dirty(ptr:i64,out:i64,cap:i32)->i32", source)
+        self.assertIn("self.pending[i / 8]", source)
 
     def test_invalid_signatures_and_modules(self):
         for mutate in [
@@ -49,6 +52,9 @@ class ApplicationRoot(unittest.TestCase):
             lambda r: r["entries"][1].update(msg="bad-name"),
             lambda r: r["entries"][0].update(thunk=1),
             lambda r: r["state"].update(release_entry="unrelated"),
+            lambda r: r["state"].update(dirty_entry="unrelated"),
+            lambda r: r["state"].update(dirty_bytes=True),
+            lambda r: r["state"].update(dirty_bytes=2),
             lambda r: r.update(context_exports=[]),
             lambda r: r["host_services"][0].update(symbol="unknown"),
         ]:
