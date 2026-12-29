@@ -1,0 +1,93 @@
+"""Link AC service COFF entries and in-process routes to the desktop host."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import desktop_api
+
+HERE = Path(__file__).resolve().parent
+BUILTINS = "enter leave abort lit copy push pull take_error truth".split()
+
+
+def digest(p):
+    return sha256(p.read_bytes()).hexdigest()
+
+
+def verify(obj: Path, back: Path, receipt=None):
+    meta = json.loads(obj.with_suffix('.services.json').read_bytes())
+    if (meta['abi'], meta['target'], meta['object_sha256']) != (
+            'ac.services/2', 'x86_64-pc-windows-msvc', digest(obj)):
+        raise ValueError('native service object mismatch')
+    actual = {'back::' + p.stem: digest(p) for p in back.glob('*.at')}
+    if not actual or actual != meta['modules']:
+        raise ValueError('native service sources changed')
+    if receipt:
+        for row in receipt['modules']:
+            if row['key'].startswith('back::') and actual.get(row['key']) != row['source_sha256']:
+                raise ValueError(f"stale frontend import {row['key']}")
+    allowed = json.loads((HERE / 'service_imports.json').read_bytes())
+    for key, arities in meta['imports'].items():
+        if key not in allowed or not arities or set(arities) - set(allowed[key]):
+            raise ValueError(f'unsupported service intrinsic {key} {arities}')
+    return meta
+
+
+def symbols(meta):
+    result = []
+    for k in [*BUILTINS, *meta['imports']]:
+        arity = 1 if k in ('enter', 'lit', 'copy') else max(meta['imports'].get(k, [0]))
+        fields = ''.join(', ' + n for n in "abcde"[:arity])
+        result.append(f'binding!(ac_service_{k.replace(".", "_")}_v2, "{k}"{fields});')
+    result.append('unsafe fn entry(id:usize, ptr:*mut std::ffi::c_void)->Fallible<i32>{')
+    result.append('unsafe extern "C" {')
+    ids = [i for name, (i, _) in meta['functions'].items() if name.startswith('api.')]
+    if not ids or any(type(i) is not int or i < 0 for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError('invalid native API entry points')
+    result += [f'fn ac_service_entry_{i}_v1(cx:*mut std::ffi::c_void)->i32;' for i in ids]
+    result += ['}', 'match id {']
+    result += [f'{i}=>Ok(unsafe{{ac_service_entry_{i}_v1(ptr)}}),' for i in ids]
+    result += ['_=>Err("unknown AC service entry".into()),', '}', '}']
+    return '\n'.join(result)
+
+def routes(meta, source, calendar=False):
+    arms, seen = [], set()
+    for start in re.finditer(r'^[ \t]*(#\s*\[\s*api\b)', source, re.M):
+        route = desktop_api.ROUTE.match(source, start.start(1))
+        if not route:
+            raise ValueError(f'unsupported route at {start.start()}')
+        method, path, name, params, _ = route.groups()
+        if calendar and (not path.startswith('/api/v1/') or name == 'test_setup'):
+            continue
+        index, names = meta['functions']['api.' + name]
+        fields = [s.split() for s in params.split(',') if s.strip()]
+        if names != [k for k, t in fields] or (method, path) in seen:
+            raise ValueError(f'invalid API signature or duplicate route {name}')
+        seen.add((method, path))
+        service = 1 if method == 'GET' else 3
+        if calendar:
+            keys = ','.join(map(json.dumps, names))
+            lines = [f'let args = Args::parse(service, query, payload, &[{keys}])?;']
+            args = [f'args.{t}("{k}")?' for k, t in fields]
+        else:
+            lines, call = desktop_api.arguments(method, fields)
+            args = [arg.removeprefix('&') for arg in call.split(', ')] if call else []
+        values = ', '.join(f'serde_json::Value::from({arg})' for arg in args)
+        lines += [f'let result=crate::service_runtime::invoke({index},vec![{values}]).map_err(|_| FAILURE)?;',
+                  'serde_json::to_vec(&result).map_err(|_| FAILURE)']
+        arms.append(f'({service}, "{path}") => {{\n' + '\n'.join(lines) + '\n},\n')
+    if not arms:
+        raise ValueError('missing service routes')
+    if calendar:
+        return (HERE / 'calendar_host.rs').read_text('utf8').replace('// GENERATED ROUTES', ''.join(arms))
+    return 'mod desktop_api {\n' + desktop_api.dispatcher(arms) + '\n}\n'
+
+
+def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False):
+    meta = verify(obj, back, receipt)
+    out.mkdir(parents=True, exist_ok=True)
+    for item in ('service_runtime.rs', 'service_values.rs', 'service_io.rs'):
+        (out / item).write_bytes((HERE / item).read_bytes())
+    (out / 'constants.json').write_text(json.dumps(meta['constants']), 'utf8')
+    (out / 'service_symbols.rs').write_text(symbols(meta), 'utf8')
+    (out / 'service_routes.rs').write_text(routes(meta, (back / 'api.at').read_text('utf8'), calendar), 'utf8')
+    return 'mod service_values;\nmod service_runtime;\nmod service_io;\ninclude!("service_routes.rs");\n'

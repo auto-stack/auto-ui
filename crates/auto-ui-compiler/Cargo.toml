@@ -25,7 +25,7 @@ auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
 auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
 # PLAN-910: generated front member receipt discovery (published exe path).
-auto-generation-core = { path = "../../../auto-lang/crates/auto-generation-core" }
+auto-generation-core = { path = "../../../auto-lang/crates/auto-generation-core", default-features = false }
 auto-ui-dialect = { path = "../auto-ui-dialect" }
 # PLAN-814 T-03 Batch 1：action_config 解析消费的轻前端 crate（与 SDK 同源）。
 auto-atom = { path = "../../../auto-lang/crates/auto-atom" }
