@@ -50,7 +50,8 @@ fn parse_fixture(source: &str) -> (RustGenerator, AuraWidget) {
 
 #[test]
 fn keyed_editor_notifications_resolve_empty_markers_only() {
-    let (mut gen, app) = parse_fixture(r#"
+    let (mut gen, app) = parse_fixture(
+        r#"
 store Notes {
     msg { Set(str) }
     model { var id str = "current" }
@@ -70,13 +71,17 @@ widget App {
         .Explicit(s) -> { store.Set(s) }
     }
 }
-"#);
+"#,
+    );
     let root = gen.ac_linked_root(&app).unwrap();
     let rust = root["rust"].as_str().unwrap();
     let arm = |msg: &str| rust.lines().find(|line| line.contains(msg)).unwrap();
     let edit = arm("AppMsg::Changed(arg0) =>");
     assert!(edit.contains("if arg0.is_empty()"), "{edit}");
-    assert!(edit.contains("code_editor_text(&(self.store.id))"), "{edit}");
+    assert!(
+        edit.contains("code_editor_text(&(self.store.id))"),
+        "{edit}"
+    );
     assert!(edit.contains("else { arg0 }"), "{edit}");
     assert!(arm("AppMsg::Explicit(arg0) =>").contains("serde_json::json!(arg0)"));
 }
@@ -121,4 +126,56 @@ fn a_misclassified_init_cannot_use_the_no_init_path() {
     let init = app.lifecycle.remove(0);
     app.handlers.insert(".Init".into(), init.payload);
     assert!(gen.ac_linked_root(&app).unwrap_err().contains("Init"));
+}
+
+#[test]
+fn static_init_api_uses_the_linked_event_instead_of_a_second_boot_task() {
+    let (mut gen, mut app) = parse_fixture(
+        r#"
+store Notes { model { var active bool = false } }
+widget App {
+    model { var rows List = [] }
+    view { text "loading" }
+    on { .Init -> { .rows = list_notes() } }
+}
+"#,
+    );
+    app.api_imports = vec!["list_notes".to_owned()];
+    assert!(gen.generate_rust(&app).unwrap().contains("__InitLoaded"));
+    let root = gen.ac_linked_root(&app).unwrap();
+    assert_eq!(root["events"], serde_json::json!(["Init"]));
+    let code = root["rust"].as_str().unwrap();
+    assert!(code.contains("self.on(AppMsg::Init);"));
+    assert_eq!(code.matches("self.__ac_sync();").count(), 1);
+    assert!(!code.contains("__InitLoaded"));
+    assert!(!code.contains("list_notes("));
+}
+
+#[test]
+fn no_init_actions_register_once_after_projection_and_keep_declared_events() {
+    let (mut gen, app) = parse_fixture(
+        r#"
+store Notes {
+    model { var active bool = false }
+    msg { Select }
+    on { .Select -> { .active = true } }
+}
+widget App {
+    msg { Select }
+    actions {
+        action (id: "note.select", handler: .Select, title: "Select", shortcut: "Ctrl+K")
+    }
+    view { text "notes" }
+    on { .Select -> { store.Select() } }
+}
+"#,
+    );
+    let root = gen.ac_linked_root(&app).unwrap();
+    assert_eq!(root["events"], serde_json::json!(["Select"]));
+    let code = root["rust"].as_str().unwrap();
+    assert_eq!(code.matches("set_dsl_action_config_from_block").count(), 1);
+    assert!(code.find("self.__ac_sync();").unwrap() < code.find("note.select").unwrap());
+    assert!(!code.contains("AppMsg::Init"));
+    let store = gen.ac_store_root(&app, false).unwrap();
+    assert!(store["rust"].as_str().unwrap().contains("note.select"));
 }

@@ -187,18 +187,21 @@ impl RustGenerator {
             include_str!("dialog_mailbox.in")
         )
     }
+    pub(super) fn action_registration(widget: &AuraWidget) -> Option<String> {
+        let block = serde_json::to_string(widget.actions.as_ref()?)
+            .expect("serializable action declarations");
+        Some(format!(
+            r#"            let config = serde_json::from_str({block:?}).expect("embedded actions");
+            auto_ui_runtime::ui::action_config::set_dsl_action_config_from_block(&config,None);
+"#
+        ))
+    }
     pub(super) fn desktop_update(widget: &AuraWidget, on: &str) -> String {
         let mut pre = String::new();
-        if let Some(actions) = &widget.actions {
-            if widget.lifecycle.iter().any(|lc| lc.name == "Init") {
-                let block =
-                    serde_json::to_string(actions).expect("serializable action declarations");
+        if widget.lifecycle.iter().any(|lc| lc.name == "Init") {
+            if let Some(register) = Self::action_registration(widget) {
                 pre.push_str(&format!(
-                    r#"        if matches!(&msg, {}Msg::Init) {{
-            let config = serde_json::from_str({block:?}).expect("embedded actions");
-            auto_ui_runtime::ui::action_config::set_dsl_action_config_from_block(&config,None);
-        }}
-"#,
+                    "        if matches!(&msg, {}Msg::Init) {{\n{register}        }}\n",
                     widget.name
                 ));
             }
