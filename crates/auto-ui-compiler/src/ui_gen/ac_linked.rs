@@ -10,6 +10,25 @@ impl RustGenerator {
         // A local model owns its AC state even without a shared Store.
         // Emit null in that case so clients do not manufacture a mirror.
         let store = self.canonical_store_name();
+        if store.is_none() {
+            // A missing declaration is not a local model. Keep the same
+            // checked Store call contract for every kind of AC event.
+            let mut calls = Vec::new();
+            let payloads = widget.handlers.values()
+                .chain(widget.lifecycle.iter().map(|event| &event.payload))
+                .chain(widget.watchers.iter().map(|watch| &watch.payload));
+            for payload in payloads {
+                if let LogicPayload::AstStmts(stmts) = payload {
+                    Self::collect_store_call_owners(stmts, &mut calls);
+                }
+            }
+            if let Some(setup) = &widget.setup {
+                Self::collect_store_call_owners(&setup.body.stmts, &mut calls);
+            }
+            if let Some(call) = calls.first() {
+                return Err(format!("{} needs a Store for {call}", widget.name));
+            }
+        }
         if self.router_page && !self.router_root {
             return Err("static root navigation requires a routes block".into());
         }
