@@ -112,12 +112,12 @@ def projection(cells, bindings, types, mirrors, timer):
     return "\n".join(arms), child
 
 
-def linked_surface(tool, out, inputs, package, host=None):
+def linked_surface(tool, out, inputs, package, host=None, *, required_events=None):
     doc = emit_surface(tool, out/"surface.json", inputs, "App", static=True, independent=host is None)
-    return assemble(doc, out, package, host)
+    return assemble(doc, out, package, host, required_events=required_events)
 
 
-def assemble(doc, out, package, host=None):
+def assemble(doc, out, package, host=None, *, required_events=None):
     face = doc["widgets"]["App"]
     root = face["static_root"]
     store = root["store"]
@@ -132,23 +132,50 @@ def assemble(doc, out, package, host=None):
             raise ValueError(f"incompatible {name} payload")
     if set(root["events"]) != {k for k in handlers if not k.startswith("St_")}:
         raise ValueError("incomplete public event coverage")
+    if required_events is not None:
+        required_events.update(root["events"])
     # Preserve the typed data transfer object. There must be no live native
     # implementation of the Store behind the generated AC view.
-    store_open = f"pub struct {store} {{"
     front = doc["native_front"] if host is None else None
-    if front is not None:
-        host = front["store"]
-    if store is None:
-        if (front is None or host is not None or front["snapshot"] is not None
+    multi = front is not None and "stores" in front
+    if multi:
+        aliases = root["stores"]
+        schemas = front["stores"]
+        if (len(aliases) < 2 or len(set(aliases.values())) != len(aliases)
+                or set(aliases.values()) != set(schemas) or set(schemas) != set(doc["stores"])
+                or aliases.get("store") != store or face["stores"] != aliases
+                or front["store"] is not None or front["snapshot"] is not None):
+            raise ValueError("inconsistent multi-Store declarations")
+    elif store is None:
+        if (front is None or front["store"] is not None or front["snapshot"] is not None
                 or doc["stores"] or any(name.startswith("St_") for name in handlers)):
             raise ValueError("unexpected Store or handler for a local model")
-        fields = ""
+        aliases, schemas = {}, {}
     else:
-        if host.count(store_open) != 1:
-            raise ValueError("ambiguous native Store")
-        fields = host.split(store_open)[1].split("\n}")[0]
-    field_names, mirrors = store_projection(fields, face["fields"], package["cells"])
-    bindings = {f"st_{name}":f"store.{name}" for name in field_names}
+        aliases = {"store": store}
+        schemas = {store: front if front is not None else {"store": host}}
+    bindings, types, declarations = {}, {}, {}
+    mirrors = ""
+    for alias, kind in aliases.items():
+        if not re.fullmatch(r"[a-zA-Z_]\w*", alias, re.ASCII) or alias in face["fields"]:
+            raise ValueError(f"invalid or shadowed Store alias {alias}")
+        store_open = f"pub struct {kind} {{"
+        declaration = schemas[kind]["store"]
+        if declaration.count(store_open) != 1:
+            raise ValueError(f"ambiguous native Store {kind}")
+        fields = declaration.split(store_open)[1].split("\n}")[0]
+        declarations[kind] = (store_open, fields)
+        names, mirror = store_projection(fields, face["fields"], package["cells"])
+        if multi and mirror:
+            raise ValueError("ambiguous model mirror in multi-Store projection")
+        mirrors = mirror
+        for name in names:
+            key = f"st_{name}"
+            if key in bindings or key in face["fields"]:
+                raise ValueError(f"ambiguous AC field {key}")
+            bindings[key] = f"{alias}.{name}"
+        types.update({f"{alias}.{k}": v for k, v in re.findall(
+            r"^\s*pub (\w+): (.*),$", fields, re.M)})
     bindings.update({name:name for name in face["fields"]})
     meta, checks = timer_metadata(face, bindings, package["cells"])
     focus, drain = focus_metadata(root["rust"], package["cells"])
@@ -158,7 +185,6 @@ def assemble(doc, out, package, host=None):
     if set(bindings) | meta != {f["name"] for f in package["cells"]}:
         other = {f["name"] for f in package["cells"]}
         raise ValueError(f"AC projection mismatch, missing {sorted(set(bindings)-other)}, extra {sorted(other-set(bindings))}")
-    types = {"store." + k: v for k, v in re.findall(r"^\s*pub (\w+): (.*),$", fields, re.M)}
     types.update(face["fields"])
     sync, child_fields = projection(package["cells"], bindings, types, mirrors, checks)
     component = root["rust"] + """
@@ -189,25 +215,48 @@ impl App {
 """
     if front is not None:
         pre, children, helpers = "", front["children"], front["helpers"]
-        snapshot = front["snapshot"]
     else:
         pre, children, helpers, snapshot = split_legacy(host, store)
-    if store is None:
-        (out/"root.rs").write_text(component, encoding="utf8")
-        return component + "\n" + children + helpers
-    owner, attach, forwarding = child_bridge(
-        store, host, pre + root["rust"] + children + helpers, handlers, child_fields)
-    if owner:
-        component = component.replace("// @attach@", attach)
+        schemas[store]["snapshot"] = snapshot
+    models, attachments = [], []
+    remaining = pre + root["rust"] + children + helpers
+    for alias, kind in aliases.items():
+        store_open, fields = declarations[kind]
+        schema = schemas[kind]
+        if multi:
+            # Aliases belong to a module, not a type. A child may import
+            # the same two stores in the opposite order from its parent.
+            names = {a for item in doc["widgets"].values()
+                     for a, ty in item.get("stores", {}).items() if ty == kind}
+            fields_for_child = {}
+            for index, cell in enumerate(package["cells"]):
+                path = bindings.get(cell["name"], "")
+                if path.startswith(alias + "."):
+                    fields_for_child[index] = (path[len(alias)+1:], types[path])
+        else:
+            names, fields_for_child = {alias}, child_fields
+        owner, attach, forwarding = child_bridge(
+            kind, schema["store"], remaining, handlers, fields_for_child,
+            required_events=required_events, aliases=names, root_alias=alias, qualified=multi)
+        if owner:
+            attachments.append(attach)
+        model = f"#[derive(Clone, Debug, Default)]\n{store_open}{owner}{fields}\n}}\nimpl {kind} {{ fn new() -> Self {{ Self::default() }} }}\n"
+        model += "impl " + kind + " {\n" + schema["snapshot"] + "\n}\n"
+        models.append(model + forwarding)
+    if attachments:
+        component = component.replace("// @attach@", " ".join(attachments))
+        # Pull the authoritative frame after a child dispatch. Copying
+        # another child's stale alias back afterwards could undo changes in
+        # a different Store made by the same AC transaction.
+        keys = "|".join(map(re.escape, aliases))
+        restore = (r"\1" if multi else r"\g<0>\n\1")
         component = re.sub(
-            r"(?m)^( +)self\.store = (?:self\.\w+\.store\.clone\(\)|__child\.store);$",
-            r"\g<0>\n\1if self.__ac.1 != Some(self.__ac.0.borrow().version()) { self.__ac_sync(); }",
+            rf"(?m)^( +)self\.(?:{keys}) = (?:self\.\w+\.\w+\.clone\(\)|__child\.\w+);$",
+            restore + "if self.__ac.1 != Some(self.__ac.0.borrow().version()) { self.__ac_sync(); }",
             component)
     (out/"root.rs").write_text(component, encoding="utf8")
-    model = f"#[derive(Clone, Debug, Default)]\n{store_open}{owner}{fields}\n}}\nimpl {store} {{ fn new() -> Self {{ Self::default() }} }}\n"
-    model += "impl " + store + " {\n" + snapshot + "\n}\n"
-    source = pre + component + "\n" + children + model + forwarding + helpers
-    if f"impl Component for {store}" in source:
+    source = pre + component + "\n" + children + "".join(models) + helpers
+    if any(f"impl Component for {kind}" in source for kind in aliases.values()):
         raise ValueError("residual Rust Store logic")
     return source
 

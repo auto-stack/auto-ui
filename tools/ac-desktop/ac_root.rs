@@ -252,24 +252,24 @@ impl Drop for Root {
 
 fn copy(accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    append(&mut bytes, accessor)?;
+    append(&mut bytes, 32, accessor)?;
     Ok(bytes)
 }
 
-fn append(bytes: &mut Vec<u8>, mut accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<usize> {
+fn append(bytes: &mut Vec<u8>, capacity: i32, mut accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<usize> {
     let mut status = 0_i32;
     let start = bytes.len();
-    bytes.resize(start + 32, 0);
+    bytes.resize(start + capacity as usize, 0);
     let mut n = accessor(
         bytes[start..].as_mut_ptr() as i64,
-        32,
+        capacity,
         (&mut status as *mut i32) as i64,
     );
     check("accessor", status)?;
     if n < 0 {
         let need = n
             .checked_neg()
-            .filter(|s| (33..=64 * 1024 * 1024).contains(s))
+            .filter(|s| *s > capacity && *s <= 64 * 1024 * 1024)
             .ok_or_else(|| format!("invalid frame length {n}"))?;
         bytes.resize(start + need as usize, 0);
         n = accessor(
@@ -315,7 +315,7 @@ impl ListImages {
         };
         let image = &mut self.scratch;
         image.clear();
-        if append(image, |out, cap, status| unsafe {
+        if append(image, 4, |out, cap, status| unsafe {
             field(ptr, out, cap, status)
         })? != 4
         {
@@ -327,10 +327,21 @@ impl ListImages {
         }
         let old = self.values.get(&i);
         let other = self.retained - old.map_or(0, |b| b.len());
+        // Even a short-buffer probe serializes each dynamic row. Predict
+        // capacity from the prior image. Hints can be stale after reordering;
+        // still read every row, compare the bytes and retry larger frames.
+        let mut prior = old.and_then(|bytes| bytes.get(4..)).unwrap_or_default();
         for index in 0..count {
+            let capacity = if prior.len() >= 4 {
+                let size = word(prior)? as usize;
+                prior = prior.get(4 + size..).ok_or("corrupt cached list frame")?;
+                size.clamp(32, 64 * 1024) as i32
+            } else {
+                32
+            };
             let at = image.len();
             image.extend_from_slice(&[0; 4]);
-            let n = append(image, |out, cap, status| unsafe {
+            let n = append(image, capacity, |out, cap, status| unsafe {
                 element(ptr, index, out, cap, status)
             })?;
             image[at..at + 4].copy_from_slice(&(n as u32).to_le_bytes());

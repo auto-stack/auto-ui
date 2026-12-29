@@ -17,16 +17,18 @@ def assign(path, ty):
     return f"self.{path} = {expr};"
 
 
-def child_bridge(store, host, remaining, handlers, fields):
+def child_bridge(store, host, remaining, handlers, fields, *, required_events=None,
+                 aliases=("store",), root_alias="store", qualified=False):
     msg = store + "Msg"
     # Retain only constructors that native children call. All other message
     # handlers are internal to AC and need no Rust stand-in.
-    refs = re.findall(rf"\bself\.store\.on\({msg}::(\w+)", remaining)
-    if len(refs) != remaining.count(msg):
+    alias = "(?:" + "|".join(map(re.escape, sorted(aliases))) + ")"
+    refs = re.findall(rf"\bself\.{alias}\.on\({msg}::(\w+)", remaining)
+    if len(refs) != len(re.findall(rf"\b{re.escape(msg)}\b", remaining)):
         raise ValueError(f"unresolved child reference to {msg}")
     if not refs:
         return "", "", ""
-    if re.search(r"\.store\.\w+\s*=(?!=)", remaining):
+    if re.search(rf"\.{alias}\.\w+\s*=(?!=)", remaining):
         raise ValueError("child writes directly to a projected Store")
     enum = host.split(f"pub enum {msg} {{", 1)[1].split("\n}", 1)[0]
     declarations, arms = [], []
@@ -35,10 +37,12 @@ def child_bridge(store, host, remaining, handlers, fields):
         if len(variants) != 1:
             raise ValueError(f"missing or ambiguous {msg}::{key}")
         payload = variants[0].split(", ") if variants[0] else []
-        event = "St_" + key
+        event = f"St_{store}_{key}" if qualified else "St_" + key
         if any(t not in KINDS for t in payload) or handlers.get(event, {}).get("payload") != [
                 KINDS[t] for t in payload]:
             raise ValueError(f"invalid child event {event}")
+        if required_events is not None:
+            required_events.add(event)
         declaration = f"{key}({variants[0]})" if payload else key
         args = [f"x{i}" for i in range(len(payload))]
         pattern = f"{key}({','.join(args)})" if args else key
@@ -69,4 +73,4 @@ impl {store} {{
     }}
 }}
 """
-    return "\n    __owner: Option<AcInstance>,", "self.store.__owner=Some(self.__ac.clone());", source
+    return "\n    __owner: Option<AcInstance>,", f"self.{root_alias}.__owner=Some(self.__ac.clone());", source

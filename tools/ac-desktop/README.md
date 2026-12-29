@@ -342,5 +342,20 @@ tested trees with flat back modules and synchronous GET/POST contracts.
 Arbitrary async services and other targets require additional coverage.
 Older adapter paths are retained for compatibility.
 
+The independent path validates the full static receipt before choosing
+the Rust adapters needed by public events and native children. It archives
+the verified COFF set with the toolchain's rust-lld so only reachable
+members need to enter the EXE. The archive is a build input only.
+
+Each root has its own state and projection cache. List accessors get
+bounded capacity hints from the previous image. Hints do not establish
+identity or equality. Each row is reread, with one checked retry for
+growth, before comparing the actual bytes. Multiple Store types must
+have disjoint static fields. Child aliases resolve by type within their
+module and dispatch to the owning root. Duplicate fields, mismatched
+declarations and missing event signatures fail generation.
+
+Set `AC_SERDE_JSON_RLIB` to the absolute path of the SDK's serde_json rlib
+to compile and run the native list accessor tests on x64 Windows.
 Set `AC_SURFACE_BIN` and `AC_BRIDGE_BIN` and run
 `python -B -m unittest discover` for the offline desktop suite.
