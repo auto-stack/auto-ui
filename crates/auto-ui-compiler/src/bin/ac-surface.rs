@@ -95,12 +95,21 @@ fn run() -> Result<(), String> {
     for store in &stores {
         generator.prime_store_field_types(store);
     }
+    let store_root = env::var("AC_STORE_ROOT").ok();
+    // Standalone desktop hosts consume this document directly. Keep Store
+    // bodies and App handlers exclusively in the linked AC object package.
+    let native = env::var("AC_HOST_FRONT").as_deref() == Ok("1");
     for (_, code, ast, _) in &modules {
         generator.register_bare_fn_sigs_from_source(code, true);
         for stmt in ast.domain_stmts() {
             if let UiStmt::WidgetDecl(decl) = stmt {
                 generator.register_ac_child(&decl);
-                if env::var("AC_HOST_FRONT").as_deref() == Ok("1") {
+                if native {
+                    if let [store] = stores.as_slice() {
+                        if store_root.as_deref() != Some(decl.name.as_str()) && decl.routes.is_none() {
+                            generator.register_borrowed_view(decl.name.as_str(), store.name.as_str());
+                        }
+                    }
                     let fields = decl.model.iter().flat_map(|model| &model.fields)
                         .filter_map(|field| {
                             let ty = auto_ui_compiler::ui_gen::rust::rust_type_of(&field.ty);
@@ -112,10 +121,6 @@ fn run() -> Result<(), String> {
             }
         }
     }
-    let store_root = env::var("AC_STORE_ROOT").ok();
-    // Standalone desktop hosts consume this document directly. Keep Store
-    // bodies and App handlers exclusively in the linked AC object package.
-    let native = env::var("AC_HOST_FRONT").as_deref() == Ok("1");
     let mut children = String::new();
     let mut helpers = String::new();
     let mut editor_imports = std::collections::HashSet::<String>::new();

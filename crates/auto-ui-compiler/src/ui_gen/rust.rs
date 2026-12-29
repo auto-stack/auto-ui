@@ -138,6 +138,9 @@ pub struct RustGenerator {
     timers: native_timers::Schedule,
     rows: native_rows::Rows,
     partitioned: bool,
+    // Opt in only when the independent host generates both sides of
+    // the read-only view call in the same typed, single-Store graph.
+    borrowed_views: std::collections::HashMap<String, String>,
 
     /// PLAN-627: 当前 widget 的 `#[api]` 函数名清单（use back.api 两形态
     /// 抽取）——限定名调用 `api.X(...)` 的改写门（head 方法名 ∈ 此清单
@@ -521,6 +524,7 @@ impl RustGenerator {
             timers: Default::default(),
             rows: Default::default(),
             partitioned: false,
+            borrowed_views: Default::default(),
             api_imports: Vec::new(),
             message_variants: Vec::new(),
             needs_imports: true,
@@ -3106,8 +3110,17 @@ fn collect_local_elems(
             }
         }
 
-        // view() method
-        code.push_str(&self.generate_view_method(widget));
+        // Render a child's fields by reference. Store methods and computed
+        // getters must observe the same parent projection as the view.
+        let projected = self.borrowed_views.contains_key(widget_name);
+        let view = self.generate_view_method(widget, projected);
+        let borrowed = self.borrowed_views.get(widget_name)
+            .map(|store| self.borrowed_component_view(widget, store, &view));
+        if borrowed.is_some() {
+            code.push_str("    fn view(&self) -> View<Self::Msg> { self.__view_with_store(&self.store) }\n");
+        } else {
+            code.push_str(&view);
+        }
 
         // Carry declarative AutoUI `bind { ... }` entries into standalone
         // Rust/Iced. The runner resolves the normalized key to a typed msg.
@@ -3225,6 +3238,10 @@ fn collect_local_elems(
         }
 
         code.push_str("}\n");
+
+        if let Some(view) = borrowed {
+            code.push_str(&view);
+        }
 
         // PLAN-052：多路由根的路由应用方法（固有 impl）。
         if self.router_root {
@@ -4194,10 +4211,17 @@ fn collect_local_elems(
             }
     }
 
-    fn generate_view_method(&mut self, widget: &AuraWidget) -> String {
+    fn generate_view_method(&mut self, widget: &AuraWidget, projected: bool) -> String {
         let mut code = String::new();
 
-        code.push_str("    fn view(&self) -> View<Self::Msg> {\n");
+        if projected {
+            code.push_str(&format!(
+                "    fn __render(&self) -> View<<{} as Component>::Msg> {{\n",
+                widget.name
+            ));
+        } else {
+            code.push_str("    fn view(&self) -> View<Self::Msg> {\n");
+        }
 
         // Generate view tree
         let mut view_code = self.generate_view_tree(&widget.view_tree);
@@ -4329,7 +4353,10 @@ fn collect_local_elems(
 
     /// Generate computed properties impl block
     fn generate_computed_impl(&self, widget: &AuraWidget) -> String {
-        let widget_name = &widget.name;
+        self.generate_computed_for(widget, &widget.name)
+    }
+
+    fn generate_computed_for(&self, widget: &AuraWidget, widget_name: &str) -> String {
         let mut code = String::new();
 
         code.push_str(&format!("impl {} {{\n", widget_name));
@@ -11626,7 +11653,14 @@ fn collect_local_elems(
                 let raw = self.arg_to_rust(expr);
                 // PLAN-052：Value 桶 → typed 实体集合 prop 的边界转换。
                 let raw = self.coerce_value_to_typed_prop(tag, key, &raw);
-                constructor_args.push(self.coerce_arg_to_prop_type(&raw, tag, key));
+                let value = self.coerce_arg_to_prop_type(&raw, tag, key);
+                // A plain iterator binding is &T, while a child constructor
+                // owns its prop. Lifecycle rows already snapshot all props.
+                constructor_args.push(if self.ref_loop_vars.contains(&value) && !Self::owns_rows(tag, site) {
+                    format!("{value}.clone()")
+                } else {
+                    value
+                });
             }
         }
         if Self::owns_rows(tag, site) {
@@ -11659,6 +11693,13 @@ fn collect_local_elems(
                 }
             }
             let store_pairs = self.child_store_sync_pairs(tag);
+            if sync_code.is_empty() && site.is_some_and(|s| s.key_expr.is_none()) {
+                if let Some(alias) = self.borrowed_parent_alias(tag, &store_pairs) {
+                    return format!(
+                        "self.{field}.__view_with_store(&self.{alias}).map_msg(|m| {msg_name}::{message}(m))"
+                    );
+                }
+            }
             let mut store_sync_in = String::new();
             for (child_alias, parent_alias) in &store_pairs {
                 store_sync_in.push_str(&format!(
@@ -11727,6 +11768,14 @@ fn collect_local_elems(
             // assignments deterministic across independent generator runs.
             sync_fields.sort();
             let store_pairs = self.child_store_sync_pairs(tag);
+
+            if sync_fields.is_empty() {
+                if let Some(alias) = self.borrowed_parent_alias(tag, &store_pairs) {
+                    return format!(
+                        "{tag}::new({args_str}).__view_with_store(&self.{alias}).map_msg(|m| {msg_name}::{message}(m))"
+                    );
+                }
+            }
 
             if sync_fields.is_empty() && store_pairs.is_empty() {
                 format!(
@@ -28353,6 +28402,8 @@ mod ac_surface;
 mod ac_linked;
 #[path = "ac_route_props.rs"]
 mod ac_route_props;
+#[path = "native_borrow.rs"]
+mod native_borrow;
 #[path = "ac_store.rs"]
 mod ac_store;
 #[path = "native_front.rs"]
