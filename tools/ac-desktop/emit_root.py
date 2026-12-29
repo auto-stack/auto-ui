@@ -12,6 +12,28 @@ def name(value):
     return value
 
 
+def host_binding(receipt):
+    # AC omits both descriptors when no event or initializer imports a service.
+    services = receipt.get("host_services", [])
+    check(isinstance(services, list), "invalid AC service inventory")
+    if not services:
+        check("host" not in receipt, "AC host table without services")
+        return ""
+    host = receipt.get("host")
+    check(isinstance(host, dict) and host.get("bind_entry") == "acmod.host.bind.v1",
+          "missing AC host binding")
+    if any(item["symbol"].startswith("auto.widget.") for item in services):
+        from editor_service import imports
+        imports(receipt)
+        service = "editor_host"
+    else:
+        check(host.get("table_abi") == "ac.host.table/1", "expected host table v1")
+        check(all(item["symbol"] in {"auto.http.get-json.v1", "auto.http.post-json.v1"}
+                  for item in services), "expected application API services only")
+        service = "calendar_host"
+    return f"unsafe {{\n                crate::{service}::bind(context.0)?;\n            }}"
+
+
 def generate(receipt):
     header(receipt)
     check(not receipt.get("absent_handlers"), "AC package omitted handlers")
@@ -22,16 +44,7 @@ def generate(receipt):
     text_context = [sym.replace("ac_rt_", "ac_rt_text_") for sym in CONTEXT]
     text_only = receipt["context_exports"] == text_context
     check(text_only or receipt["context_exports"] == CONTEXT, "per-root context exports required")
-    check(receipt["host"]["bind_entry"] == "acmod.host.bind.v1", "missing AC host binding")
-    service = "calendar_host"
-    if any(item["symbol"].startswith("auto.widget.") for item in receipt["host_services"]):
-        from editor_service import imports
-        imports(receipt)
-        service = "editor_host"
-    else:
-        check(receipt["host"]["table_abi"] == "ac.host.table/1", "expected host table v1")
-        check(all(item["symbol"] in {"auto.http.get-json.v1", "auto.http.post-json.v1"}
-                  for item in receipt["host_services"]), "expected application API services only")
+    binding = host_binding(receipt)
     decl = []
     mask_size = (len(receipt["cells"]) + 7) // 8
     check(type(state.get("dirty_bytes")) is int and state["dirty_bytes"] == mask_size
@@ -150,7 +163,7 @@ def generate(receipt):
             .replace("EXPECTED_DIRTY_BYTES", str(mask_size))
             .replace("FOCUS_ORDINAL", queue_ordinal("focus"))
             .replace("NAVIGATION_ORDINAL", queue_ordinal("navigation"))
-            .replace("crate::calendar_host::bind", f"crate::{service}::bind")
+            .replace("// @bind@", binding)
             .replace("// @abi@", "\n".join(decl))
             .replace("// @cells@", ",\n".join(cells))
             .replace("// @dispatch@", "\n".join(arms)))
