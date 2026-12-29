@@ -45,7 +45,8 @@ def generate(receipt):
         seen.add(key)
         used.add(sym)
         decl.append(f'#[link_name="{sym}"] fn field{i}(ptr:i64,out:i64,cap:i32,status:i64)->i32;')
-        scalar = {"int": ("Integer", 4), "bool": ("Boolean", 4), "Str": ("Text", 16)}
+        scalar = {"int": ("Integer", 4), "bool": ("Boolean", 4),
+                  "float": ("Float", 4), "i64": ("Wide", 8), "Str": ("Text", 16)}
         if ty in scalar:
             variant, width = scalar[ty]
             check(cell["width"] == width, f"width mismatch: {key}")
@@ -53,10 +54,22 @@ def generate(receipt):
         else:
             check(not text_only, "record lists need the collection context")
             elem, reader = cell["elements"], cell["element_entry"]
-            check(ty.startswith("[]") and cell["width"] == 16 and elem["kind"] == "record"
+            check((ty.startswith("[]") or ty == "List") and cell["width"] == 16
                   and reader == f"acmod.list.{m[1]}.elem.v1", f"unsupported AC aggregate {key}")
             decl.append(f'#[link_name="{reader}"] fn elem{i}(ptr:i64,index:i32,out:i64,cap:i32,status:i64)->i32;')
             extent = elem["record_size"]
+            if elem["kind"] != "record":
+                element = {
+                    ("scalar", "i64", 8): "Wide",
+                    ("scalar", "int", 4): "Integer", ("scalar", "float", 4): "Float",
+                    ("scalar", "bool", 4): "Boolean", ("str", "str", 16): "Text",
+                    ("dyn", "dyn", 16): "Json", ("object", "object", 16): "Object",
+                }.get((elem["kind"], elem["type"], elem["width"]))
+                check(element and not elem["fields"] and not elem["offsets"] and extent == 0
+                      and ty in ("List", "[]" + elem["type"]), f"unsupported list item {key}")
+                cells.append(f'("{key}",field{i},Kind::List(elem{i},Element::{element}))')
+                continue
+            check(ty.startswith("[]"), f"untyped record {key}")
             check(type(extent) is int and 0 < extent <= 1 << 20, f"invalid aggregate size {key}")
             layout, keys = [], set()
             for field in elem["fields"]:
@@ -67,8 +80,9 @@ def generate(receipt):
                     field_kind = "Member::Text"
                 else:
                     offset = field["offset"]
-                    check(field["kind"] == "scalar" and field["type"] in ("int", "bool")
-                          and field["width"] == 4 and type(offset) is int and 0 <= offset <= extent - 4,
+                    check(field["kind"] == "scalar" and field["type"] in ("int", "bool", "float", "i64")
+                          and field["width"] == scalar[field["type"]][1]
+                          and type(offset) is int and 0 <= offset <= extent - field["width"],
                           f"unsupported AC member {member}")
                     field_kind = f'Member::{scalar[field["type"]][0]}({offset})'
                 layout.append(f'("{member}",{field_kind})')
@@ -96,6 +110,9 @@ def generate(receipt):
                 params.extend(["i64", "i32"])
                 setup.append(f'let s{j}=args[{j}].as_str().ok_or("{msg}: expected string at {j}")?;')
                 values.extend([f"s{j}.as_ptr() as i64", f'i32::try_from(s{j}.len()).map_err(|_| "string too large")?'])
+            elif arg == "float":
+                params.append("i32")
+                values.append(f'float_bits(&args[{j}])?')
             elif arg == "bool":
                 params.append("i32")
                 values.append(f'i32::from(args[{j}].as_bool().ok_or("{msg}: expected bool at {j}")?)')

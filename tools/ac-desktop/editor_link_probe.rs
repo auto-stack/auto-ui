@@ -21,6 +21,19 @@ fn main() -> Result<(), String> {
     let mut root = ac_root::Root::new()?;
     let second = ac_root::Root::new()?;
     let initial = second.state()?;
+    assert_eq!(initial["pos"], 1.25);
+    root.on("Point", &[(-2.5).into(), 0.125.into()])?;
+    assert_eq!(root.state()?["pos"], -2.375);
+    assert!(root.on("Point", &[1.0e150.into(), 0.0.into()]).is_err());
+    assert_eq!(root.state()?["pos"], -2.375);
+    let snapshot = root.state()?;
+    assert_eq!(snapshot["clock"], 2_147_483_650_i64);
+    assert_eq!(snapshot["names"], serde_json::json!(["页🌲"]));
+    assert_eq!(snapshot["counts"], serde_json::json!([7]));
+    assert_eq!(
+        snapshot["tabs"],
+        serde_json::json!([{"key":"第1页", "dirty":true, "count":5}])
+    );
     for msg in ["Capture", "Replace", "Schedule", "Parse", "Reveal"] {
         root.on(msg, &[])?;
         assert_eq!(second.state()?, initial);

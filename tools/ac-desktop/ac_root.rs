@@ -9,14 +9,29 @@ type Field = unsafe extern "system" fn(i64, i64, i32, i64) -> i32;
 type Elem = unsafe extern "system" fn(i64, i32, i64, i32, i64) -> i32;
 enum Member {
     Integer(usize),
+    Wide(usize),
+    Float(usize),
     Boolean(usize),
     Text,
 }
 type Members = &'static [(&'static str, Member)];
+#[derive(Copy, Clone)]
+enum Element {
+    Integer,
+    Wide,
+    Boolean,
+    Float,
+    Text,
+    Json,
+    Object,
+}
 enum Kind {
     Integer,
+    Wide,
+    Float,
     Boolean,
     Text,
+    List(Elem, Element),
     Rows(Elem, usize, Members),
 }
 static CELLS: &[(&str, Field, Kind)] = &[
@@ -178,18 +193,42 @@ fn word(bytes: &[u8]) -> Result<i32> {
     Ok(i32::from_le_bytes(raw.try_into().unwrap()))
 }
 
+fn wide_word(bytes: &[u8]) -> Result<Value> {
+    let raw: [u8; 8] = bytes.try_into().map_err(|_| "invalid i64 width")?;
+    Ok(i64::from_le_bytes(raw).into())
+}
+
+fn float_word(bytes: &[u8]) -> Result<Value> {
+    let v = f32::from_bits(word(bytes)? as u32);
+    if !v.is_finite() {
+        return Err("non-finite float in AC state".into());
+    }
+    Ok(v.into())
+}
+
+// Static f32 payloads use a bit-exact i32 register in the AC call ABI.
+fn float_bits(arg: &Value) -> Result<i32> {
+    let v = arg.as_f64().ok_or("expected floating-point coordinate")? as f32;
+    if !v.is_finite() {
+        return Err("coordinate outside the f32 range".into());
+    }
+    Ok(v.to_bits() as i32)
+}
+
 fn read(ptr: i64, field: Field, kind: &Kind) -> Result<Value> {
     // SAFETY: this copy provides a writable buffer and status location. The
     // root is leased and all accessor frames were checked by the generator.
     let bytes = copy(|out, cap, status| unsafe { field(ptr, out, cap, status) })?;
-    if !matches!(kind, Kind::Text) && bytes.len() != 4 {
+    if !matches!(kind, Kind::Text | Kind::Wide) && bytes.len() != 4 {
         return Err("bad scalar width".into());
     }
     Ok(match *kind {
         Kind::Integer => word(&bytes)?.into(),
+        Kind::Wide => wide_word(&bytes)?,
+        Kind::Float => float_word(&bytes)?,
         Kind::Boolean => (word(&bytes)? != 0).into(),
         Kind::Text => String::from_utf8(bytes).map_err(|e| e.to_string())?.into(),
-        Kind::Rows(element, extent, members) => {
+        Kind::Rows(element, ..) | Kind::List(element, _) => {
             let count = word(&bytes)?;
             if !(0..=1_000_000).contains(&count) {
                 return Err("invalid list length".into());
@@ -198,11 +237,41 @@ fn read(ptr: i64, field: Field, kind: &Kind) -> Result<Value> {
             for index in 0..count {
                 let image =
                     copy(|out, cap, status| unsafe { element(ptr, index, out, cap, status) })?;
-                rows.push(record(&image, extent, members)?);
+                rows.push(match *kind {
+                    Kind::Rows(_, extent, members) => record(&image, extent, members)?,
+                    Kind::List(_, item) => list_item(image, item)?,
+                    _ => unreachable!(),
+                });
             }
             Value::Array(rows)
         }
     })
+}
+
+fn list_item(image: Vec<u8>, item: Element) -> Result<Value> {
+    if matches!(item, Element::Integer | Element::Boolean | Element::Float) && image.len() != 4 {
+        return Err("invalid AC list element width".into());
+    }
+    match item {
+        Element::Integer => Ok(word(&image)?.into()),
+        Element::Wide => wide_word(&image),
+        Element::Boolean => match word(&image)? {
+            0 => Ok(false.into()),
+            1 => Ok(true.into()),
+            _ => Err("invalid boolean list item".into()),
+        },
+        Element::Float => float_word(&image),
+        Element::Text => String::from_utf8(image)
+            .map(Value::String)
+            .map_err(|e| e.to_string()),
+        Element::Json | Element::Object => {
+            let item_value: Value = serde_json::from_slice(&image).map_err(|e| e.to_string())?;
+            if matches!(item, Element::Object) && !item_value.is_object() {
+                return Err("invalid object list element".into());
+            }
+            Ok(item_value)
+        }
+    }
 }
 
 fn record(image: &[u8], extent: usize, members: Members) -> Result<Value> {
@@ -212,6 +281,8 @@ fn record(image: &[u8], extent: usize, members: Members) -> Result<Value> {
     for &(name, ref member) in members {
         let value = match *member {
             Member::Integer(at) => word(fixed.get(at..).ok_or("invalid integer offset")?)?.into(),
+            Member::Wide(at) => wide_word(fixed.get(at..at + 8).ok_or("invalid i64 offset")?)?,
+            Member::Float(at) => float_word(fixed.get(at..).ok_or("invalid float offset")?)?,
             Member::Boolean(at) => {
                 (word(fixed.get(at..).ok_or("invalid boolean offset")?)? != 0).into()
             }

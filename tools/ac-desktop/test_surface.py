@@ -84,7 +84,7 @@ store Notes {
         app = self.source("app", """
 use notes: Notes
 widget App {
-    msg { Choose(str) }
+    msg { Choose(str), Reserved }
     model { var rows List = [] }
     view {
         col {
@@ -101,6 +101,9 @@ widget App {
 """)
         data = emit_surface(self.tool, self.tmp/"app.json", [app,store], "App", static=True)
         root = data["widgets"]["App"]["static_root"]
+        self.assertEqual(root["declarations"], ["Reserved"])
+        self.assertNotIn("Reserved", root["events"])
+        self.assertNotIn('on("Reserved"', root["rust"])
         self.assertEqual(set(root["events"]), {"Init", "Choose"})
         self.assertIn('on("Choose", &[serde_json::json!(arg0)])',root["rust"])
         self.assertNotIn('NotesMsg::',root["rust"])
