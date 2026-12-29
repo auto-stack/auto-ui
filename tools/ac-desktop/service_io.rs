@@ -32,7 +32,14 @@ fn downloads() -> Result<std::sync::MutexGuard<'static, Downloads>, String> {
         .map_err(|_| "transfer registry unavailable".into())
 }
 
-pub fn invoke(name: &str, args: &[Value]) -> Result<Value, String> {
+#[cfg(test)]
+fn invoke(name: &str, args: &[Value]) -> Result<Value, String> {
+    invoke_refs(name, &args.iter().collect::<Vec<_>>())
+}
+
+// Services never hold references after returning. The caller can forward
+// file bodies and nested JSON directly from its checked argument slots.
+pub(super) fn invoke_refs(name: &str, args: &[&Value]) -> Result<Value, String> {
     Ok(match (name, args) {
         ("Env.get" | "env.get", [key]) => env::get(text(key)?).into(),
         ("Env.set" | "env.set", [key, val]) => {
