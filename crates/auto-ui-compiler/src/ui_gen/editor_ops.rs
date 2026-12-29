@@ -3,11 +3,23 @@
 //! successful mutation.
 
 pub fn append_runtime(code: &mut String) {
-    if code.contains("__native_editor_ops::") && !code.contains("mod __native_editor_ops {") {
+    append_required_runtime(code, &Default::default());
+}
+
+/// Static handlers live in AC, so their editor imports can be absent from
+/// the native view text. Keep exactly one runtime for the view and the host.
+pub fn append_required_runtime(code: &mut String, imports: &std::collections::HashSet<String>) {
+    if (!imports.is_empty() || code.contains("__native_editor_ops::"))
+        && !code.contains("mod __native_editor_ops {")
+    {
         let anchor = code.contains("__native_editor_ops::schedule_anchor_reveal(")
             || code.contains("__native_editor_ops::cancel_anchor_reveal(")
+            // The static editor host binds the whole table, including
+            // anchor and outline slots even for plain text.
+            || !imports.is_empty()
             || code.contains("__native_editor_ops::drain_anchor(");
         let outline = code.contains("__native_editor_ops::extract_outline(")
+            || !imports.is_empty()
             || code.contains("__native_editor_ops::resolve_anchor(");
         let rich = code.contains("__native_editor_ops::rich_view(");
         code.push_str("\nmod __native_editor_ops {\n");

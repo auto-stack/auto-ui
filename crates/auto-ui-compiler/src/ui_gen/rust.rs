@@ -198,6 +198,7 @@ pub struct RustGenerator {
     /// 判得）——view 迭代（`for r in .rows`）的 Value 格判定与循环变量
     /// 元素形状查询键。
     computed_value_rets: std::collections::HashSet<String>,
+    computed_records: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 
     /// Loop variables that iterate over Value-type collections (need ["field"] access)
     value_loop_vars: std::collections::HashSet<String>,
@@ -534,6 +535,7 @@ impl RustGenerator {
             value_prop_names: std::collections::HashSet::new(),
             computed_names: std::collections::HashSet::new(),
             computed_value_rets: std::collections::HashSet::new(),
+            computed_records: std::collections::HashMap::new(),
             value_loop_vars: std::collections::HashSet::new(),
             active_value_loop_vars: std::cell::RefCell::new(Vec::new()),
             local_api_types: std::collections::HashMap::new(),
@@ -1093,6 +1095,17 @@ impl RustGenerator {
     /// PLAN-039 T-13（批次 E，E-D2）：记录字面量的子字段形状——默认值
     /// 字面量推型（Int/I64→int、Bool→bool、其余含 Str→str 容错）。
     /// 非记录字面量返回 None。
+    fn computed_reference(expr: &auto_ui_dialect::ir::Expr) -> Option<&str> {
+        use auto_ui_dialect::ir::Expr;
+        match expr {
+            Expr::Ident(name) => name.as_str().strip_prefix('.'),
+            Expr::Dot(base, name) if matches!(base.as_ref(), Expr::Ident(scope)
+                if matches!(scope.as_str(), "self" | ".")) => Some(name.as_str()),
+            Expr::Call(call) if call.args.args.is_empty() => Self::computed_reference(&call.name),
+            _ => None,
+        }
+    }
+
     fn object_literal_shape(
         &self,
         expr: &auto_ui_dialect::ir::Expr,
@@ -1504,6 +1517,7 @@ fn collect_local_elems(
                             },
                             Expr::Int(_) => "i64".to_string(),
                             Expr::Bool(_) => "bool".to_string(),
+                            Expr::Object(_) => "serde_json::Value".to_string(),
                             _ => "String".to_string(),
                         })
                         .unwrap_or(ret)
@@ -1516,7 +1530,9 @@ fn collect_local_elems(
                 // 门窄于声明 List 时形状缺位 → ymd 误 as_str E0308 株）。
                 let ret_is_vec_inferred =
                     matches!(f.ret, Type::Void | Type::Unknown) && ret == "Vec<serde_json::Value>";
-                let list_elem_shape = if matches!(f.ret, Type::List(_) | Type::Array(_))
+                let list_elem_shape = if ret == "serde_json::Value" {
+                    first_return_expr(&f.body.stmts).and_then(|e| self.object_literal_shape(&e))
+                } else if matches!(f.ret, Type::List(_) | Type::Array(_))
                     || ret_is_vec_inferred
                 {
                     let mut locals = std::collections::HashMap::new();
@@ -1640,6 +1656,7 @@ fn collect_local_elems(
         self.value_prop_names.clear();
         self.computed_names.clear();
         self.computed_value_rets.clear();
+        self.computed_records.clear();
         self.value_loop_vars.clear();
         self.active_value_loop_vars.borrow_mut().clear();
         self.local_api_types.clear();
@@ -1953,6 +1970,11 @@ fn collect_local_elems(
             if let auto_ui_dialect::ir::Expr::Call(c) = &computed.expr {
                 if let auto_ui_dialect::ir::Expr::Ident(fname) = c.name.as_ref() {
                     if let Some(sig) = self.bare_fn_sig(fname.as_str()) {
+                        if sig.ret_rust_type == "serde_json::Value" {
+                            if let Some(shape) = &sig.list_elem_shape {
+                                self.computed_records.insert(computed.name.clone(), shape.clone());
+                            }
+                        }
                         if sig.ret_rust_type == "Vec<serde_json::Value>" {
                             self.computed_value_rets.insert(computed.name.clone());
                             if let Some(shape) = &sig.list_elem_shape {
@@ -1963,6 +1985,34 @@ fn collect_local_elems(
                     }
                 }
             }
+        }
+
+        // A conditional getter over known lists has the same collection
+        // type. Do not retain element metadata if branch shapes differ.
+        for _ in 0..widget.computed.len() {
+            use auto_ui_dialect::ir::{Expr, Stmt};
+            let mut changed = false;
+            for property in &widget.computed {
+                let Expr::If(expr) = &property.expr else { continue };
+                let Some(other) = &expr.else_ else { continue };
+                let mut sources = vec![];
+                let all_lists = expr.branches.iter().map(|b| &b.body.stmts)
+                    .chain(std::iter::once(&other.stmts)).all(|stmts| {
+                        let [Stmt::Expr(value)] = stmts.as_slice() else { return false };
+                        let Some(name) = Self::computed_reference(value) else { return false };
+                        sources.push(name.to_owned());
+                        self.computed_value_rets.contains(name)
+                    });
+                if all_lists && self.computed_value_rets.insert(property.name.clone()) {
+                    changed = true;
+                    if let Some(shape) = self.array_element_shapes.get(&sources[0]).cloned() {
+                        if sources.iter().all(|k| self.array_element_shapes.get(k) == Some(&shape)) {
+                            self.array_element_shapes.insert(property.name.clone(), shape);
+                        }
+                    }
+                }
+            }
+            if !changed { break; }
         }
 
         // PLAN-039 T-14（组件传型）：自注册 Msg 型（无 msg 块且无子件
@@ -4295,6 +4345,8 @@ fn collect_local_elems(
                 // 此前把 `rows => flatten_tree(…)` 发成 `-> String`,view
                 // `.rows().iter()` 即 E0599 株）。
                 (sig.ret_rust_type.as_str(), expr_rust.clone())
+            } else if self.computed_value_rets.contains(method_name) {
+                ("Vec<serde_json::Value>", expr_rust.clone())
             } else if let Some(ty) = scalar_type(&computed_prop.expr) {
                 (ty, expr_rust.clone())
             } else if expr_rust.contains(".to_string()") || expr_rust.contains('"') {
@@ -15479,7 +15531,11 @@ fn collect_local_elems(
                             } else {
                                 coerced
                             };
-                            format!("let mut {} = {}", name, rhs)
+                            if matches!(&store.expr, auto_ui_dialect::ir::Expr::Ident(id) if id.as_str() == rhs) {
+                                format!("let mut {name} = {rhs}.clone()")
+                            } else {
+                                format!("let mut {} = {}", name, rhs)
+                            }
                         }
                     }
                     _ => {
@@ -16010,7 +16066,10 @@ fn collect_local_elems(
         }
         match ty {
             Type::StrFixed(_) | Type::StrOwned | Type::StrSlice | Type::CStrLit => {
-                if value.starts_with("__at_str(") || value.starts_with("::a2r_std::str::str_") {
+                if value.starts_with("__at_str(")
+                    || value.starts_with("::auto_host_runtime::a2r_std::str::str_")
+                    || value.starts_with("::a2r_std::str::str_")
+                {
                     value.to_owned()
                 } else {
                     format!("__at_str(&({value}))")
@@ -16427,14 +16486,14 @@ fn collect_local_elems(
                 "track" => return Some("\"vm\".to_string()".to_string()),
                 "get" => {
                     return Some(format!(
-                        "::a2r_std::env::get(&({}))",
+                        "::auto_host_runtime::a2r_std::env::get(&({}))",
                         one(0)?
                     ));
                 }
                 _ => {}
             },
             "str" if method == "uuid" && call.args.args.is_empty() => {
-                return Some("::a2r_std::uuid()".to_string());
+                return Some("::auto_host_runtime::a2r_std::uuid()".to_string());
             }
             "ui" if method == "focus" && call.args.args.len() == 1 => {
                 return Some(format!("self.__focus_request = Some(({}).to_string())", one(0)?));
@@ -16826,7 +16885,7 @@ fn collect_local_elems(
             }
             "ends_with" if !args.is_empty() => format!("({}).ends_with(&{})", obj_str, args[0]),
             "split" if args.len() == 1 => {
-                format!("::a2r_std::str::str_split(&({obj_str}), &({}))", args[0])
+                format!("::auto_host_runtime::a2r_std::str::str_split(&({obj_str}), &({}))", args[0])
             }
             // The associated native len/substr use character indices. Evaluate
             // both operands once and convert Rust's byte offset into that space.
@@ -18401,6 +18460,11 @@ fn collect_local_elems(
                 }
                 if s.starts_with('.') {
                     let path = &s[1..];
+                    if let Some((name, field)) = path.split_once('.') {
+                        if let Some(shape) = self.computed_records.get(name) {
+                            return self.value_field_access_shaped(&format!("self.{name}()"), field, Some(shape));
+                        }
+                    }
                     // Check for dotted path on Value-type var (e.g., ".note.title")
                     if let Some(dot_pos) = path.find('.') {
                         let first = &path[..dot_pos];
@@ -18464,6 +18528,15 @@ fn collect_local_elems(
                         return format!(
                             "(auto_host_runtime::a2r_std::json::get_int_or(&({base}), &[\"page\"], 0) as i32)"
                         );
+                    }
+                }
+                if !self.computed_records.is_empty() {
+                    if let Some(key) = Self::computed_reference(obj) {
+                        if let Some(shape) = self.computed_records.get(key) {
+                            return self.value_field_access_shaped(
+                                &format!("self.{key}()"), field_str, Some(shape)
+                            );
+                        }
                     }
                 }
                 // Plan 374 Task 2: store.field → self.store.field
@@ -21086,7 +21159,10 @@ fn bin_child_needs_parens_side(
             return false;
         }
         // Plan 407: right child needs parens at same precedence too (left-assoc).
-        if is_right {
+        // Rust disallows comparison chains even for booleans on the left.
+        if child_prec == 3 && parent_prec == 3 {
+            true
+        } else if is_right {
             child_prec <= parent_prec
         } else {
             child_prec < parent_prec
@@ -28158,6 +28234,8 @@ mod ac_surface;
 mod ac_linked;
 #[path = "ac_store.rs"]
 mod ac_store;
+#[path = "native_front.rs"]
+pub mod native_front;
 
 #[path = "editor_ops.rs"]
 pub mod editor_ops;

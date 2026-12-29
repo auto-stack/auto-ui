@@ -10,6 +10,7 @@ use auto_ui_compiler::{
     ui_gen::rust::{register_store_msg_payloads, RustGenerator},
 };
 use auto_ui_dialect::{UiCode, UiDialect, UiParser, UiStmt};
+use auto_ui_compiler::ui_gen::rust::{editor_ops, native_front as front};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
@@ -99,10 +100,63 @@ fn run() -> Result<(), String> {
         for stmt in ast.domain_stmts() {
             if let UiStmt::WidgetDecl(decl) = stmt {
                 generator.register_ac_child(&decl);
+                if env::var("AC_HOST_FRONT").as_deref() == Ok("1") {
+                    let fields = decl.model.iter().flat_map(|model| &model.fields)
+                        .filter_map(|field| {
+                            let ty = auto_ui_compiler::ui_gen::rust::rust_type_of(&field.ty);
+                            matches!(ty.as_str(), "bool" | "String" | "i32" | "i64" | "f32" | "f64")
+                                .then(|| (field.name.to_string(), ty))
+                        }).collect();
+                    generator.register_component_state(decl.name.as_str(), fields);
+                }
             }
         }
     }
     let store_root = env::var("AC_STORE_ROOT").ok();
+    // Standalone desktop hosts consume this document directly. Keep Store
+    // bodies and App handlers exclusively in the linked AC object package.
+    let native = env::var("AC_HOST_FRONT").as_deref() == Ok("1");
+    let mut children = String::new();
+    let mut helpers = String::new();
+    let mut editor_imports = std::collections::HashSet::<String>::new();
+    let mut private_names = vec![std::collections::HashMap::new(); modules.len()];
+    let mut store_schema = None;
+    if native {
+        if store_root.is_none() || env::var("AC_LINK_STATIC").as_deref() != Ok("1") {
+            return Err("AC_HOST_FRONT requires a linked static root".into());
+        }
+        let [store] = stores.as_slice() else {
+            return Err("native linked front expects exactly one Store".into());
+        };
+        store_schema = Some(generator.static_store_declaration(store)?);
+        helpers.push_str(front::AT_BUILTIN_METHOD_SHIMS);
+        // Local helpers remain private to the authored module. Prefix only
+        // collisions; a single public definition keeps the imported name.
+        let mut owners = BTreeMap::<String, Vec<(usize, bool)>>::new();
+        for (index, (_, _, ast, _)) in modules.iter().enumerate() {
+            for stmt in ast.core_stmts() {
+                if let auto_ui_dialect::ir::Stmt::Fn(f) = stmt {
+                    owners.entry(f.name.to_string()).or_default().push((index, f.is_pub));
+                }
+            }
+        }
+        for (name, declarations) in owners {
+            if declarations.len() < 2 {
+                continue;
+            }
+            if declarations.iter().filter(|(_, public)| *public).count() > 1 {
+                return Err(format!("ambiguous public native helper {name}"));
+            }
+            for (index, public) in declarations {
+                if !public {
+                    let target = format!("__auto_mod_{index}_{name}");
+                    if private_names[index].insert(name.clone(), target).is_some() {
+                        return Err(format!("duplicate local native helper {name}"));
+                    }
+                }
+            }
+        }
+    }
     let local_names: std::collections::HashMap<String, String> =
         match env::var("AC_STORE_LOCAL_NAMES") {
             Ok(raw) => serde_json::from_str(&raw).map_err(|e| e.to_string())?,
@@ -119,7 +173,20 @@ fn run() -> Result<(), String> {
             return Err(format!("invalid module alias {target}"));
         }
     }
-    for (key, _, ast, recipes) in &modules {
+    for (index, (key, code, ast, recipes)) in modules.iter().enumerate() {
+        let tokens = if native {
+            auto_ui_dialect::frontend::lexer::Lexer::new(code)
+                .tokenize_all().map_err(|e| format!("{key}: {e:?}"))?
+        } else {
+            vec![]
+        };
+        if native {
+            for token in &tokens {
+                if let Some(op) = token.text.strip_prefix("code_editor_") {
+                    editor_imports.insert(op.to_owned());
+                }
+            }
+        }
         load_and_validate_style_recipes_with_imports(recipes, ast)
             .map_err(|e| format!("{key}: {e}"))?;
         clear_view_fragments();
@@ -171,6 +238,10 @@ fn run() -> Result<(), String> {
         }
         for stmt in ast.domain_stmts() {
             if let UiStmt::WidgetDecl(decl) = stmt {
+                let mut decl = decl.clone();
+                if native {
+                    front::restore_native_handler_types(&tokens, &mut decl);
+                }
                 let mut widget =
                     extract_widget_from_decl(&decl).map_err(|e| format!("{key}: {e}"))?;
                 widget.api_imports = api_imports.clone();
@@ -179,7 +250,9 @@ fn run() -> Result<(), String> {
                     bind_inputs(node);
                 }
                 let is_root = store_root.as_ref() == Some(&widget.name);
-                generator.set_local_fn_aliases(if is_root {
+                generator.set_local_fn_aliases(if native {
+                    private_names[index].clone()
+                } else if is_root {
                     local_names.clone()
                 } else {
                     Default::default()
@@ -208,9 +281,36 @@ fn run() -> Result<(), String> {
                             .map_err(|e| format!("{key}: {e}"))?;
                     }
                 }
+                if native && !is_root {
+                    if !widget.watchers.is_empty() {
+                        return Err(format!("{key}: native child watch requires a linked event owner"));
+                    }
+                    let child = generator.generate_rust(&widget).map_err(|e| format!("{key}: {e}"))?;
+                    children.push_str(&child.replace("use auto_ui_runtime::ui::{Component, View};\n", ""));
+                    children.push('\n');
+                }
                 face["source"] = Value::String(key.clone());
                 if widgets.insert(widget.name.clone(), face).is_some() {
                     return Err(format!("{key}: duplicate widget {}", widget.name));
+                }
+            }
+        }
+        if native {
+            generator.set_local_fn_aliases(private_names[index].clone());
+            for stmt in ast.core_stmts() {
+                use auto_ui_dialect::ir::Stmt;
+                match stmt {
+                    Stmt::TypeDecl(record) => {
+                        helpers.push_str(&front::generate_type_struct(record));
+                    }
+                    Stmt::Fn(f) if auto_ui_compiler::aura::extract::extract_module_fn(f).is_some() => {
+                        let mut f = f.clone();
+                        if let Some(args) = front::native_parameter_spelling(&tokens, f.span) {
+                            RustGenerator::infer_record_parameters(&mut f, &args);
+                        }
+                        helpers.push_str(&front::generate_module_fn_rust(&mut generator, &f));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -218,13 +318,25 @@ fn run() -> Result<(), String> {
     if widgets.is_empty() {
         return Err("no widgets in source graph".to_owned());
     }
-    if let Some(name) = store_root {
-        if !widgets.contains_key(&name) {
+    if let Some(name) = &store_root {
+        if !widgets.contains_key(name) {
             return Err(format!("missing store root {name}"));
         }
     }
-    let manifest = json!({"abi":"auto.ui.surface/1","inputs":inputs,"widgets":widgets,
+    let mut manifest = json!({"abi":"auto.ui.surface/1","inputs":inputs,"widgets":widgets,
         "stores":stores.iter().map(|s|s.name.to_string()).collect::<Vec<_>>()});
+    if let Some((store, snapshot)) = store_schema {
+        let root = &widgets[store_root.as_deref().unwrap()]["static_root"];
+        if root["store"].as_str() != Some(stores[0].name.as_str()) {
+            return Err("root and projected Store disagree".into());
+        }
+        let mut code = format!("{}\n{children}\n{helpers}", root["rust"].as_str().ok_or("missing linked root")?);
+        let boundary = code.len();
+        editor_ops::append_required_runtime(&mut code, &editor_imports);
+        helpers.push_str(&code[boundary..]);
+        manifest["native_front"] = json!({ "children": children, "helpers": helpers,
+            "store": store, "snapshot": snapshot });
+    }
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
