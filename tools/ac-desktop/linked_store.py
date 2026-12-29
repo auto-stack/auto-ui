@@ -7,7 +7,7 @@ and handler implementations come from the AC package.
 import re
 
 from store_root import emit_surface
-from child_store import KINDS, child_bridge
+from child_store import KINDS, assign, child_bridge
 
 
 def checked_handlers(package):
@@ -33,7 +33,7 @@ def timer_metadata(face, bindings, cells):
     if type(period) is not int or not 0 < period <= 2**31 - 1 or not any(
             c["name"] == "interval" and c["type"] == "int" and c["width"] == 4 for c in cells):
         raise ValueError("invalid timer metadata")
-    return {"interval"}, ('        assert_eq!(state.remove("interval").and_then(|v| v.as_i64()), '
+    return {"interval"}, ('assert_eq!(value.as_i64(), '
                           f'Some({period}), "AC timer drift");\n')
 
 
@@ -69,13 +69,47 @@ def focus_metadata(root, cells):
     # The native component exposes a single pending request. As in its
     # ordinary handler, last request wins until the renderer takes it.
     return {key}, """
-        let requests: Vec<String> = serde_json::from_value(
-            state.remove("__age_p_hidden_focus").expect("missing focus queue")
-        ).expect("invalid focus queue");
-        if let Some(target) = requests.into_iter().last() {
+        if let Some(target) = changes.focus {
             self.__focus_request = Some(target);
         }
 """
+
+
+def navigation_metadata(root, cells):
+    key = "__age_p_hidden_navigation"
+    requests = [c for c in cells if c["name"] == key]
+    if not requests:
+        return set(), ""
+    queue, = requests
+    elem = queue.get("elements", {})
+    if (queue["type"] != "List" or elem.get("kind") != "str" or elem.get("type") != "str"
+            or "fn __ac_navigation(" not in root):
+        raise ValueError("invalid navigation queue or missing navigation consumer")
+    return {key}, """
+        if !changes.navigation.is_empty() {
+            self.__ac_navigation(changes.navigation);
+        }
+"""
+
+
+def projection(cells, bindings, types, mirrors, timer):
+    arms, child = [], {}
+    for i, cell in enumerate(cells):
+        name = cell["name"]
+        if name == "interval" and timer:
+            body = timer.strip()
+        elif name in bindings:
+            path = bindings[name]
+            body = assign(path, types[path])
+            if path.startswith("store."):
+                child[i] = (path[6:], types[path])
+            elif mirrors:
+                body += f" self.store.{path}.clone_from(&self.{path});"
+                child[i] = (path, types[path])
+        else:
+            continue  # outbound queues are taken separately
+        arms.append(f"                {i} => {{ {body} }}")
+    return "\n".join(arms), child
 
 
 def linked_surface(tool, out, inputs, package, host):
@@ -105,19 +139,21 @@ def linked_surface(tool, out, inputs, package, host):
     bindings.update({name:name for name in face["fields"]})
     meta, checks = timer_metadata(face, bindings, package["cells"])
     focus, drain = focus_metadata(root["rust"], package["cells"])
+    navigation, navigate = navigation_metadata(root["rust"], package["cells"])
     meta.update(focus)
+    meta.update(navigation)
     if set(bindings) | meta != {f["name"] for f in package["cells"]}:
         other = {f["name"] for f in package["cells"]}
         raise ValueError(f"AC projection mismatch, missing {sorted(set(bindings)-other)}, extra {sorted(other-set(bindings))}")
-    sync = checks + "\n".join(
-        f'        self.{path}=serde_json::from_value(state.remove("{name}").expect("missing {name}")).expect("bad {name}");'
-        for name,path in sorted(bindings.items())) + mirrors + drain
+    types = {"store." + k: v for k, v in re.findall(r"^\s*pub (\w+): (.*),$", fields, re.M)}
+    types.update(face["fields"])
+    sync, child_fields = projection(package["cells"], bindings, types, mirrors, checks)
     component = root["rust"] + """
 #[derive(Clone)]
-struct AcInstance(std::rc::Rc<std::cell::RefCell<ac_root::Root>>);
+struct AcInstance(std::rc::Rc<std::cell::RefCell<ac_root::Root>>, Option<u64>);
 impl AcInstance {
     fn new() -> Self {
-        Self(std::rc::Rc::new(std::cell::RefCell::new(ac_root::Root::new().expect("AC init"))))
+        Self(std::rc::Rc::new(std::cell::RefCell::new(ac_root::Root::new().expect("AC init"))), None)
     }
 }
 impl std::fmt::Debug for AcInstance {
@@ -125,9 +161,16 @@ impl std::fmt::Debug for AcInstance {
 }
 impl App {
     fn __ac_sync(&mut self) {
-        let mut snapshot=self.__ac.0.borrow_mut().state().expect("AC state");
-        let state=snapshot.as_object_mut().expect("expected a state object");
+        let changes = self.__ac.0.borrow_mut().changes(self.__ac.1, false).expect("AC state");
+        for (i, value) in changes.fields {
+            match i {
 """ + sync + """
+                _ => unreachable!("unknown AC projection field"),
+            }
+        }
+        self.__ac.1 = Some(changes.version);
+        // @attach@
+""" + drain + navigate + """
     }
 }
 """
@@ -144,9 +187,15 @@ impl App {
     if not a < b <= i < j or host[i:j].count("impl Component for ") != 1:
         raise ValueError("expected an isolated Store")
     owner, attach, forwarding = child_bridge(
-        store, host, host[:a] + root["rust"] + host[b:i] + host[j:], handlers, field_names)
+        store, host, host[:a] + root["rust"] + host[b:i] + host[j:], handlers, child_fields)
     if owner:
-        component = component.replace("fn __ac_sync(&mut self) {", "fn __ac_sync(&mut self) {\n        " + attach)
+        component = component.replace("// @attach@", attach)
+        # Complete a child projection before routing callbacks. No RefCell
+        # borrow may survive into __ac_sync or a navigation callback.
+        component = re.sub(
+            r"(?m)^( +)self\.store = (?:self\.\w+\.store\.clone\(\)|__child\.store);$",
+            r"\g<0>\n\1if self.__ac.1 != Some(self.__ac.0.borrow().version()) { self.__ac_sync(); }",
+            component)
     (out/"root.rs").write_text(component, encoding="utf8")
     model = f"#[derive(Clone, Debug, Default)]\n{store_open}{owner}{fields}\n}}\nimpl {store} {{ fn new() -> Self {{ Self::default() }} }}\n"
     begin = host.index("    fn state_snapshot(&self)", host.index(f"impl Component for {store}"))

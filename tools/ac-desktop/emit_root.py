@@ -33,8 +33,12 @@ def generate(receipt):
         check(all(item["symbol"] in {"auto.http.get-json.v1", "auto.http.post-json.v1"}
                   for item in receipt["host_services"]), "expected application API services only")
     decl = []
-    for op, params in (("size", ""), ("release", "ptr:i64")):
-        symbol = state[op + "_entry"]
+    mask_size = (len(receipt["cells"]) + 7) // 8
+    check(type(state.get("dirty_bytes")) is int and state["dirty_bytes"] == mask_size
+          and mask_size <= size, "invalid AC dirty bitmap")
+    for op, params in (("size", ""), ("release", "ptr:i64"),
+                       ("dirty", "ptr:i64,out:i64,cap:i32")):
+        symbol = state.get(op + "_entry")
         check(symbol == f"acmod.state.{op}.v1", "unknown AC state ABI")
         decl.append(f'#[link_name="{symbol}"] fn state_{op}({params})->i32;')
     cells, seen, used = [], set(), set()
@@ -90,6 +94,15 @@ def generate(receipt):
             descriptor = f'Kind::Rows(elem{i},{extent},&[{",".join(layout)}])'
         cells.append(f'("{key}",field{i},{descriptor})')
     check(cells, "empty AC state")
+    # The observer emits one bit per receipt cell, not per field export.
+    def queue_ordinal(queue):
+        for i, cell in enumerate(receipt["cells"]):
+            if cell["name"] == "__age_p_hidden_" + queue:
+                check(cell["type"] == "List" and cell["elements"]["kind"] == "str",
+                      f"invalid AC {queue} queue")
+                return f"Some({i})"
+        return "None"
+
     events, arms, opened = set(), [], False
     for i, row in enumerate(receipt["entries"]):
         if row["kind"] not in ("init", "handler"):
@@ -134,6 +147,9 @@ def generate(receipt):
     if "Init" not in events:
         template = template.replace('root.on("Init", &[])?;', "")
     return (template.replace("EXPECTED_ROOT_BYTES", str(size))
+            .replace("EXPECTED_DIRTY_BYTES", str(mask_size))
+            .replace("FOCUS_ORDINAL", queue_ordinal("focus"))
+            .replace("NAVIGATION_ORDINAL", queue_ordinal("navigation"))
             .replace("crate::calendar_host::bind", f"crate::{service}::bind")
             .replace("// @abi@", "\n".join(decl))
             .replace("// @cells@", ",\n".join(cells))

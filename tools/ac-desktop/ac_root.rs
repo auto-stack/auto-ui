@@ -37,6 +37,16 @@ enum Kind {
 static CELLS: &[(&str, Field, Kind)] = &[
     // @cells@
 ];
+const DIRTY_BYTES: usize = EXPECTED_DIRTY_BYTES;
+const FOCUS: Option<usize> = FOCUS_ORDINAL;
+const NAVIGATION: Option<usize> = NAVIGATION_ORDINAL;
+
+pub struct Changes {
+    pub fields: Vec<(usize, Value)>,
+    pub focus: Option<String>,
+    pub navigation: Vec<String>,
+    pub version: u64,
+}
 
 unsafe extern "system" {
     fn ac_rt_context_enter(ptr: i64) -> i32;
@@ -59,6 +69,12 @@ fn check(op: &str, status: i32) -> Result<()> {
 pub struct Root {
     memory: Box<[UnsafeCell<u64>]>,
     registered: bool,
+    version: u64,
+    projected: Option<u64>,
+    pending: [u8; DIRTY_BYTES],
+    focus: Option<String>,
+    navigation: Vec<String>,
+    lists: ListImages,
 }
 struct Lease(i64);
 impl Drop for Lease {
@@ -91,6 +107,12 @@ impl Root {
                 .map(|_| UnsafeCell::new(0))
                 .collect(),
             registered: false,
+            version: 0,
+            projected: None,
+            pending: [0; DIRTY_BYTES],
+            focus: None,
+            navigation: Vec::new(),
+            lists: ListImages::default(),
         };
         {
             let context = root.enter()?;
@@ -120,7 +142,81 @@ impl Root {
                 ))
             }
         };
-        check(name, status)
+        check(name, status)?;
+        self.version = self.version.checked_add(1).ok_or("AC revision overflow")?;
+        // The ABI resets outbound queues at the start of each event. Capture
+        // requests even when several child events run before the owning App
+        // can take them. A snapshot or a clone must not replay a request.
+        let queue = |index: usize| -> Result<Vec<String>> {
+            let (_, field, ref kind) = CELLS[index];
+            serde_json::from_value(read(ptr, field, kind)?).map_err(|e| e.to_string())
+        };
+        if let Some(i) = FOCUS {
+            if let Some(target) = queue(i)?.pop() {
+                self.focus = Some(target);
+            }
+        }
+        if let Some(i) = NAVIGATION {
+            self.navigation.extend(queue(i)?);
+        }
+        Ok(())
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    // Only the owning App acknowledges a projection. A child may need the
+    // new Store immediately, but draining its bits must not starve the App.
+    // App clones that share this root track their own projection versions.
+    pub fn changes(&mut self, seen: Option<u64>, child: bool) -> Result<Changes> {
+        let session = self.enter()?;
+        let mut bits = [0u8; DIRTY_BYTES];
+        // SAFETY: the ABI requires the exact number of receipt-order bytes.
+        let n = unsafe { state_dirty(session.0, bits.as_mut_ptr() as i64, DIRTY_BYTES as i32) };
+        if n != DIRTY_BYTES as i32 {
+            self.projected = None;
+            return Err(format!("expected {DIRTY_BYTES} AC dirty bytes, got {n}"));
+        }
+        for (dest, src) in self.pending.iter_mut().zip(bits) {
+            *dest |= src;
+        }
+        let full = seen.is_none() || seen != self.projected;
+        if !child {
+            // Leave the baseline invalid if a frame cannot be read. The
+            // next attempt must ignore even successfully refreshed images.
+            self.projected = None;
+        }
+        let mut fields = Vec::new();
+        for (i, &(name, field, ref kind)) in CELLS.iter().enumerate() {
+            if Some(i) == FOCUS
+                || Some(i) == NAVIGATION
+                || (!full && self.pending[i / 8] & (1 << (i % 8)) == 0)
+            {
+                continue;
+            }
+            let result = if !child && matches!(kind, Kind::List(..) | Kind::Rows(..)) {
+                self.lists.changed(i, session.0, field, kind, full)
+            } else {
+                read(session.0, field, kind).map(Some)
+            };
+            if let Some(value) = result.map_err(|e| format!("AC {name}: {e}"))? {
+                fields.push((i, value));
+            }
+        }
+        let (focus, navigation) = if child {
+            (None, Vec::new())
+        } else {
+            self.pending.fill(0);
+            self.projected = Some(self.version);
+            (self.focus.take(), std::mem::take(&mut self.navigation))
+        };
+        Ok(Changes {
+            fields,
+            focus,
+            navigation,
+            version: self.version,
+        })
     }
 
     pub fn state(&self) -> Result<Value> {
@@ -156,11 +252,18 @@ impl Drop for Root {
     }
 }
 
-fn copy(mut accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<Vec<u8>> {
+fn copy(accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    append(&mut bytes, accessor)?;
+    Ok(bytes)
+}
+
+fn append(bytes: &mut Vec<u8>, mut accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<usize> {
     let mut status = 0_i32;
-    let mut bytes = vec![0u8; 32];
+    let start = bytes.len();
+    bytes.resize(start + 32, 0);
     let mut n = accessor(
-        bytes.as_mut_ptr() as i64,
+        bytes[start..].as_mut_ptr() as i64,
         32,
         (&mut status as *mut i32) as i64,
     );
@@ -170,9 +273,9 @@ fn copy(mut accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<Vec<u8>> {
             .checked_neg()
             .filter(|s| (33..=64 * 1024 * 1024).contains(s))
             .ok_or_else(|| format!("invalid frame length {n}"))?;
-        bytes.resize(need as usize, 0);
+        bytes.resize(start + need as usize, 0);
         n = accessor(
-            bytes.as_mut_ptr() as i64,
+            bytes[start..].as_mut_ptr() as i64,
             need,
             (&mut status as *mut i32) as i64,
         );
@@ -181,11 +284,84 @@ fn copy(mut accessor: impl FnMut(i64, i32, i64) -> i32) -> Result<Vec<u8>> {
             return Err(format!("expected {need} bytes, received {n}"));
         }
     }
-    if n as usize > bytes.len() {
+    if n as usize > bytes.len() - start {
         return Err("oversized field image".into());
     }
-    bytes.truncate(n as usize);
-    Ok(bytes)
+    bytes.truncate(start + n as usize);
+    Ok(n as usize)
+}
+
+// Lists may change in place, so the current AC ABI marks them on every
+// commit. Compare length-prefixed wire images, never pointers or just lengths.
+// Bound retained copies independently of application document sizes.
+#[derive(Debug, Default)]
+struct ListImages {
+    values: std::collections::BTreeMap<usize, Box<[u8]>>,
+    retained: usize,
+    scratch: Vec<u8>,
+}
+
+impl ListImages {
+    fn changed(
+        &mut self,
+        i: usize,
+        ptr: i64,
+        field: Field,
+        kind: &Kind,
+        full: bool,
+    ) -> Result<Option<Value>> {
+        const BUDGET: usize = 4 << 20;
+        let element = match *kind {
+            Kind::List(f, _) | Kind::Rows(f, ..) => f,
+            _ => return Err("non-list projection".into()),
+        };
+        let image = &mut self.scratch;
+        image.clear();
+        if append(image, |out, cap, status| unsafe {
+            field(ptr, out, cap, status)
+        })? != 4
+        {
+            return Err("invalid AC list header".into());
+        }
+        let count = word(image)?;
+        if !(0..=1_000_000).contains(&count) {
+            return Err("invalid list length".into());
+        }
+        let old = self.values.get(&i);
+        let other = self.retained - old.map_or(0, |b| b.len());
+        for index in 0..count {
+            let at = image.len();
+            image.extend_from_slice(&[0; 4]);
+            let n = append(image, |out, cap, status| unsafe {
+                element(ptr, index, out, cap, status)
+            })?;
+            image[at..at + 4].copy_from_slice(&(n as u32).to_le_bytes());
+            if other + image.len() > BUDGET {
+                self.values.remove(&i);
+                self.retained = other;
+                self.scratch = Vec::new();
+                return read(ptr, field, kind).map(Some);
+            }
+        }
+        if !full && old.is_some_and(|b| b.as_ref() == image.as_slice()) {
+            return Ok(None);
+        }
+        let mut data = &image[4..];
+        let mut result = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let n = word(data)? as usize;
+            let (row, rest) = data[4..].split_at(n);
+            data = rest;
+            result.push(match *kind {
+                Kind::Rows(_, width, members) => record(row, width, members)?,
+                Kind::List(_, item) => list_item(row.to_vec(), item)?,
+                _ => unreachable!(),
+            });
+        }
+        self.retained = other + image.len();
+        self.values.insert(i, image.as_slice().into());
+        Ok(Some(Value::Array(result)))
+    }
 }
 
 fn word(bytes: &[u8]) -> Result<i32> {
