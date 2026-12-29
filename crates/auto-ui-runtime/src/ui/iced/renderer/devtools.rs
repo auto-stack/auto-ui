@@ -378,11 +378,12 @@ pub(super) fn build_code_editor_generic<M: Clone + Debug + 'static>(
         font_size,
     };
     let storage_key = ce::storage_key(key);
-    // Single-direction data flow: only rewrite on an external diff.
+    // Construction installs the font source and registers the editor. Both
+    // keyed writes would otherwise silently miss a newly opened document.
+    let mut widget = ce::iced::CodeEditor::<M>::new(&storage_key, &config);
     ce::code_editor_set_text(&storage_key, value);
     apply_search(&storage_key, search);
 
-    let mut widget = ce::iced::CodeEditor::<M>::new(&storage_key, &config);
     if let Some(msg) = on_change {
         widget = widget.on_change(move || msg.clone());
     }
@@ -3047,17 +3048,6 @@ where
     C: Component + Default + 'static,
     C::Msg: Clone + Debug + Send + 'static,
 {
-    // Check tick interval and initial fit size at startup
-    let tick = C::default();
-    let (tick_ms, tick_msg) = (tick.tick_interval_ms(), tick.tick_msg());
-    let interval = tick_ms.map(|ms| std::time::Duration::from_millis(ms as u64));
-    let initial_fit_size = if startup_window_fit() {
-        extract_root_view_fit_size(&tick.view())
-    } else {
-        None
-    };
-    drop(tick);
-
     // PLAN-022 T-03:窗口尺寸面启动种子(dev 跑法无 Resized 事件时也有
     // 真值;见 devtools_update __window_resized 臂同源同步)。
     let seed = startup_window_size();
@@ -3075,8 +3065,15 @@ where
         );
     }
 
+    // The subscription reads its own interval from the live component. A
+    // sizing probe must never open a second document or run Init twice.
+    // Only construct early when sizing actually needs the initial view.
+    let initial = startup_window_fit().then(DevToolsWrapper::<C>::default);
+    let initial_fit_size = initial.as_ref()
+        .and_then(|w| extract_root_view_fit_size(&w.inner.view()));
+    let initial = std::cell::RefCell::new(initial);
     iced::application(
-        DevToolsWrapper::<C>::default,
+        move || initial.borrow_mut().take().unwrap_or_default(),
         devtools_update,
         devtools_view,
     )

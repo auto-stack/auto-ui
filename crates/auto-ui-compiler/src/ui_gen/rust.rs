@@ -219,6 +219,8 @@ pub struct RustGenerator {
     active_value_locals: std::cell::RefCell<std::collections::HashSet<String>>,
     /// PLAN-287: True while emitting a standalone module `fn` whose return type
     /// is `Vec<serde_json::Value>`, so returned array literals wrap elements in `serde_json::json!(...)`.
+    local_fn_aliases: std::collections::HashMap<String, String>,
+    current_fn_returns_string: std::cell::Cell<bool>,
     current_fn_returns_value_vec: std::cell::Cell<bool>,
     /// PLAN-291: checked-event input; `None` keeps the default string path.
     checked_input: Option<CheckedEventInput>,
@@ -419,6 +421,10 @@ thread_local! {
     /// Used to ensure constructor args are emitted in the correct order.
     pub static WIDGET_PROP_ORDERS: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Optional constructor arguments in the component's declaration, including
+    /// defaults omitted at a use site. Captured before compiling parent views.
+    pub static WIDGET_PROP_DEFAULTS: std::cell::RefCell<std::collections::HashMap<String, Vec<(String, auto_ui_dialect::ir::Expr)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Detected Init handler pattern: `self.state_var = api_func()`
@@ -532,6 +538,8 @@ impl RustGenerator {
             active_loop_var_collections: std::cell::RefCell::new(Vec::new()),
             active_str_list_locals: std::cell::RefCell::new(std::collections::HashSet::new()),
             active_value_locals: std::cell::RefCell::new(std::collections::HashSet::new()),
+            local_fn_aliases: std::collections::HashMap::new(),
+            current_fn_returns_string: std::cell::Cell::new(false),
             current_fn_returns_value_vec: std::cell::Cell::new(false),
             checked_input: None,
             checked_session: std::cell::RefCell::new(None),
@@ -583,6 +591,8 @@ impl RustGenerator {
         STORE_VARIANTS.with(|x| x.borrow_mut().clear());
         CHILD_PROP_RUST_TYPES.with(|x| x.borrow_mut().clear());
         CHILD_MSG_TYPES.with(|x| x.borrow_mut().clear());
+        WIDGET_PROP_DEFAULTS.with(|x| x.borrow_mut().clear());
+        ac_dialog::clear_emits();
         WIDGET_PROP_ORDERS.with(|x| x.borrow_mut().clear());
     }
 
@@ -850,6 +860,13 @@ impl RustGenerator {
     /// PLAN-039 T-13（E-D2）：记录字面量初始式同时登记子字段形状表
     /// （默认值字面量推 int/str/bool）——字段访问按表型选访问器。
     pub fn prime_store_field_types(&mut self, decl: &auto_ui_dialect::ast::StoreDecl) {
+        if let Some(computed) = &decl.computed {
+            STORE_COMPUTED_NAMES.with(|names| {
+                names.borrow_mut().extend(
+                    computed.properties.iter().map(|property| property.name.as_str().to_owned()),
+                );
+            });
+        }
         let mut fields = std::collections::HashMap::new();
         let mut shapes = std::collections::HashMap::new();
         if let Some(model) = &decl.model {
@@ -1099,7 +1116,18 @@ impl RustGenerator {
                         auto_ui_dialect::ir::Expr::Str(_)
                         | auto_ui_dialect::ir::Expr::CStr(_)
                         | auto_ui_dialect::ir::Expr::FStr(_) => "str",
-                        auto_ui_dialect::ir::Expr::Ident(n) => {
+                        auto_ui_dialect::ir::Expr::Dot(base, field)
+                        if matches!(base.as_ref(), auto_ui_dialect::ir::Expr::Ident(n)
+                            if matches!(n.as_str(), "." | "self")) =>
+                    {
+                        match self.state_types.get(field.as_str()).map(String::as_str) {
+                            Some("i32" | "i64" | "u32" | "u64" | "f32" | "f64") => "int",
+                            Some("bool") => "bool",
+                            Some(t) if t.starts_with("Vec<") => "list",
+                            _ => "str",
+                        }
+                    }
+                    auto_ui_dialect::ir::Expr::Ident(n) => {
                             let nm = n.as_str();
                             let nm = nm.strip_prefix('.').unwrap_or(nm);
                             if let Some(k) = self.declared_locals.get(nm) {
@@ -1117,8 +1145,10 @@ impl RustGenerator {
                                 "str"
                             }
                         }
-                        auto_ui_dialect::ir::Expr::Bina(_, op, _)
-                            if matches!(
+                        auto_ui_dialect::ir::Expr::Bina(left, auto_val::Op::Add, right)
+                        if self.ast_expr_is_string(left) || self.ast_expr_is_string(right) => "str",
+                    auto_ui_dialect::ir::Expr::Bina(_, op, _)
+                        if matches!(
                                 op,
                                 auto_val::Op::Add
                                     | auto_val::Op::Sub
@@ -1129,6 +1159,12 @@ impl RustGenerator {
                         {
                             "int"
                         }
+                    auto_ui_dialect::ir::Expr::NullCoalesce(_, fallback) => match fallback.as_ref() {
+                        auto_ui_dialect::ir::Expr::Int(_) | auto_ui_dialect::ir::Expr::I64(_) => "int",
+                        auto_ui_dialect::ir::Expr::Bool(_) => "bool",
+                        auto_ui_dialect::ir::Expr::Array(_) => "list",
+                        _ => "str",
+                    },
                         _ => "str",
                     };
                     Some((key, kind.to_string()))
@@ -1204,6 +1240,7 @@ impl RustGenerator {
             match ty {
                 Type::Int | Type::I64 | Type::Uint | Type::U64 | Type::USize => "int".into(),
                 Type::Bool => "bool".into(),
+                Type::List(item) if matches!(item.as_ref(), Type::StrFixed(_) | Type::StrOwned | Type::StrSlice) => "str_list".into(),
                 Type::List(_) | Type::Array(_) => "list".into(),
                 _ => "str".into(),
             }
@@ -1521,6 +1558,7 @@ fn collect_local_elems(
                 format!("({}[\"{}\"].as_i64().unwrap_or(0) as i32)", obj_expr, field)
             }
             Some("bool") => format!("({}[\"{}\"].as_bool().unwrap_or(false))", obj_expr, field),
+            Some("str") => format!("{obj_expr}[{field:?}].as_str().unwrap_or_default().to_string()"),
             Some("list") => format!(
                 "{}[\"{}\"].as_array().cloned().unwrap_or_default()",
                 obj_expr, field
@@ -1635,37 +1673,65 @@ fn collect_local_elems(
     }
 
     /// PLAN-287: Configure whether the current module `fn` returns `Vec<serde_json::Value>`.
+    /// Scope private helpers to their original source module. A call in another
+    /// module must still resolve to its own declaration or the public export.
+    pub fn set_local_fn_aliases(&mut self, aliases: std::collections::HashMap<String, String>) {
+        self.local_fn_aliases = aliases;
+    }
+
+    pub fn local_fn_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.local_fn_aliases.get(name).map(String::as_str).unwrap_or(name)
+    }
+
+    pub fn set_returns_string(&self, returns_string: bool) {
+        self.current_fn_returns_string.set(returns_string);
+    }
+
     pub fn set_returns_value_vec(&self, returns_value_vec: bool) {
         self.current_fn_returns_value_vec.set(returns_value_vec);
     }
 
+    fn interpolation_binding(&self, name: &str) -> String {
+        let getter = if self.computed_names.contains(name) { "()" } else { "" };
+        format!("self.{name}{getter}")
+    }
+
     /// Convert a string containing `${.field}` markers to a Rust `format!()` call
     fn interpolate_str(&self, s: &str) -> String {
-        let mut format_str = s.to_string();
-        let mut format_args = Vec::new();
-
-        // Extract ${.field} and ${field} patterns
-        let re = regex::Regex::new(r"\$\{\.?(\w+)\}").unwrap();
+        // Preserve repeated placeholders, nested state paths and literal braces.
+        static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = PATTERN.get_or_init(|| regex::Regex::new(r"\$\{\.?(\w+(?:\.\w+)*)\}").unwrap());
+        let literal = |s:&str| s.replace('{',"{{").replace('}',"}}");
+        let mut text = String::new();
+        let mut args = Vec::new();
+        let mut start = 0;
         for cap in re.captures_iter(s) {
-            let binding = &cap[1];
-            let arg = if self.is_loop_var(binding) {
-                binding.to_string()
+            let m = cap.get(0).unwrap();
+            text.push_str(&literal(&s[start..m.start()]));
+            text.push_str("{}");
+            let name = &cap[1];
+            let head = name.split('.').next().unwrap();
+            args.push(if self.is_loop_var(head) {
+                if name.contains('.') && (self.value_loop_vars.contains(head)
+                    || self.active_value_loop_vars.borrow().iter().any(|v| v == head)) {
+                    let mut path = head.to_owned();
+                    for part in name.split('.').skip(1) {
+                        path.push_str(&format!("[{part:?}]"));
+                    }
+                    format!("__at_str(&({path}))")
+                } else {
+                    name.to_owned()
+                }
+            } else if self.computed_names.contains(head) {
+                format!("self.{head}(){}", &name[head.len()..])
             } else {
-                format!("self.{}", binding)
-            };
-            if !format_args.contains(&arg) {
-                format_args.push(arg);
-            }
+                format!("self.{name}")
+            });
+            start=m.end();
         }
-
-        // Replace ${.field} and ${field} with {}
-        format_str = re.replace_all(&format_str, "{}").to_string();
-
-        if format_args.is_empty() {
-            format!("\"{}\"", s)
-        } else {
-            format!("format!(\"{}\", {})", format_str, format_args.join(", "))
-        }
+        if args.is_empty() {return format!("{s:?}");}
+        text.push_str(&literal(&s[start..]));
+        format!("format!({text:?}, {})",args.join(", "))
     }
 
     /// Get the widget-specific Msg enum name (e.g., "AppMsg", "EditorPanelMsg")
@@ -1712,6 +1778,12 @@ fn collect_local_elems(
     }
 
     /// Check if a dot access target needs index syntax (target["field"] instead of target.field)
+    fn is_int_list(&self, name: &str) -> bool {
+        self.handler_int_list_vars.borrow().contains(name)
+            || self.state_types.get(name).is_some_and(|ty| ty == "Vec<i32>")
+    }
+
+
     fn needs_index_access(&self, target_name: &str) -> bool {
         // Plan 547: the viewer `names()` endpoint is a native `Vec<String>`
         // result, not a serde_json::Value. Keep its local field/index access
@@ -1744,7 +1816,7 @@ fn collect_local_elems(
             return true;
         }
         // Local variables from function call results (likely serde_json::Value)
-        if self.value_locals.contains(target_name) {
+        if self.value_locals.contains(target_name) || self.active_value_locals.borrow().contains(target_name) {
             return true;
         }
         false
@@ -1770,8 +1842,9 @@ fn collect_local_elems(
         }
     }
 
-    /// Generate complete Rust code from AuraWidget
-    pub fn generate_rust(&mut self, widget: &AuraWidget) -> GenResult<String> {
+    /// Resolve declarations, event payloads, router and child bindings once.
+    /// The AC target uses this pass without translating any business code.
+    fn prepare_surface(&mut self, widget: &AuraWidget) -> GenResult<String> {
         self.current_widget = Some(widget.name.clone());
         // PLAN-291: a checked generation binds this widget to the producer's
         // result before any event is emitted.
@@ -2142,9 +2215,15 @@ fn collect_local_elems(
         // Reserve names after explicit and inferred parent messages are complete.
         self.ensure_child_store_aliases(widget);
         self.assign_repeated_child_names();
+        Ok(code)
+    }
+
+    /// Generate complete Rust code from AuraWidget
+    pub fn generate_rust(&mut self, widget: &AuraWidget) -> GenResult<String> {
+        let mut code = self.prepare_surface(widget)?;
         // Message enum (includes wrapper variants for child components + Init lifecycle)
         if !self.message_variants.is_empty() || !self.child_components.is_empty() {
-            code.push_str(&self.generate_msg_enum()?);
+            code.push_str(&self.generate_msg_enum(widget)?);
             code.push('\n');
         }
 
@@ -2168,6 +2247,7 @@ fn collect_local_elems(
             code.push_str(&self.generate_computed_impl(widget));
         }
 
+        code.push_str(&Self::desktop_module(widget));
         // NOTE: API function stubs are generated at the file level in rust_ui.rs,
         // not per-widget, to avoid duplicate definitions.
 
@@ -2178,12 +2258,14 @@ fn collect_local_elems(
     }
 
     /// Generate Msg enum definition
-    fn generate_msg_enum(&self) -> GenResult<String> {
+    fn generate_msg_enum(&self, widget: &AuraWidget) -> GenResult<String> {
         let mut code = String::new();
         let msg_name = self.current_msg_name();
 
         code.push_str("#[derive(Clone, Debug, PartialEq)]\n");
         code.push_str(&format!("pub enum {} {{\n", msg_name));
+        code.push_str(&self.rich_messages(widget, false));
+        if self.pumps_desktop() { code.push_str("    __DesktopPulse,\n"); }
 
         for variant in &self.message_variants {
             if !variant.payload.is_empty() {
@@ -2246,8 +2328,9 @@ fn collect_local_elems(
         // Any widget can be used from another file as a persistent child.
         code.push_str("#[derive(Clone, Debug)]\n");
         code.push_str(&format!("pub struct {} {{\n", widget.name));
+        code.push_str(&self.desktop_state(widget,false));
         CHILD_PROP_RUST_TYPES.with(|m| { m.borrow_mut().insert(widget.name.clone(), widget.props.iter().map(|p| (p.name.clone(), self.prop_rust_type(p))).collect()); });
-        if widget.props.iter().any(|p| self.prop_rust_type(p) == "msg") {
+        if widget.props.iter().any(|p| self.prop_rust_type(p) == "msg") || self.message_variants.iter().any(|v| v.quoted) {
             code.push_str("    pub __callback_events: Vec<(String, Vec<serde_json::Value>)>,\n");
         }
 
@@ -2429,6 +2512,7 @@ fn collect_local_elems(
             })
             .collect::<Vec<_>>()
             .join(", ");
+        code.push_str(&Self::desktop_sync(widget, &params_sig, &non_msg_props));
         let param_names: String = non_msg_props
             .iter()
             .map(|p| p.name.as_str())
@@ -2462,8 +2546,9 @@ fn collect_local_elems(
             code.push_str("        Self {\n");
         }
 
+        code.push_str(&self.desktop_state(widget,true));
         // Initialize props from parameters (skip msg-typed callback props)
-        if widget.props.iter().any(|p| self.prop_rust_type(p) == "msg") {
+        if widget.props.iter().any(|p| self.prop_rust_type(p) == "msg") || self.message_variants.iter().any(|v| v.quoted) {
             code.push_str("            __callback_events: Vec::new(),\n");
         }
         for prop in &non_msg_props {
@@ -2821,6 +2906,11 @@ fn collect_local_elems(
 
     /// Generate Component trait implementation
     fn generate_component_impl(&mut self, widget: &AuraWidget) -> String {
+        let on = self.generate_on_method(widget, &Default::default());
+        self.component_with_update(widget, &on)
+    }
+
+    fn component_with_update(&mut self, widget: &AuraWidget, on: &str) -> String {
         let widget_name = &widget.name;
         let mut code = String::new();
 
@@ -2841,7 +2931,8 @@ fn collect_local_elems(
         code.push_str(&format!("    type Msg = {};\n\n", msg_type));
 
         // on() method
-        code.push_str(&self.generate_on_method(widget));
+        code.push_str(&self.desktop_focus(widget));
+        code.push_str(&Self::desktop_update(widget, on));
         code.push('\n');
 
         // PLAN-060 T-07：桌面协议 `InputMsg::Action` 的组件侧派发入口——
@@ -2938,7 +3029,9 @@ fn collect_local_elems(
         // entries ride the extra_timers hook below while that primary exists;
         // keeping the historical first-timer fallback when it does not.
         let has_widget_tick = widget.tick_interval.is_some();
-        let periodic_timer = if has_widget_tick {
+        let periodic_timer = if self.pumps_desktop() {
+            Some((50u32, "__DesktopPulse"))
+        } else if has_widget_tick {
             None
         } else {
             widget.timers.first().map(|timer| {
@@ -3239,7 +3332,11 @@ fn collect_local_elems(
         )
     }
 
-    fn generate_on_method(&mut self, widget: &AuraWidget) -> String {
+    fn generate_on_method(
+        &mut self,
+        widget: &AuraWidget,
+        ac_arms: &std::collections::BTreeMap<String, String>,
+    ) -> String {
         let mut code = String::new();
         let msg_name = self.current_msg_name();
 
@@ -3262,28 +3359,16 @@ fn collect_local_elems(
                 ));
             }
 
-            // PLAN-674 T-03：menubar 合成变体臂（开合态 = action_config
-            // 全局面——与 VM 轨 renderer.rs __menubar_toggle/__menubar_close
-            // 同机制；toggle 同 id 关/异 id 开，view() 每帧读
-            // menubar_open() 复帧）。
-            if self
-                .message_variants
-                .iter()
-                .any(|v| v.name == "__MenubarToggle")
-            {
-                code.push_str(&format!(
-                    "            {}::__MenubarToggle(id) => {{\n                let __open = auto_ui_runtime::ui::action_config::menubar_open();\n                auto_ui_runtime::ui::action_config::set_menubar_open(if __open.as_deref() == Some(id.as_str()) {{ None }} else {{ Some(id.clone()) }});\n            }}\n",
-                    msg_name
-                ));
-                code.push_str(&format!(
-                    "            {}::__MenubarClose => {{\n                auto_ui_runtime::ui::action_config::set_menubar_open(None);\n            }}\n",
-                    msg_name
-                ));
-            }
+            self.menu_handlers(&msg_name, &mut code);
+            code.push_str(&self.rich_messages(widget, true));
 
             // Generate match arms from handlers
             for (pattern, payload) in &widget.handlers {
                 let variant_name = self.extract_variant_name(pattern);
+                if let Some(dispatch) = ac_arms.get(&variant_name) {
+                    code.push_str(dispatch);
+                    continue;
+                }
                 // Check if variant has payload — if so, bind it to a variable
                 let variant_info_owned = self
                     .message_variants
@@ -3371,7 +3456,7 @@ fn collect_local_elems(
                 self.active_value_loop_vars.borrow_mut().clear();
                 self.array_locals.clear();
                 self.local_record_shapes.clear();
-                self.array_element_shapes.clear();
+                self.array_element_shapes.retain(|name, _| self.state_types.contains_key(name) || self.computed_names.contains(name));
                 self.loop_var_collections.clear();
                 self.coalesce_receivers.clear();
                 self.local_api_types.clear();
@@ -3481,8 +3566,8 @@ fn collect_local_elems(
                         self.code_editor_sources.get(&variant_name)
                     {
                         format!(
-                            "auto_ui_runtime::ui::code_editor::code_editor_text(\"{}\").unwrap_or_default()",
-                            keys.first().map(|s| s.as_str()).unwrap_or("editor")
+                            "auto_ui_runtime::ui::code_editor::code_editor_text({}).unwrap_or_default()",
+                            keys.first().map(|s| s.as_str()).unwrap_or("\"editor\"")
                         )
                     } else {
                         "auto_ui_runtime::ui::iced::last_input_text()".to_string()
@@ -3492,9 +3577,24 @@ fn collect_local_elems(
 ",
                         text_source
                     ));
-                    // Set ALL bound fields to the input text (multiple inputs may share one event)
+                    // Dynamic editor bindings send a marker message from iced.
+                    // Read from the same key as the view, including an empty
+                    // document, without assigning to a computed getter.
+                    if self.code_editor_sources.contains_key(&variant_name)
+                        && variant_info.is_some_and(|v| v.payload.len() == 1
+                            && self.auto_type_to_rust(&v.payload[0]) == "String")
+                    {
+                        if let Some(param) = arm_names.first() {
+                            code.push_str(&format!(
+                                "                let {param} = if {param}.is_empty() {{ _text.clone() }} else {{ {param} }};\n"
+                            ));
+                        }
+                    }
                     let last_idx = field_names.len() - 1;
                     for (i, field_name) in field_names.iter().enumerate() {
+                        if self.computed_names.contains(field_name) {
+                            continue;
+                        }
                         let rust_type = self
                             .state_types
                             .get(field_name)
@@ -3675,6 +3775,10 @@ fn collect_local_elems(
 
             // Generate match arms from lifecycle handlers (.Init, .Destroy)
             for lc in &widget.lifecycle {
+                if let Some(dispatch) = ac_arms.get(&lc.name) {
+                    code.push_str(dispatch);
+                    continue;
+                }
                 let saved_value_locals = self.value_locals.clone();
                 let saved_value_loop_vars = self.value_loop_vars.clone();
                 let saved_array_locals = self.array_locals.clone();
@@ -3689,7 +3793,7 @@ fn collect_local_elems(
                 self.active_value_loop_vars.borrow_mut().clear();
                 self.array_locals.clear();
                 self.local_record_shapes.clear();
-                self.array_element_shapes.clear();
+                self.array_element_shapes.retain(|name, _| self.state_types.contains_key(name) || self.computed_names.contains(name));
                 self.loop_var_collections.clear();
                 self.coalesce_receivers.clear();
                 self.local_api_types.clear();
@@ -3734,6 +3838,67 @@ fn collect_local_elems(
                 ));
             }
 
+            code.push_str(&self.desktop_heartbeat(widget));
+                    self.forward_child_messages(widget, &msg_name, &mut code);
+
+            // Wildcard arm must come AFTER all named arms (including child forwarding).
+            // The enum has message_variants.len() + child_components.len() total variants.
+            // We generate arms for: handlers + lifecycle + child_components + __InitLoaded (if async).
+            // If there are more enum variants than named arms, we need a wildcard.
+            let async_init_arm = if self.init_api_info.is_some() { 1 } else { 0 };
+            let total_enum_variants =
+                self.message_variants.len() + self.child_components.len() + async_init_arm;
+            let named_arms = widget.handlers.len()
+                + widget.lifecycle.len()
+                + self.child_components.len()
+                + async_init_arm;
+            if total_enum_variants > named_arms {
+                code.push_str("            _ => {}\n");
+            }
+
+            code.push_str("        }\n");
+        }
+
+        let is_store_itself = STORE_NAMES.with(|sn| {
+            sn.borrow()
+                .values()
+                .any(|s| s.as_str() == widget.name)
+        });
+        let has_keyed_persistent = self
+            .child_instances()
+            .any(|(name, site)| self.is_keyed_persistent_child(name, site));
+        if !is_store_itself && has_keyed_persistent {
+            code.push_str("        self.__sync_keyed_children();\n");
+        }
+
+        code.push_str("    }\n");
+
+        code
+    }
+
+    /// Generate view() method implementation
+    fn menu_handlers(&self, msg_name: &str, code: &mut String) {
+            // PLAN-674 T-03：menubar 合成变体臂（开合态 = action_config
+            // 全局面——与 VM 轨 renderer.rs __menubar_toggle/__menubar_close
+            // 同机制；toggle 同 id 关/异 id 开，view() 每帧读
+            // menubar_open() 复帧）。
+            if self
+                .message_variants
+                .iter()
+                .any(|v| v.name == "__MenubarToggle")
+            {
+                code.push_str(&format!(
+                    "            {}::__MenubarToggle(id) => {{\n                let __open = auto_ui_runtime::ui::action_config::menubar_open();\n                auto_ui_runtime::ui::action_config::set_menubar_open(if __open.as_deref() == Some(id.as_str()) {{ None }} else {{ Some(id.clone()) }});\n            }}\n",
+                    msg_name
+                ));
+                code.push_str(&format!(
+                    "            {}::__MenubarClose => {{\n                auto_ui_runtime::ui::action_config::set_menubar_open(None);\n            }}\n",
+                    msg_name
+                ));
+            }
+    }
+
+    fn forward_child_messages(&self, widget: &AuraWidget, msg_name: &str, code: &mut String) {
             // Add handler forwarding for child component message wrappers.
             for (child_name, site) in self.child_instances() {
                 let persistent = self.is_persistent_child(child_name, site);
@@ -3848,7 +4013,7 @@ fn collect_local_elems(
                     }
                 }
 
-                if CHILD_PROP_RUST_TYPES.with(|m| m.borrow().get(child_name).map_or(false, |p| p.values().any(|t| t == "msg"))) {
+                if ac_dialog::has_emits(child_name) || CHILD_PROP_RUST_TYPES.with(|m| m.borrow().get(child_name).map_or(false, |p| p.values().any(|t| t == "msg"))) {
                     let owner = if persistent { format!("self.{}", field_name) } else { "__child".to_string() };
                     code.push_str(&format!("                let __callbacks = std::mem::take(&mut {}.__callback_events);\n                for (__callback, __args) in __callbacks {{\n                    match __callback.as_str() {{\n", owner));
                     for (callback, target) in site.into_iter().flat_map(|site| &site.callbacks) {
@@ -3868,43 +4033,8 @@ fn collect_local_elems(
                 }
                 code.push_str("            }\n");
             }
-
-            // Wildcard arm must come AFTER all named arms (including child forwarding).
-            // The enum has message_variants.len() + child_components.len() total variants.
-            // We generate arms for: handlers + lifecycle + child_components + __InitLoaded (if async).
-            // If there are more enum variants than named arms, we need a wildcard.
-            let async_init_arm = if self.init_api_info.is_some() { 1 } else { 0 };
-            let total_enum_variants =
-                self.message_variants.len() + self.child_components.len() + async_init_arm;
-            let named_arms = widget.handlers.len()
-                + widget.lifecycle.len()
-                + self.child_components.len()
-                + async_init_arm;
-            if total_enum_variants > named_arms {
-                code.push_str("            _ => {}\n");
-            }
-
-            code.push_str("        }\n");
-        }
-
-        let is_store_itself = STORE_NAMES.with(|sn| {
-            sn.borrow()
-                .values()
-                .any(|s| s.as_str() == widget.name)
-        });
-        let has_keyed_persistent = self
-            .child_instances()
-            .any(|(name, site)| self.is_keyed_persistent_child(name, site));
-        if !is_store_itself && has_keyed_persistent {
-            code.push_str("        self.__sync_keyed_children();\n");
-        }
-
-        code.push_str("    }\n");
-
-        code
     }
 
-    /// Generate view() method implementation
     fn generate_view_method(&mut self, widget: &AuraWidget) -> String {
         let mut code = String::new();
 
@@ -3912,6 +4042,9 @@ fn collect_local_elems(
 
         // Generate view tree
         let mut view_code = self.generate_view_tree(&widget.view_tree);
+        if view_code.contains("autodown_editor::core::read_view_key(") {
+            code.push_str("        auto_ui_runtime::ui::autodown_editor::core::begin_read_frame();\n");
+        }
 
         // Plan 374: Post-process view code for known patterns.
         // Fix 1: Replace bare `active` in conditions with `i == self.store.active_id`
@@ -4044,10 +4177,7 @@ fn collect_local_elems(
 
         for computed_prop in &widget.computed {
             let method_name = &computed_prop.name;
-            // Register store computed property names globally for cross-widget access
-            STORE_COMPUTED_NAMES.with(|sn| {
-                sn.borrow_mut().insert(method_name.clone());
-            });
+            // Computed store names are registered by prime_store_field_types, never by unrelated widgets.
             let mut expr_rust = self.ast_expr_to_rust(&computed_prop.expr);
 
             // Plan 374: Vec<Value> doesn't have .filter()/.map() directly —
@@ -4098,12 +4228,26 @@ fn collect_local_elems(
                 }
                 _ => None,
             };
-            let is_string_expr = !needs_collect
-                && (expr_rust.contains("\"")  // string literal
-                || expr_rust.contains(".to_string()")
-                || expr_rust.contains("+ \"")  // string concatenation
-                || self.state_types.iter().any(|(k, v)|
-                    v == "String" && expr_rust.contains(&format!("self.{}", k))));
+            use auto_ui_dialect::ir::Expr;
+            use auto_val::Op;
+            fn scalar_type(expr: &Expr) -> Option<&'static str> {
+                use auto_ui_dialect::ir::Stmt;
+                match expr {
+                    Expr::Bool(_) | Expr::Unary(Op::Not, _)
+                    | Expr::Bina(_, Op::Eq | Op::Neq | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or, _) => Some("bool"),
+                    Expr::Call(call) if matches!(call.name.as_ref(), Expr::Dot(_, method)
+                        if matches!(method.as_str(), "len" | "len_bytes")) => Some("i32"),
+                    Expr::Int(_) => Some("i32"),
+                    Expr::I64(_) => Some("i64"),
+                    Expr::If(branches) => branches.branches.iter().find_map(|branch| {
+                        match branch.body.stmts.last() {
+                            Some(Stmt::Expr(e)) => scalar_type(e),
+                            _ => None,
+                        }
+                    }),
+                    _ => None,
+                }
+            }
             let (return_type, final_expr) = if needs_collect {
                 let rt = "Vec<serde_json::Value>";
                 let fe = if !expr_rust.contains(".collect(") {
@@ -4121,7 +4265,9 @@ fn collect_local_elems(
                 // 此前把 `rows => flatten_tree(…)` 发成 `-> String`,view
                 // `.rows().iter()` 即 E0599 株）。
                 (sig.ret_rust_type.as_str(), expr_rust.clone())
-            } else if is_string_expr {
+            } else if let Some(ty) = scalar_type(&computed_prop.expr) {
+                (ty, expr_rust.clone())
+            } else if expr_rust.contains(".to_string()") || expr_rust.contains('"') {
                 ("String", expr_rust.clone())
             } else if let Some(kind) = self.computed_scalar_kind(&computed_prop.expr) {
                 (kind, expr_rust.clone())
@@ -4208,6 +4354,25 @@ fn collect_local_elems(
     pub fn scan_payload_locals_pub(&mut self, payload: &LogicPayload) {
         self.scan_payload_locals(payload);
     }
+    /// Only unannotated parameters used as data receivers are records.
+    /// Explicit numeric parameters and bare scalars retain the parser type.
+    pub fn infer_record_parameters(decl: &mut auto_ui_dialect::ir::Fn, spelling: &str) {
+        use auto_ui_dialect::ir::Type;
+        let parts = spelling.split(',').map(str::trim).collect::<Vec<_>>();
+        if parts.len() != decl.params.len() {
+            return;
+        }
+        let mut receivers = std::collections::HashSet::new();
+        for stmt in &decl.body.stmts {
+            Self::collect_coalesce_receivers(stmt, &mut receivers);
+        }
+        for (param, raw) in decl.params.iter_mut().zip(parts) {
+            if matches!(param.ty, Type::Int) && raw == param.name.as_str() && receivers.contains(raw) {
+                param.ty = Type::Unknown;
+            }
+        }
+    }
+
     /// PLAN-052：模块 fn 形参收格种子——裸 List 形参（元素缺省 =
     /// `Vec<serde_json::Value>`，emit 侧同判）入 array_locals；体局部
     /// `nd = stack[top]` 的 assign_kind 判据（state_types/array_locals）
@@ -4215,6 +4380,9 @@ fn collect_local_elems(
     pub fn seed_module_fn_params(&mut self, params: &[auto_ui_dialect::ir::Param]) {
         for p in params {
             match &p.ty {
+                auto_ui_dialect::ir::Type::Unknown => {
+                    self.value_locals.insert(p.name.as_str().to_owned());
+                }
                 auto_ui_dialect::ir::Type::List(inner) => {
                     if matches!(**inner, auto_ui_dialect::ir::Type::Unknown) {
                         self.array_locals.insert(p.name.as_str().to_string());
@@ -4228,6 +4396,9 @@ fn collect_local_elems(
                 | auto_ui_dialect::ir::Type::StrSlice => {
                     self.declared_locals
                         .insert(p.name.as_str().to_string(), "str".to_string());
+                }
+                auto_ui_dialect::ir::Type::User(ty) => {
+                    self.local_api_types.insert(p.name.as_str().to_owned(), ty.name.as_str().to_owned());
                 }
                 _ => {}
             }
@@ -4863,10 +5034,18 @@ fn collect_local_elems(
             }
             Expr::Unary(_, inner) => Self::collect_coalesce_receivers_expr(inner, out),
             Expr::Index(t, ix) => {
+                if let Expr::Ident(n) = t.as_ref() {
+                    out.insert(n.as_str().to_owned());
+                }
                 Self::collect_coalesce_receivers_expr(t, out);
                 Self::collect_coalesce_receivers_expr(ix, out);
             }
-            Expr::Dot(inner, _) => Self::collect_coalesce_receivers_expr(inner, out),
+            Expr::Dot(inner, _) => {
+                if let Expr::Ident(n) = inner.as_ref() {
+                    out.insert(n.as_str().to_owned());
+                }
+                Self::collect_coalesce_receivers_expr(inner, out);
+            }
             Expr::Object(pairs) => {
                 for p in pairs {
                     Self::collect_coalesce_receivers_expr(&p.value, out);
@@ -4942,7 +5121,9 @@ fn collect_local_elems(
                                 | auto_ui_dialect::ir::Type::I64
                                 | auto_ui_dialect::ir::Type::Uint
                                 | auto_ui_dialect::ir::Type::U64 => "int",
-                                auto_ui_dialect::ir::Type::Bool => "bool",
+                                auto_ui_dialect::ir::Type::Float => "f32",
+                            auto_ui_dialect::ir::Type::Double => "f64",
+                            auto_ui_dialect::ir::Type::Bool => "bool",
                                 auto_ui_dialect::ir::Type::StrFixed(_)
                                 | auto_ui_dialect::ir::Type::StrOwned
                                 | auto_ui_dialect::ir::Type::StrSlice => "str",
@@ -5126,7 +5307,12 @@ fn collect_local_elems(
                                     self.local_record_shapes.insert(name.to_string(), shape);
                                 }
                             }
-                            if let auto_ui_dialect::ir::Expr::Array(elems) = &store.expr {
+                            if matches!(&store.expr, auto_ui_dialect::ir::Expr::NullCoalesce(_, fallback)
+                            if matches!(fallback.as_ref(), auto_ui_dialect::ir::Expr::Array(_)))
+                        {
+                            self.array_locals.insert(name.to_owned());
+                        }
+                        if let auto_ui_dialect::ir::Expr::Array(elems) = &store.expr {
                                 let clean_name = name.trim_start_matches('.');
                                 let all_str_lits = !elems.is_empty()
                                     && elems.iter().all(|e| {
@@ -5414,8 +5600,7 @@ fn collect_local_elems(
                     if let auto_ui_dialect::ir::Expr::Call(call) = expr {
                         if let auto_ui_dialect::ir::Expr::Dot(obj, m) = call.name.as_ref() {
                             if m.as_str() == "push" {
-                                if let auto_ui_dialect::ir::Expr::Ident(n) = obj.as_ref() {
-                                    let arr = n.as_str().trim_start_matches('.').to_string();
+                                if let Some(arr) = self.resolve_expr_name(obj) {
                                     if let Some(arg0) = call.args.args.first() {
                                         let e = arg0.get_expr();
                                         let shape = self.object_literal_shape(&e).or_else(|| {
@@ -5504,17 +5689,15 @@ fn collect_local_elems(
             } => {
                 // Plan 413: code_editor registers field + storage key.
                 if tag == "code_editor" {
-                    let key = props
-                        .get("key")
-                        .or_else(|| props.get("id"))
-                        .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
-                                Some(s.to_string())
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or_else(|| "editor".to_string());
+                    let key = match props.get("key").or_else(|| props.get("id")) {
+                        Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) => {
+                            format!("{:?}", s.as_str())
+                        }
+                        Some(AuraPropValue::Expr(expr)) => {
+                            format!("&({})", self.ast_expr_to_rust(expr))
+                        }
+                        _ => "\"editor\"".to_owned(),
+                    };
                     let value_field: Option<String> = match props
                         .get("content")
                         .or_else(|| props.get("value"))
@@ -5953,7 +6136,7 @@ fn collect_local_elems(
                             }
                         }
                         let stripped = name.trim_start_matches('.');
-                        args.push(format!("self.{}", stripped));
+                        args.push(self.interpolation_binding(stripped));
                     }
                     if args.is_empty() {
                         parts.push(format!("\"{}\".to_string()", fmt));
@@ -6242,11 +6425,11 @@ fn collect_local_elems(
                                 handler: Option<String>|
          -> String {
             let icon_pua = icon
-                .map(|i| format!("\\u{{EE01}}{i}\\u{{EE02}}"))
+                .map(|i| format!("\u{EE01}{i}\u{EE02}"))
                 .unwrap_or_default();
             let sc = shortcut.map(|s| format!("    {s}")).unwrap_or_default();
             let btn_dimmed = format!(
-                "View::button(format!(\"{icon_pua}{{}}{{}}{{}}\", {prefix_expr}, \"{title}\".to_string(), \"{sc}\".to_string())).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 w-full px-0 py-0 justify-start text-left text-muted-foreground opacity-50\").unwrap_or_default()).build()"
+                "View::button(format!(\"{{}}{{}}{{}}{{}}\", {icon_pua:?}, {prefix_expr}, {title:?}, {sc:?})).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 w-full px-0 py-0 justify-start text-left text-muted-foreground opacity-50\").unwrap_or_default()).build()"
             );
             match handler {
                 None => btn_dimmed,
@@ -6255,7 +6438,7 @@ fn collect_local_elems(
                     // (与解释态 menu_item_button_view 同词汇——静态 Rust 侧
                     // Style::parse 运行期消费 hover: 变体,同一渲染器通道)。
                     let btn = format!(
-                        "View::button(format!(\"{icon_pua}{{}}{{}}{{}}\", {prefix_expr}, \"{title}\".to_string(), \"{sc}\".to_string())).on_click({handler_fn}).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 w-full px-0 py-0 justify-start text-left rounded-sm hover:bg-accent\").unwrap_or_default()).build()"
+                        "View::button(format!(\"{{}}{{}}{{}}{{}}\", {icon_pua:?}, {prefix_expr}, {title:?}, {sc:?})).on_click({handler_fn}).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 w-full px-0 py-0 justify-start text-left rounded-sm hover:bg-accent\").unwrap_or_default()).build()"
                     );
                     btn
                 }
@@ -6322,7 +6505,7 @@ fn collect_local_elems(
                         .or_else(|| ikids.iter().find_map(node_text))
                         .unwrap_or_default();
                     code = format!(
-                        "{code}.child(View::text_styled(\"{title}\".to_string(), \"h-6 w-full px-2 text-[11px] text-muted-foreground text-left\"))"
+                        "{code}.child(View::text_styled({title:?}.to_string(), \"h-6 w-full px-2 text-[11px] text-muted-foreground text-left\"))"
                     );
                 }
                 "menubar-shortcut" => {
@@ -6330,7 +6513,7 @@ fn collect_local_elems(
                         .or_else(|| ikids.iter().find_map(node_text))
                         .unwrap_or_default();
                     code = format!(
-                        "{code}.child(View::text_styled(\"{text}\".to_string(), \"h-6 w-full pr-2 text-[11px] text-muted-foreground text-right\"))"
+                        "{code}.child(View::text_styled({text:?}.to_string(), \"h-6 w-full pr-2 text-[11px] text-muted-foreground text-right\"))"
                     );
                 }
                 // PLAN-695 T-07: radio-group——组值表达式下传子项作选中
@@ -6359,7 +6542,7 @@ fn collect_local_elems(
                     let icon = str_lit(iprops.get("icon"));
                     let shortcut = str_lit(iprops.get("shortcut"));
                     let prefix_expr = format!(
-                        "if {radio_group_expr} == \"{value}\" {{ \"◉ \" }} else {{ \"○ \" }}"
+                        "if {radio_group_expr} == {value:?} {{ \"◉ \" }} else {{ \"○ \" }}"
                     );
                     let handler = ievents
                         .get("onclick")
@@ -6408,7 +6591,7 @@ fn collect_local_elems(
                         }
                     }
                     let sub_trigger = format!(
-                        "View::button(\"{sub_title}\".to_string()).on_click(|_| {msg_name}::__MenubarToggle(\"{sub_id}\".to_string())).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 w-full px-0 py-0 justify-start text-left text-[12px] text-popover-foreground rounded-sm hover:bg-accent\").unwrap_or_default()).build()"
+                        "View::button({sub_title:?}.to_string()).on_click(|_| {msg_name}::__MenubarToggle({sub_id:?}.to_string())).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 w-full px-0 py-0 justify-start text-left text-[12px] text-popover-foreground rounded-sm hover:bg-accent\").unwrap_or_default()).build()"
                     );
                     let sub_children_code = self.a2r_menubar_panel_children(
                         &sub_content,
@@ -6419,7 +6602,7 @@ fn collect_local_elems(
                     );
                     // 开态内联节（闭态空 col 零高占位）。
                     let sub_section = format!(
-                        "{{ if auto_ui_runtime::ui::action_config::menubar_open().as_deref() == Some(\"{sub_id}\") {{ View::col(){sub_children_code}.with_style(auto_ui_runtime::ui::style::Style::parse(\"w-full pl-4 ml-2 border-l border-border py-0.5\").unwrap_or_default()).build() }} else {{ View::col().build() }} }}"
+                        "{{ if auto_ui_runtime::ui::action_config::menubar_open().as_deref() == Some({sub_id:?}) {{ View::col(){sub_children_code}.with_style(auto_ui_runtime::ui::style::Style::parse(\"w-full pl-4 ml-2 border-l border-border py-0.5\").unwrap_or_default()).build() }} else {{ View::col().build() }} }}"
                     );
                     code = format!("{code}.child({sub_trigger}).child({sub_section})");
                 }
@@ -6554,6 +6737,41 @@ fn collect_local_elems(
                         return format!("{}.build()", col);
                     }
                     return "View::Empty".to_string();
+                }
+
+                if tag == "autodown_editor" {
+                    if let Some(editor) = self.rich_editor(node) {
+                        return editor;
+                    }
+                }
+                // A keyed AutoDown document has a stable native identity.
+                // Use a separately namespaced reader, so even a live editing
+                // pane using the same key cannot turn the preview writable.
+                if tag == "autodown" {
+                    if let (Some(key), Some(value)) = (props.get("key"), props.get("content")) {
+                        let key = self.autodown_panel_prop_expr(key);
+                        let value = self.autodown_panel_prop_expr(value);
+                        let is_final = match props.get("final") {
+                            Some(AuraPropValue::Expr(e)) => self.ast_expr_to_rust(e),
+                            _ => "true".to_owned(),
+                        };
+                        let style = props.get("style").or_else(|| props.get("class"))
+                            .map(|p| self.autodown_panel_prop_expr(p))
+                            .unwrap_or_else(|| "\"\".to_owned()".to_owned());
+                        let link = events.iter().find(|(k, _)| {
+                            matches!(k.as_str(), "on\"open-wiki-link\"" | "open-wiki-link")
+                        }).map(|(_, event)| {
+                            let msg = self.current_msg_name();
+                            let variant = self.extract_variant_name(&event.handler);
+                            format!("Some(auto_ui_runtime::ui::view::LinkCallback::new(|m| {msg}::{variant}(m.target, m.anchor)))")
+                        }).unwrap_or_else(|| "None".to_owned());
+                        return format!(
+                            "View::col().style(&({style})).child(View::AutodownEditor {{ \
+                             key: auto_ui_runtime::ui::autodown_editor::core::read_view_key(&({key})), \
+                             value: {value}, is_final: {is_final}, on_change: None, on_focus: None, \
+                             on_link: {link}, placeholder: None, style: None }}).build()"
+                        );
+                    }
                 }
 
                 // Rich-content elements with no native iced mapping (e.g.
@@ -7391,19 +7609,24 @@ fn collect_local_elems(
                                 }
                             })
                             .unwrap_or_default();
+                        let class_arg = if class_str.contains("${") {
+                            format!("({}).as_str()", self.interpolate_str(&class_str))
+                        } else {
+                            format!("{class_str:?}")
+                        };
                         if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) =
                             props.get("text")
                         {
                             let name_str = name.as_str();
                             if self.is_loop_var(name_str) {
                                 return format!(
-                                    "View::text_styled(format!(\"{{}}\", {}), \"{}\"){}",
-                                    name_str, class_str, selectable_suffix
+                                    "View::text_styled(format!(\"{{}}\", {}), {}){}",
+                                    name_str, class_arg, selectable_suffix
                                 );
                             }
                             return format!(
-                                "View::text_styled(format!(\"{{}}\", self.{}), \"{}\"){}",
-                                name_str, class_str, selectable_suffix
+                                "View::text_styled(format!(\"{{}}\", self.{}), {}){}",
+                                name_str, class_arg, selectable_suffix
                             );
                         }
                         if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
@@ -7411,15 +7634,14 @@ fn collect_local_elems(
                         {
                             if s.contains("${") {
                                 return format!(
-                                    "View::text_styled({}, \"{}\"){}",
+                                    "View::text_styled({}, {}){}",
                                     self.interpolate_str(s),
-                                    class_str,
-                                    selectable_suffix
+                                    class_arg, selectable_suffix
                                 );
                             }
                             return format!(
-                                "View::text_styled(\"{}\".to_string(), \"{}\"){}",
-                                s, class_str, selectable_suffix
+                                "View::text_styled({:?}.to_string(), {}){}",
+                                s, class_arg, selectable_suffix
                             );
                         }
                     }
@@ -7434,28 +7656,20 @@ fn collect_local_elems(
 
                 // Special handling for input elements — View::input(placeholder).value(...).on_change(...)
                 if tag == "input" && !is_input_checkbox {
-                    let placeholder = props
-                        .get("placeholder")
-                        .and_then(|v| {
-                            if let AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s)) = v {
-                                Some(s.to_string())
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or_default();
+                    let text_prop = |name: &str| match props.get(name) {
+                        Some(AuraPropValue::Expr(e)) => Some(self.ast_expr_to_rust(e)),
+                        _ => None,
+                    };
+                    let placeholder = text_prop("placeholder").unwrap_or_else(|| "String::new()".into());
+                    let mut builder = format!("View::input(({placeholder}).to_string())");
+                    let label = text_prop("label").or_else(|| text_prop("id"));
+                    let validation = text_prop("validationMessage");
+                    if label.is_some() || validation.is_some() {
+                        let label = label.unwrap_or_else(|| "String::new()".into());
+                        let validation = validation.unwrap_or_else(|| "String::new()".into());
+                        builder = format!("{builder}.accessibility(({label}).to_string(), ({validation}).to_string())");
+                    }
 
-                    // PLAN-052：placeholder 串字面量转义（database
-                    // `D:\data\app.db` 路径样例 unknown-escape 株——
-                    // rust_str_lit_body 单源，与 Expr::Str 臂同律）。
-                    let mut builder =
-                        format!("View::input(\"{}\")", Self::rust_str_lit_body(&placeholder));
-
-                    // Value binding: value: .field → .value(format!("{}", self.field))
-                    // PLAN-025 T-07：绑定形状容差对齐 client_runtime::
-                    // binding_field（Ident 带 '.' 前缀 / Dot("."|"self", f)
-                    // ——build_rust_ui 提取路径产 Dot 形，缺臂曾致 003
-                    // 真源 value 绑定整段丢失）。
                     let value_field = props.get("value").and_then(|v| match v {
                         AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name)) => {
                             let f = name.as_str().trim_start_matches('.');
@@ -7504,7 +7718,13 @@ fn collect_local_elems(
 
                     // Other props (class, style, width — skip placeholder, value, type)
                     for (key, value) in props_sorted.clone() {
-                        if key == "placeholder" || key == "value" || key == "type" {
+                        if key == "disabled" {
+                            if let AuraPropValue::Expr(expr) = value {
+                                builder = format!("{builder}.disabled({})", self.ast_expr_to_rust(expr));
+                                continue;
+                            }
+                        }
+                        if matches!(key.as_str(), "placeholder" | "value" | "type" | "id" | "label" | "validationMessage") {
                             continue;
                         }
                         builder = self.add_prop_to_builder(&builder, tag, key, value);
@@ -7724,16 +7944,8 @@ fn collect_local_elems(
 
                 // Special handling for code_editor elements (Plan 413) -
                 // View::code_editor(key).value(...).lang(...).on_change(...)
-                // PLAN-714 r4 (R4-T2): key 属性贯通动态表达式——`(key:
-                // t.key)`（Value 循环变量字段）此前只认 Str 字面量而静默
-                // 回落 widget 名 "editor"，注册键 `__code_editor_editor` 与
-                // store 查找键 `__code_editor_tab-N` 脱节（装载探测门永假
-                // ——auto-edit 供料档 §7）。动态形经 ast_expr_to_rust 发射
-                // （与视图条件同源：t.key → t["key"].as_str()...to_string()，
-                // View::code_editor 收 impl Into<String>）；静态 Str 形维持
-                // 字面量发射（既有金样零扰动）。handler 侧 payload 读
-                // （code_editor_sources）仍登记字面量/回落名——handler 无
-                // 循环变量作用域，per-tab 载荷读键解析属后续件（登记债）。
+                // Resolve loop keys in view scope; handlers without an
+                // explicit argument read the registry at the bound state key.
                 if tag == "code_editor" {
                     let key_prop = props.get("key").or_else(|| props.get("id"));
                     let dynamic_key = match key_prop {
@@ -7751,54 +7963,41 @@ fn collect_local_elems(
                         _ => "editor".to_string(),
                     };
                     let mut builder = match dynamic_key {
-                        Some(expr) => format!("View::code_editor({expr})"),
+                        Some(expr) => format!("View::code_editor(({expr}).clone())"),
                         None => format!("View::code_editor(\"{key_id}\")"),
                     };
 
                     // Value binding: content: .field | value: .field (or literal).
                     let value_prop = props.get("content").or_else(|| props.get("value"));
-                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Ident(name))) =
-                        value_prop
-                    {
-                        builder = format!("{}.value(self.{}.clone())", builder, name);
-                    } else if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(s))) =
-                        value_prop
-                    {
-                        builder = format!("{}.value(\"{}\".to_string())", builder, s);
-                    }
-
-                    // Config props.
-                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Str(lang))) =
-                        props.get("lang")
-                    {
-                        builder = format!("{}.lang(\"{}\")", builder, lang);
-                    }
-                    let bool_prop = |props: &std::collections::HashMap<String, AuraPropValue>,
-                                     name: &str|
-                     -> Option<bool> {
-                        match props.get(name) {
-                            Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Bool(b))) => {
-                                Some(*b)
+                    if let Some(AuraPropValue::Expr(expr)) = value_prop {
+                        let value = match expr {
+                            auto_ui_dialect::ir::Expr::Ident(name) => {
+                                let name = name.as_str().trim_start_matches('.');
+                                format!("{}.clone()", self.interpolation_binding(name))
                             }
-                            _ => None,
-                        }
-                    };
-                    if let Some(b) = bool_prop(props, "line_numbers") {
-                        builder = format!("{}.line_numbers({})", builder, b);
+                            auto_ui_dialect::ir::Expr::Str(_) => self.ast_expr_to_rust(expr),
+                            _ => format!("({}).clone()", self.ast_expr_to_rust(expr)),
+                        };
+                        builder.push_str(&format!(".value({value})"));
                     }
-                    if let Some(b) = bool_prop(props, "wrap") {
-                        builder = format!("{}.wrap({})", builder, b);
+                    if let Some(AuraPropValue::Expr(expr)) = props.get("lang") {
+                        let lang = match expr {
+                            auto_ui_dialect::ir::Expr::Str(value) => format!("{:?}", value.as_str()),
+                            _ => format!("({}).clone()", self.ast_expr_to_rust(expr)),
+                        };
+                        builder.push_str(&format!(".lang({lang})"));
                     }
-                    if let Some(b) = bool_prop(props, "vi") {
-                        builder = format!("{}.vi({})", builder, b);
-                    }
-                    if let Some(b) = bool_prop(props, "highlight_current_line") {
-                        builder = format!("{}.highlight_current_line({})", builder, b);
-                    }
-                    if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Int(n))) =
-                        props.get("tab_width")
+                    for name in ["line_numbers", "wrap", "vi", "highlight_current_line",
+                        "readonly", "insert_spaces", "show_whitespace"]
                     {
-                        builder = format!("{}.tab_width({})", builder, n);
+                        if let Some(AuraPropValue::Expr(expr)) = props.get(name) {
+                            let flag = self.ast_expr_to_rust(expr);
+                            builder.push_str(&format!(".{name}({flag})"));
+                        }
+                    }
+                    if let Some(AuraPropValue::Expr(expr)) = props.get("tab_width") {
+                        let width = self.ast_expr_to_rust(expr);
+                        builder.push_str(&format!(".tab_width(({width}) as usize)"));
                     }
                     if let Some(AuraPropValue::Expr(auto_ui_dialect::ir::Expr::Float(f, _))) =
                         props.get("font_size")
@@ -7822,71 +8021,28 @@ fn collect_local_elems(
                     // Events: oninput/onchange -> on_change, oncursor -> on_cursor,
                     // oncontextmenu -> on_context_menu.
                     for (event, handler) in events_sorted.clone() {
-                        match event.as_str() {
-                            "oninput" | "onInput" | "onchange" | "onChange" => {
-                                let variant = self.extract_variant_name(&handler.handler);
-                                let msg_name = self.current_msg_name();
-                                // PLAN-681 T-05：载荷变体以型默认实参构造
-                                // （原 has_string_payload 特例推广——str/int/
-                                // float/bool 全型；事件真值由 store 臂查询）。
-                                if let Some(args) = self.variant_default_args(&variant) {
-                                    builder = format!(
-                                        "{}.on_change({}::{}({}))",
-                                        builder, msg_name, variant, args
-                                    );
-                                } else {
-                                    builder =
-                                        format!("{}.on_change({}::{})", builder, msg_name, variant);
-                                }
-                                // Handler reads the text via code_editor_text(key).
-                                self.code_editor_sources
-                                    .entry(variant.clone())
-                                    .or_default()
-                                    .push(key_id.clone());
-                                if let Some(AuraPropValue::Expr(
-                                    auto_ui_dialect::ir::Expr::Ident(name),
-                                )) = value_prop
-                                {
-                                    self.input_fields
-                                        .entry(variant)
-                                        .or_default()
-                                        .push(name.to_string());
-                                }
-                            }
-                            "oncursor" | "onCursor" => {
-                                let variant = self.extract_variant_name(&handler.handler);
-                                let msg_name = self.current_msg_name();
-                                // PLAN-681 T-05：载荷变体以型默认实参构造
-                                // （variant_default_args 注记）。
-                                if let Some(args) = self.variant_default_args(&variant) {
-                                    builder = format!(
-                                        "{}.on_cursor({}::{}({}))",
-                                        builder, msg_name, variant, args
-                                    );
-                                } else {
-                                    builder =
-                                        format!("{}.on_cursor({}::{})", builder, msg_name, variant);
-                                }
-                            }
-                            "oncontextmenu" | "onContextMenu" => {
-                                let variant = self.extract_variant_name(&handler.handler);
-                                let msg_name = self.current_msg_name();
-                                if let Some(args) = self.variant_default_args(&variant) {
-                                    builder = format!(
-                                        "{}.on_context_menu({}::{}({}))",
-                                        builder, msg_name, variant, args
-                                    );
-                                } else {
-                                    builder = format!(
-                                        "{}.on_context_menu({}::{})",
-                                        builder, msg_name, variant
-                                    );
-                                }
-                            }
-                            _ => {}
-                        }
+                        let hook = match event.as_str() {
+                            "oninput" | "onInput" | "onchange" | "onChange" => "on_change",
+                            "oncursor" | "onCursor" => "on_cursor",
+                            "oncontextmenu" | "onContextMenu" => "on_context_menu",
+                            _ => continue,
+                        };
+                        let variant = self.extract_variant_name(&handler.handler);
+                        let msg_name = self.current_msg_name();
+                        let message = if !handler.params.is_empty() {
+                            self.handler_to_rust_direct_msg(&handler.handler, &handler.params)
+                        } else if let Some(args) = self.variant_default_args(&variant) {
+                            format!("{msg_name}::{variant}({args})")
+                        } else {
+                            format!("{msg_name}::{variant}")
+                        };
+                        builder.push_str(&format!(".{hook}({message})"));
                     }
 
+                    if let Some(AuraPropValue::Expr(expr)) = props.get("show") {
+                        let visible = self.ast_expr_to_rust(expr);
+                        return format!("if {visible} {{ {builder}.build() }} else {{ View::Empty }}");
+                    }
                     return format!("{}.build()", builder);
                 }
                 // For leaf tags (text, button) with a "text" prop, use it as the initial value.
@@ -8600,7 +8756,7 @@ fn collect_local_elems(
                         Some(AuraPropValue::Expr(e)) => format!(
                             // clone 形——&self 态字段（self.store.diff_scroll）
                             // 直移出借位 E0507（scroll-pane 绑定株）。
-                            ".controller(auto_ui_runtime::ui::view::ScrollControllerBinding::new(std::sync::Arc::from(({}).clone())))",
+                            ".controller(auto_ui_runtime::ui::view::ScrollControllerBinding::new(({}).clone()))",
                             self.ast_expr_to_rust(e)
                         ),
                         _ => String::new(),
@@ -9426,7 +9582,7 @@ fn collect_local_elems(
                             }
                         }
                         let trigger = format!(
-                            "View::button(\"{}\".to_string()).on_click(|_| {}::__MenubarToggle(\"{}\".to_string())).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 px-3 rounded-sm text-[12px] text-foreground hover:bg-accent hover:text-accent-foreground\").unwrap_or_default()).build()",
+                            "View::button({:?}.to_string()).on_click(|_| {}::__MenubarToggle({:?}.to_string())).with_style(auto_ui_runtime::ui::style::Style::parse(\"h-7 px-3 rounded-sm text-[12px] text-foreground hover:bg-accent hover:text-accent-foreground\").unwrap_or_default()).build()",
                             trigger_title, msg_name, menu_id
                         );
                         // PLAN-695 T-04：面板配色字面 #16171B/zinc-700 →
@@ -9445,8 +9601,9 @@ fn collect_local_elems(
                         let panel = format!(
                             "View::col(){items_code}.with_style(auto_ui_runtime::ui::style::Style::parse(\"w-44 bg-popover text-popover-foreground border border-border shadow-md py-1\").unwrap_or_default())"
                         );
+                        let menu_prefix = format!("{menu_id}::");
                         let popover = format!(
-                            "View::Popover {{ anchor: auto_ui_runtime::ui::view::PopoverAnchor::Widget(Box::new({trigger})), content: Box::new({panel}.build()), placement: auto_ui_runtime::ui::view::PopoverPlacement::BottomStart, open: auto_ui_runtime::ui::action_config::menubar_open().as_deref().map(|o| o == \"{menu_id}\" || o.starts_with(\"{menu_id}::\")).unwrap_or(false), on_dismiss: Some({msg_name}::__MenubarClose) }}"
+                            "View::Popover {{ anchor: auto_ui_runtime::ui::view::PopoverAnchor::Widget(Box::new({trigger})), content: Box::new({panel}.build()), placement: auto_ui_runtime::ui::view::PopoverPlacement::BottomStart, open: auto_ui_runtime::ui::action_config::menubar_open().as_deref().map(|o| o == {menu_id:?} || o.starts_with({menu_prefix:?})).unwrap_or(false), on_dismiss: Some({msg_name}::__MenubarClose) }}"
                         );
                         root = format!("{root}.child({popover})");
                     }
@@ -9456,7 +9613,7 @@ fn collect_local_elems(
                         format!("{root}.build()")
                     } else {
                         format!(
-                            "{root}.with_style(auto_ui_runtime::ui::style::Style::parse(\"{user_class}\").unwrap_or_default()).build()"
+                            "{root}.with_style(auto_ui_runtime::ui::style::Style::parse({user_class:?}).unwrap_or_default()).build()"
                         )
                     };
                     return root;
@@ -11237,7 +11394,7 @@ fn collect_local_elems(
                             }
                         }
                         let stripped = name.trim_start_matches('.');
-                        args.push(format!("self.{}", stripped));
+                        args.push(self.interpolation_binding(stripped));
                     }
                     template.push_str(&fmt);
                 }
@@ -11258,6 +11415,8 @@ fn collect_local_elems(
         // Build constructor arguments from props (for loop children or prop sync).
         // PLAN-039 T-14（组件传型）：按 props 声明序（未注册回落字母序）
         // ——组件 new 签名按声明序，字母序调用 = 参数错位株。
+        let with_defaults = self.with_child_defaults(props, tag);
+        let props = &with_defaults;
         let mut constructor_args: Vec<String> = Vec::new();
         let keep_style = self.component_keeps_style_prop(tag);
         let keep_key = self.component_keeps_key_prop(tag);
@@ -11551,6 +11710,7 @@ fn collect_local_elems(
     }
 
     fn child_callback_prop(child: &str, prop: &str) -> bool {
+        if ac_dialog::is_emit(child, prop) { return true; }
         CHILD_PROP_RUST_TYPES.with(|types| {
             types.borrow().get(child).and_then(|props| props.get(prop)).is_some_and(|ty| ty == "msg")
         })
@@ -11565,10 +11725,15 @@ fn collect_local_elems(
             if Self::child_callback_prop(child, name) {
                 let target = match value {
                     Expr::Ident(name) | Expr::Dot(_, name) => name.to_string(),
-                    Expr::Call(call) => match call.name.as_ref() {
-                        Expr::Ident(name) | Expr::Dot(_, name) => name.to_string(),
-                        _ => "<invalid callback reference>".to_string(),
-                    },
+                    Expr::Call(call)
+                        if call.args.args.len() == 1
+                            && matches!(call.args.args[0].get_expr(), Expr::Ident(ref name) if name.as_str() == "$event") =>
+                    {
+                        match call.name.as_ref() {
+                            Expr::Ident(name) | Expr::Dot(_, name) => name.as_str().trim_start_matches('.').to_owned(),
+                            _ => "<invalid callback reference>".to_string(),
+                        }
+                    }
                     _ => "<invalid callback reference>".to_string(),
                 };
                 result.insert(name.clone(), target);
@@ -11683,6 +11848,9 @@ fn collect_local_elems(
         let Some(ty) = ty else {
             return raw.to_string();
         };
+        if ty == "Vec<serde_json::Value>" && raw.starts_with("vec![") && raw != "vec![]" {
+            return format!("({raw}).into_iter().map(serde_json::Value::from).collect::<Vec<_>>()");
+        }
         let inner = ty
             .strip_prefix("Vec<")
             .and_then(|s| s.strip_suffix('>'))
@@ -11810,11 +11978,29 @@ fn collect_local_elems(
     /// Sorts by declaration order when the widget's prop order is registered
     /// (PLAN-039 T-14：声明序——字母序调用 = 参数错位株); otherwise
     /// alphabetically by key for deterministic order.
+    fn with_child_defaults(
+        &self,
+        props: &std::collections::HashMap<String, crate::aura::AuraPropValue>,
+        widget_name: &str,
+    ) -> std::collections::HashMap<String, crate::aura::AuraPropValue> {
+        let mut merged = props.clone();
+        WIDGET_PROP_DEFAULTS.with(|defaults| {
+            if let Some(declared) = defaults.borrow().get(widget_name) {
+                for (name, expr) in declared {
+                    merged.entry(name.clone()).or_insert_with(|| crate::aura::AuraPropValue::Expr(expr.clone()));
+                }
+            }
+        });
+        merged
+    }
+
     fn build_sorted_constructor_args_for_element(
         &self,
         props: &std::collections::HashMap<String, crate::aura::AuraPropValue>,
         widget_name: &str,
     ) -> String {
+        let with_defaults = self.with_child_defaults(props, widget_name);
+        let props = &with_defaults;
         let keep_style = self.component_keeps_style_prop(widget_name);
         let keep_key = self.component_keeps_key_prop(widget_name);
         let mut keys: Vec<&String> = props
@@ -11879,6 +12065,17 @@ fn collect_local_elems(
         props: &[(String, auto_ui_dialect::ir::Expr)],
         widget_name: &str,
     ) -> String {
+        let mut merged = props.to_vec();
+        WIDGET_PROP_DEFAULTS.with(|defaults| {
+            if let Some(declared) = defaults.borrow().get(widget_name) {
+                for (name, expr) in declared {
+                    if !merged.iter().any(|(key, _)| key == name) {
+                        merged.push((name.clone(), expr.clone()));
+                    }
+                }
+            }
+        });
+        let props = &merged;
         let keep_key = self.component_keeps_key_prop(widget_name);
         let entries: Vec<&(String, auto_ui_dialect::ir::Expr)> = props
             .iter()
@@ -12650,6 +12847,19 @@ fn collect_local_elems(
 
         // Fix double self references
         output = output.replace("self.self.", "self.");
+        // A condition comes from the view's textual DSL. Only resolve getters
+        // declared by this component, never homonymous fields of its siblings.
+        for field in &self.computed_names {
+            let prefix = format!("self.{field}");
+            let mut from = 0;
+            while let Some(pos) = output[from..].find(&prefix) {
+                let end = from + pos + prefix.len();
+                if !output[end..].starts_with(|c: char| c == '(' || c == '_' || c.is_alphanumeric()) {
+                    output.insert_str(end, "()");
+                }
+                from = end;
+            }
+        }
 
         // Plan 374: Fix .contains(self.field) → .contains(self.field.as_str())
         // because str::contains expects impl Pattern, not String.
@@ -12685,6 +12895,17 @@ fn collect_local_elems(
 
         // PLAN-052：条件串 nil 哨兵比较（view 条件是字符串管线，走不到
         // AST 的 nil 臂——blog `.store.me != nil` 族）。
+        for op in [" == ", " != "] {
+            if let Some((name, rhs)) = output.split_once(op) {
+                if self.is_loop_var(name)
+                    && rhs.strip_prefix("self.").and_then(|field| self.state_types.get(field)).is_some_and(|ty| ty == "String")
+                    && self.loop_var_collections.get(name).is_some_and(|collection|
+                        self.state_types.get(collection.trim_start_matches("self.")).is_some_and(|ty| ty == "Vec<serde_json::Value>"))
+                {
+                    return format!("__at_str({name}){op}{rhs}");
+                }
+            }
+        }
         output = self.fix_condition_nil(&output);
 
         // view conditions arrive as pre-rendered strings; their `.computed`
@@ -12732,6 +12953,13 @@ fn collect_local_elems(
             }
         }
 
+
+        // In a bare conditional, JSON fields need the original Value.
+        if let Some(field) = output.strip_suffix(".as_str().unwrap_or_default().to_string()") {
+            if field.ends_with(']') && !field.contains(' ') && !field.contains('(') {
+                return format!("auto_host_runtime::a2r_std::json::truthy(&({field}))");
+            }
+        }
         output
     }
 
@@ -14729,12 +14957,62 @@ fn collect_local_elems(
                 let mut value = self.ast_expr_to_rust(&store.expr);
                 // Let/Const are local variables — use let binding
                 // Var/Field are state variables — but only if they exist in state_types
+                use auto_ui_dialect::ir::{Expr, Type};
+                let declared = self.auto_type_to_rust(&store.ty);
+                if declared.starts_with("Vec<") && value.starts_with("self.")
+                    && !value.contains(['(', '[']) && !name.starts_with('.')
+                {
+                    value.push_str(".clone()");
+                }
+                if matches!(store.expr, Expr::Dot(..)) {
+                    if matches!(store.ty, Type::Unknown)
+                        && self.coalesce_receivers.contains(name)
+                        && self.expr_is_value_typed(&store.expr)
+                    {
+                        value = format!("{}.clone()", self.value_bracket_chain(&store.expr));
+                    } else if declared == "String" && value.ends_with(".as_i64().unwrap_or(0) as i32)") {
+                        value = format!("__at_str(&({}))", self.value_bracket_chain(&store.expr));
+                    } else if declared == "i32" && value.ends_with(".as_str().unwrap_or_default().to_string()") {
+                        value = format!("__at_num(&({}))", self.value_bracket_chain(&store.expr));
+                    } else if declared == "bool" && value.ends_with(".as_str().unwrap_or_default().to_string()") {
+                        value = format!("auto_host_runtime::a2r_std::json::truthy(&({}))", self.value_bracket_chain(&store.expr));
+                    }
+                }
+                if declared == "Vec<serde_json::Value>" && matches!(&store.expr, Expr::Array(elems) if elems.is_empty()) {
+                    value = "Vec::<serde_json::Value>::new()".to_owned();
+                }
+                // Explicit List<str> keeps its element type even for [].
+                // Iteration and bounds-checked indexing below use owned text.
+                if declared == "Vec<String>" && !name.starts_with('.') {
+                    self.active_str_list_locals.borrow_mut().insert(name.to_owned());
+                    self.active_value_locals.borrow_mut().remove(name);
+                    let mutable = if matches!(store.kind, auto_ui_dialect::ir::StoreKind::Var) { "mut " } else { "" };
+                    let init = if matches!(&store.expr, Expr::Array(values) if values.is_empty()) {
+                        "Vec::new()".to_owned()
+                    } else {
+                        format!("({value}).clone()")
+                    };
+                    return format!("let {mutable}{name}: Vec<String> = {init}");
+                }
+                if declared == "Vec<i32>" && !name.starts_with('.') {
+                    self.handler_int_list_vars.borrow_mut().insert(name.to_owned());
+                    let mutable = if matches!(store.kind, auto_ui_dialect::ir::StoreKind::Var) { "mut " } else { "" };
+                    let init = if matches!(store.expr, Expr::Array(ref values) if values.is_empty()) {
+                        "Vec::new()".to_owned()
+                    } else {
+                        format!("({value}).clone()")
+                    };
+                    return format!("let {mutable}{name}: Vec<i32> = {init}");
+                }
                 match store.kind {
                     auto_ui_dialect::ir::StoreKind::Let | auto_ui_dialect::ir::StoreKind::Const => {
                         // Check if value is an index into a Vec<Value> (e.g., todos[idx])
                         // If so, use &mut borrow so that mutations to todo.field affect the array
                         if let auto_ui_dialect::ir::Expr::Index(target, _idx) = &store.expr {
                             // Plan 407 R4a: resolve collection name from Ident or Dot patterns.
+                            if self.resolve_expr_name(target).is_some_and(|coll| self.is_int_list(&coll)) {
+                                return format!("let {name} = {value}");
+                            }
                             let coll_stripped: Option<&str> = match target.as_ref() {
                                 auto_ui_dialect::ir::Expr::Ident(collection) => {
                                     let s = collection.as_str();
@@ -15025,7 +15303,7 @@ fn collect_local_elems(
                                 return format!("let mut {} = {}", name, rhs);
                             }
                         }
-                        if self.state_types.contains_key(resolved) {
+                        if name.starts_with('.') && self.state_types.contains_key(resolved) {
                             // Auto-coerce int → String when assigning to a String field
                             if self
                                 .state_types
@@ -15105,8 +15383,8 @@ fn collect_local_elems(
                             // PLAN-026 T-03 配套: 登记 handler 局部
                             // List<int> 变量(索引消费窄化依据;同名再绑定
                             // 非 int-list 清出防跨声明误伤)。
-                            if matches!(&store.ty, auto_ui_dialect::ir::Type::List(inner)
-                                if matches!(**inner, auto_ui_dialect::ir::Type::Int))
+                            if self.auto_type_to_rust(&store.ty) == "Vec<i32>"
+
                             {
                                 self.handler_int_list_vars
                                     .borrow_mut()
@@ -15324,6 +15602,12 @@ fn collect_local_elems(
                             None
                         }
                     }
+                    (auto_ui_dialect::ir::Iter::Named(name), auto_ui_dialect::ir::Expr::Ident(owner)) => {
+                        let name = name.as_str().to_owned();
+                        self.active_loop_var_collections.borrow_mut()
+                            .push((name.clone(), owner.as_str().trim_start_matches('.').to_owned()));
+                        Some(name)
+                    }
                     _ => None,
                 };
                 // 循环体 = 语句位置:块尾恒补 `;`(join_stmt_block 统一规则)。
@@ -15367,7 +15651,36 @@ fn collect_local_elems(
                         } else {
                             let needs_mut = (mut_for_val || self.value_loop_vars.contains(iter_name))
                                 && Self::stmts_mutate_var(&for_stmt.body.stmts, iter_name);
-                            let iter_method = if needs_mut { "iter_mut" } else { "iter" };
+                        let numeric_default = self.resolve_expr_name(&for_stmt.range).is_some_and(|collection| {
+                                self.prop_types.get(&collection).is_some_and(|ty| ty == "Vec<serde_json::Value>")
+                                    && WIDGET_PROP_DEFAULTS.with(|defaults| {
+                                        self.current_widget.as_ref().and_then(|owner| {
+                                            defaults.borrow().get(owner).map(|fields| fields.iter().any(|(name, value)| {
+                                                name == &collection && matches!(value, auto_ui_dialect::ir::Expr::Array(items)
+                                                    if !items.is_empty() && items.iter().all(|item| matches!(item, auto_ui_dialect::ir::Expr::Int(_))))
+                                            }))
+                                        }).unwrap_or(false)
+                                    })
+                            });
+                            if numeric_default && !needs_mut {
+                                return format!("for {iter_name} in {collection}.iter().map(__at_num) {{ {body_str} }}");
+                            }
+                            let scalar_list = self.resolve_expr_name(&for_stmt.range)
+                            .is_some_and(|coll| self.is_int_list(&coll))
+                            || self.resolve_expr_name(&for_stmt.range)
+                            .and_then(|coll| self.state_types.get(&coll))
+                            .is_some_and(|ty| matches!(ty.as_str(),
+                                "Vec<i32>" | "Vec<i64>" | "Vec<u32>" | "Vec<u64>" | "Vec<f32>" | "Vec<f64>" | "Vec<bool>"
+                            ));
+                        if scalar_list && !needs_mut {
+                            return format!("for {iter_name} in {collection}.iter().copied() {{ {body_str} }}");
+                        }
+                            if !needs_mut && self.resolve_expr_name(&for_stmt.range).is_some_and(|coll|
+                            self.active_str_list_locals.borrow().contains(&coll) ||
+                            self.state_types.get(&coll).map(String::as_str)==Some("Vec<String>")) {
+                            return format!("for {iter_name} in {collection}.iter().cloned() {{ {body_str} }}");
+                        }
+                        let iter_method = if needs_mut { "iter_mut" } else { "iter" };
                             let mut_prefix = if needs_mut { "mut " } else { "" };
                             let copy_scalar_iter = matches!(&for_stmt.range,
                                 auto_ui_dialect::ir::Expr::Dot(_, field)
@@ -15432,6 +15745,14 @@ fn collect_local_elems(
                 if matches!(expr.as_ref(), auto_ui_dialect::ir::Expr::Nil) {
                     "return".to_string()
                 } else {
+                    if self.current_fn_returns_string.get()
+                        && matches!(expr.as_ref(), auto_ui_dialect::ir::Expr::Dot(..))
+                    {
+                        let out = self.ast_expr_to_rust(expr);
+                        if out.ends_with(".as_i64().unwrap_or(0) as i32)") {
+                            return format!("return __at_str(&({}))", self.value_bracket_chain(expr));
+                        }
+                    }
                     if self.current_fn_returns_value_vec.get() {
                         if let auto_ui_dialect::ir::Expr::Array(elems) = expr.as_ref() {
                             if !elems.is_empty() {
@@ -15510,6 +15831,43 @@ fn collect_local_elems(
                     out.push_str(&format!("; {{ {finally_str} }}"));
                 }
                 out
+            }
+            auto_ui_dialect::ir::Stmt::Is(stmt) => {
+                use auto_ui_dialect::ir::IsBranch;
+                let target = self.ast_expr_to_rust(&stmt.target);
+                let mut code = format!("{{ let __is_target = &({target}); ");
+                let mut first = true;
+                let mut fallback = None;
+                for arm in &stmt.branches {
+                    let (test, body) = match arm {
+                        IsBranch::EqBranch(patterns, body) => {
+                            let tests = patterns.iter().map(|pat| {
+                                let value = self.ast_expr_to_rust(pat);
+                                format!("__is_target == &({value})")
+                            }).collect::<Vec<_>>();
+                            (tests.join(" || "), body)
+                        }
+                        IsBranch::IfBranch(expr, body) => (self.ast_expr_to_rust(expr), body),
+                        IsBranch::ElseBranch(body) => {
+                            fallback = Some(body);
+                            continue;
+                        }
+                    };
+                    let body = self.join_stmt_block(&body.stmts, "; ");
+                    if !first {
+                        code.push_str(" else ");
+                    }
+                    code.push_str(&format!("if {test} {{ {body} }}"));
+                    first = false;
+                }
+                if let Some(body) = fallback {
+                    if !first {
+                        code.push_str(" else ");
+                    }
+                    code.push_str(&format!("{{ {} }}", self.join_stmt_block(&body.stmts, "; ")));
+                }
+                code.push_str(" }");
+                code
             }
             _ => format!("/* unhandled stmt */"),
         }
@@ -15599,13 +15957,31 @@ fn collect_local_elems(
         }
         match ty {
             Type::StrFixed(_) | Type::StrOwned | Type::StrSlice | Type::CStrLit => {
-                format!("({}).as_str().unwrap_or_default().to_string()", value)
+                if value.starts_with("__at_str(") || value.starts_with("::a2r_std::str::str_") {
+                    value.to_owned()
+                } else {
+                    format!("__at_str(&({value}))")
+                }
             }
             Type::Int | Type::I64 | Type::Uint | Type::U64 => {
                 format!("__at_num(&({}))", value)
             }
             _ => value.to_string(),
         }
+    }
+
+    /// Resolve a dynamic collection through the selected store alias.
+    fn is_dynamic_store_collection(&self, target: &auto_ui_dialect::ir::Expr) -> bool {
+        use auto_ui_dialect::ir::Expr;
+        let Expr::Dot(inner, field) = target else { return false };
+        let alias = match inner.as_ref() {
+            Expr::Ident(name) => name.as_str().trim_start_matches('.'),
+            Expr::Dot(base, name) if matches!(base.as_ref(), Expr::Ident(n) if matches!(n.as_str(), "." | "self")) => name.as_str(),
+            _ => return false,
+        };
+        !alias.is_empty() && alias != "self"
+            && (alias == "store" || STORE_NAMES.with(|names| names.borrow().contains_key(alias)))
+            && self.store_field_rust_type_in(alias, field.as_str()).as_deref() == Some("Vec<serde_json::Value>")
     }
 
     /// PLAN-039 T-12（批次 E）：表达式是否 Value 型——数值使用点包裹
@@ -15627,6 +16003,12 @@ fn collect_local_elems(
         }
         // Vec<Value> 元素：Index(target, _)
         if let Expr::Index(target, _) = expr {
+            if self.resolve_expr_name(target).is_some_and(|n| self.computed_value_rets.contains(&n)) {
+                return true;
+            }
+            if self.is_dynamic_store_collection(target) {
+                return true;
+            }
             if let Some(coll) = self.resolve_expr_name(target) {
                 if self.active_str_list_locals.borrow().contains(&coll) {
                     return false;
@@ -15998,7 +16380,16 @@ fn collect_local_elems(
                 }
                 _ => {}
             },
+            "str" if method == "uuid" && call.args.args.is_empty() => {
+                return Some("::a2r_std::uuid()".to_string());
+            }
+            "ui" if method == "focus" && call.args.args.len() == 1 => {
+                return Some(format!("self.__focus_request = Some(({}).to_string())", one(0)?));
+            }
             "json" => match method {
+                "has_key" if call.args.args.len() == 2 => {
+                    return Some(format!("({}).get(({}).to_string().as_str()).is_some()", one(0)?, one(1)?));
+                }
                 "encode" if call.args.args.len() == 1 => {
                     let value = call.args.args.first()?.get_expr();
                     let value = self
@@ -16046,6 +16437,16 @@ fn collect_local_elems(
             if let Some(t) = self.try_namespace_call(base.as_str(), method, call) {
                 return Some(t);
             }
+        }
+        // AutoUI's charCodeAt spelling follows the UTF-16 code-unit contract.
+        // char_at is a distinct Unicode scalar operation.
+        if method == "charCodeAt" && call.args.args.len()==1 {
+            let index = self.ast_expr_to_rust(&call.args.args[0].get_expr());
+            let receiver = self.ast_expr_to_rust(obj);
+            return Some(format!("({receiver}).encode_utf16().nth(({index}) as usize).map(i32::from).unwrap_or(0)"));
+        }
+        if method=="split" && call.args.args.len()==1 && self.builtin_receiver_kind(obj)!="vec" {
+            return self.try_string_method_call(obj,method,call,true);
         }
         if method == "to_int" && call.args.args.is_empty() {
             if let auto_ui_dialect::ir::Expr::Ident(name) = obj {
@@ -16590,7 +16991,7 @@ fn collect_local_elems(
                         })
                     })
                     .or_else(|| {
-                        if d.contains("get_int_or") {
+                        if is_outer_int_cast(&d) || d.contains("get_int_or") {
                             Some("int")
                         } else if d.contains("get_bool_or") {
                             Some("bool")
@@ -16764,7 +17165,7 @@ fn collect_local_elems(
         if matches!(expr, Expr::Ident(_) | Expr::Dot(..) | Expr::Index(..))
             && self.expr_is_value_typed(expr)
         {
-            Some(self.ast_expr_to_rust(expr))
+            Some(self.value_bracket_chain(expr))
         } else {
             None
         }
@@ -16786,6 +17187,7 @@ fn collect_local_elems(
                             let s = n.as_str().trim_start_matches('.');
                             return self.needs_index_access(s);
                         }
+                        Expr::Index(..) => return self.expr_is_value_typed(cur),
                         _ => return false,
                     }
                 }
@@ -16814,6 +17216,37 @@ fn collect_local_elems(
         use auto_val::Op;
         if !matches!(op, Op::Eq | Op::Neq) {
             return None;
+        }
+        // Compare dynamic fields in the type of the other operand. A field
+        // named "id" can hold either a string or a number in different records.
+        for (field, peer, peer_code, reversed) in [
+            (left, right, right_str, false),
+            (right, left, left_str, true),
+        ] {
+            let Expr::Dot(receiver, _) = field else { continue };
+            if !self.expr_is_value_typed(field)
+                && !(matches!(receiver.as_ref(), Expr::Index(..)) && self.expr_is_value_typed(receiver))
+            {
+                continue;
+            }
+            let Some(name) = self.resolve_expr_name(peer) else { continue };
+            let kind = if matches!(peer, Expr::Ident(n) if !n.as_str().starts_with('.')) {
+                self.declared_locals.get(&name).or_else(|| self.state_types.get(&name))
+            } else {
+                self.state_types.get(&name)
+            };
+            let path = self.value_bracket_chain(field);
+            let projected = match kind.map(String::as_str) {
+                Some("int" | "i32") => format!("__at_num(&({path}))"),
+                Some("str" | "String") => format!("__at_str(&({path}))"),
+                _ => continue,
+            };
+            let operator = if matches!(op, Op::Eq) { "==" } else { "!=" };
+            return Some(if reversed {
+                format!("({peer_code}) {operator} ({projected})")
+            } else {
+                format!("({projected}) {operator} ({peer_code})")
+            });
         }
         let side_is_stringy = |e: &Expr, s: &str| {
             matches!(e, Expr::Str(_) | Expr::CStr(_) | Expr::FStr(_))
@@ -17384,9 +17817,45 @@ fn collect_local_elems(
                 _ => None,
             })
             .collect();
+        if fn_name.starts_with("code_editor_") {
+            let args: Vec<_> = pos_args.iter().map(|expr| self.ast_expr_to_rust(expr)).collect();
+            if let Some(binding) = editor_ops::lower(fn_name, &args) {
+                return Some(binding);
+            }
+        }
         let arg =
             |i: usize| -> Option<String> { pos_args.get(i).map(|e| self.ast_expr_to_rust(e)) };
         match fn_name {
+            // The editor commands share their native implementation with the widget host.
+            "code_editor_document_open" | "code_editor_document_load" | "code_editor_document_save"
+            | "code_editor_apply_edits" | "code_editor_draft" if pos_args.len() == 2 => {
+                let op = fn_name.strip_prefix("code_editor_")?;
+                Some(format!(
+                    "auto_ui_runtime::ui::code_editor::m5_ops::{op}(&({}), &({}))",
+                    arg(0)?, arg(1)?
+                ))
+            }
+            "code_editor_document_close" | "code_editor_document_state" | "code_editor_disk_stamp"
+                if pos_args.len() == 1 =>
+            {
+                let op = fn_name.strip_prefix("code_editor_")?;
+                Some(format!("auto_ui_runtime::ui::code_editor::m5_ops::{op}(&({}))", arg(0)?))
+            }
+            "code_editor_search" if pos_args.len() == 2 => Some(format!(
+                "auto_ui_runtime::ui::code_editor::search_ops::execute(&({}), &({}))",
+                arg(0)?, arg(1)?
+            )),
+            "code_editor_ape_outline" if pos_args.len() == 1 => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_outline(&({})).unwrap_or_default()",
+                arg(0)?
+            )),
+            "code_editor_ape_action" if pos_args.len() == 1 => Some(format!(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_action(&({}))",
+                arg(0)?
+            )),
+            "code_editor_ape_state" if pos_args.is_empty() => Some(
+                "auto_ui_runtime::ui::code_editor::code_editor_ape_state()".to_string(),
+            ),
             "console_log" => Some(format!(
                 "{{ auto_host_runtime::host_runtime::ui_console::ui_console_push(&({})); true }}",
                 arg(0)?
@@ -17793,7 +18262,25 @@ fn collect_local_elems(
                             auto_ui_dialect::ir::Arg::Pair(n, e) => {
                                 let field = n.as_str();
                                 let mut value = self.ast_expr_to_rust(e);
-                                if matches!(e, Expr::Dot(..) | Expr::Index(..))
+                            let slot_type = API_STRUCT_FIELDS.with(|types| {
+                                types.borrow().get(node.name.as_str())
+                                    .and_then(|fields| fields.get(field)).cloned()
+                            });
+                            if let (Some(ty), Expr::If(branches)) = (slot_type.as_ref(), e) {
+                                if let [branch] = branches.branches.as_slice() {
+                                    if let ([auto_ui_dialect::ir::Stmt::Expr(v)], Some(otherwise)) = (branch.body.stmts.as_slice(), branches.else_.as_ref()) {
+                                        if let [auto_ui_dialect::ir::Stmt::Expr(fallback)] = otherwise.stmts.as_slice() {
+                                            if matches!(v, Expr::Dot(..)) && self.expr_is_value_typed(v) {
+                                                let raw = self.value_bracket_chain(v);
+                                                let cond = self.cond_expr_rust(&branch.cond);
+                                                let other = self.ast_expr_to_rust(fallback);
+                                                value = format!("if {cond} {{ serde_json::from_value::<{ty}>(({raw}).clone()).unwrap_or_default() }} else {{ {other} }}");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if matches!(e, Expr::Dot(..) | Expr::Index(..))
                                     && API_STRUCT_FIELDS.with(|types| {
                                         types.borrow().get(node.name.as_str())
                                             .and_then(|fields| fields.get(field))
@@ -17854,6 +18341,9 @@ fn collect_local_elems(
                     // PLAN-052：承载 store 按字段归属解析（多 store 文件族）。
                     let field = path.split('.').next().unwrap_or(path);
                     let base = self.store_field_base(field);
+                    if STORE_COMPUTED_NAMES.with(|sn| sn.borrow().contains(path)) {
+                        return format!("{base}.{path}()");
+                    }
                     return format!("{}.{}", base, path);
                 }
                 if s.starts_with('.') {
@@ -17877,6 +18367,8 @@ fn collect_local_elems(
                         return format!("self.{}()", path);
                     }
                     format!("self.{}", path)
+                } else if self.declared_locals.contains_key(s) || self.array_locals.contains(s) {
+                    s.to_owned()
                 } else if self.state_types.contains_key(s) || self.prop_names.contains(s) {
                     format!("self.{}", s)
                 } else {
@@ -17895,6 +18387,14 @@ fn collect_local_elems(
                 }
             }
             Expr::Dot(obj, field) => {
+                if let Expr::Call(call) = obj.as_ref() {
+                    if matches!(call.name.as_ref(), Expr::Dot(base, method)
+                        if matches!(base.as_ref(), Expr::Ident(ns) if ns.as_str() == "json")
+                            && matches!(method.as_str(), "parse" | "to_value"))
+                    {
+                        return format!("{}[{:?}]", self.ast_expr_to_rust(obj), field.as_str());
+                    }
+                }
                 let field_str = field.as_str();
                 if let Expr::Ident(base) = obj.as_ref() {
                     if (base.as_str() == "." || base.as_str() == "self")
@@ -17916,9 +18416,13 @@ fn collect_local_elems(
                 // Plan 374 Task 2: store.field → self.store.field
                 // EDGE-01/a2r fix: if field is a computed property, use method-call
                 // syntax () — computed generates as fn, not a struct field.
-                let is_computed = self.computed_names.contains(field_str)
-                    || STORE_COMPUTED_NAMES.with(|sn| sn.borrow().contains(field_str));
+                let is_computed = STORE_COMPUTED_NAMES.with(|sn| sn.borrow().contains(field_str));
                 if let Expr::Ident(name) = obj.as_ref() {
+                    if matches!(name.as_str(), "self" | ".")
+                        && self.computed_names.contains(field_str)
+                    {
+                        return format!("self.{field_str}()");
+                    }
                     if name.as_str() == "store" {
                         // PLAN-052：承载 store 按字段归属解析（多 store 文件族）。
                         let base = self.store_field_base(field_str);
@@ -18031,6 +18535,9 @@ fn collect_local_elems(
                 if let Expr::Index(target, _idx) = obj.as_ref() {
                     // Resolve the collection name from various patterns:
                     // Ident("notes"), Dot(Ident("self"), "notes"), Dot(Dot(Ident("self"), "store"), "notes")
+                    if self.is_dynamic_store_collection(target) {
+                        return self.value_field_access(&self.ast_expr_to_rust(obj), field_str);
+                    }
                     let (coll_name, is_self_prefixed) = self.resolve_collection_name(target);
                     if let Some(coll_name) = coll_name {
                         let resolved_coll = &coll_name;
@@ -18182,6 +18689,72 @@ fn collect_local_elems(
                 // PLAN-052：`nil` 哨兵比较——Value 侧 is_null；typed 实体侧
                 // 结构体恒非 nil（Default 结构体是"空用户"而非 nil，外层
                 // 判定由内层 id==0 承接，blog `.store.me != nil` 族）。
+                // Auto accepts integral literals next to a floating-point operand.
+                // Rust requires an explicit floating literal on either side.
+                let floating = |expr: &Expr| self.resolve_expr_name(expr)
+                    .and_then(|name| self.declared_locals.get(&name).or_else(|| self.state_types.get(&name)))
+                    .is_some_and(|kind| matches!(kind.as_str(), "f32" | "f64"));
+                if matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Neq
+                    | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod)
+                    && ((matches!(left.as_ref(), Expr::Int(_)) && floating(right))
+                        || (matches!(right.as_ref(), Expr::Int(_)) && floating(left)))
+                {
+                    let symbol = match op {
+                        Op::Lt => "<", Op::Le => "<=", Op::Gt => ">", Op::Ge => ">=",
+                        Op::Eq => "==", Op::Neq => "!=", Op::Add => "+", Op::Sub => "-",
+                        Op::Mul => "*", Op::Div => "/", _ => "%",
+                    };
+                    let numeric = |expr: &Expr| match expr {
+                        Expr::Int(n) => format!("{n}.0"),
+                        _ => self.ast_expr_to_rust(expr),
+                    };
+                    return render_binary(left, op, right, symbol, numeric(left), numeric(right));
+                }
+                if matches!(op, Op::Eq | Op::Neq) {
+                    let loop_int = |e: &Expr| matches!(e, Expr::Ident(n)
+                        if self.active_loop_var_collections.borrow().iter().rev()
+                            .any(|(name, collection)| name == n.as_str() && self.is_int_list(collection)));
+                    // An integer literal gives a dynamic member its numeric
+                    // comparison type even inside a generated style expression.
+                    if (matches!(left.as_ref(), Expr::Int(_)) && matches!(right.as_ref(), Expr::Dot(..)))
+                        || (matches!(right.as_ref(), Expr::Int(_)) && matches!(left.as_ref(), Expr::Dot(..))) {
+                        let numeric_member = |expr: &Expr| {
+                            let value = self.ast_expr_to_rust(expr);
+                            value.strip_suffix(".as_str().unwrap_or_default().to_string()")
+                                .map(|raw| format!("__at_num(&({raw}))"))
+                                .unwrap_or(value)
+                        };
+                        return render_binary(left, op, right,
+                            if matches!(op, Op::Eq) { "==" } else { "!=" },
+                            numeric_member(left), numeric_member(right));
+                    }
+                    if loop_int(left) || loop_int(right) {
+                        let numeric = |e: &Expr| {
+                            let code = self.ast_expr_to_rust(e);
+                            if matches!(e, Expr::Dot(..)) && code.ends_with(".as_str().unwrap_or_default().to_string()") {
+                                format!("__at_num(&({}))", self.value_bracket_chain(e))
+                            } else { code }
+                        };
+                        return render_binary(left, op, right, if matches!(op, Op::Eq) { "==" } else { "!=" }, numeric(left), numeric(right));
+                    }
+                }
+                let parsed_field = |expr: &Expr| {
+                    matches!(expr, Expr::Dot(base, _) if matches!(base.as_ref(), Expr::Call(call)
+                        if matches!(call.name.as_ref(), Expr::Dot(ns, method)
+                            if matches!(ns.as_ref(), Expr::Ident(n) if n.as_str() == "json")
+                            && matches!(method.as_str(), "parse" | "to_value"))))
+                };
+                if matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod)
+                    && (parsed_field(left)
+                        || (self.expr_is_value_typed(left) && matches!(left.as_ref(), Expr::Dot(..))
+                            && self.ast_expr_to_rust(left).ends_with(".as_str().unwrap_or_default().to_string()")))
+                    && matches!(right.as_ref(), Expr::Int(_))
+                {
+                    let symbol = match op {
+                        Op::Add => "+", Op::Sub => "-", Op::Mul => "*", Op::Div => "/", _ => "%",
+                    };
+                    return format!("(__at_num(&({})) {symbol} {})", self.value_bracket_chain(left), self.ast_expr_to_rust(right));
+                }
                 if matches!(op, Op::Eq | Op::Neq) {
                     let is_nil = |e: &auto_ui_dialect::ir::Expr| {
                         matches!(e, Expr::Nil | Expr::Null)
@@ -18192,8 +18765,17 @@ fn collect_local_elems(
                     if nil_l != nil_r {
                         let other = if nil_l { right.as_ref() } else { left.as_ref() };
                         let eq = matches!(op, Op::Eq);
+                        if let Expr::Dot(base, key) = other {
+                            if let Expr::Ident(record) = base.as_ref() {
+                                if self.local_api_types.get(record.as_str()).is_some_and(|ty| API_STRUCT_FIELDS.with(|all| {
+                                    all.borrow().get(ty).and_then(|fields| fields.get(key.as_str())).is_some_and(|field| field.starts_with("Vec<"))
+                                })) {
+                                    return (!eq).to_string();
+                                }
+                            }
+                        }
                         if self.expr_is_value_typed(other) {
-                            let e = self.ast_expr_to_rust(other);
+                            let e = self.value_bracket_chain(other);
                             return if eq {
                                 format!("({}).is_null()", e)
                             } else {
@@ -18567,7 +19149,7 @@ fn collect_local_elems(
                             );
                             let rhs_is_value =
                                 !rhs_is_bool_call && (self.expr_is_value_typed(right) || value.contains("[\""));
-                            if rhs_is_value && !value.contains("__at_num")
+                            if rhs_is_value && !value.contains("__at_num") && !is_outer_int_cast(&value)
                                 // PLAN-710 G-A：NullCoalesce 投影发射形自带
                                 // 具体型（i32/String/bool/Vec——a2r_std::json
                                 // 投影族），非 Value 直通——不入 __at_num/
@@ -18576,7 +19158,16 @@ fn collect_local_elems(
                             {
                                 match kind.as_str() {
                                     "int" => {
-                                        value = format!("__at_num(&({}))", value);
+                                        // The default field projection may be a string. Read
+                                        // the original scalar before applying the target's type.
+                                        let raw = if matches!(right.as_ref(), Expr::Dot(..))
+                                            && value.ends_with(".as_str().unwrap_or_default().to_string()")
+                                        {
+                                            self.value_bracket_chain(right)
+                                        } else {
+                                            value
+                                        };
+                                        value = format!("__at_num(&({raw}))");
                                     }
                                     // PLAN-710 D-6：bool 声明位的赋值强转——
                                     // `la = .tabs[ii].loaded` 族（Value 型读侧
@@ -18685,7 +19276,7 @@ fn collect_local_elems(
                                 && !value.contains("__at_num")
                             {
                                 value = format!("__at_num(&({}))", self.value_bracket_chain(right));
-                            } else if has_str_accessor {
+                            } else if has_str_accessor && matches!(right.as_ref(), Expr::Dot(..) | Expr::Index(..)) {
                                 match ty.as_str() {
                                     "i32" | "i64" | "u32" | "u64" | "f32" | "f64" => {
                                         value = value.replace(
@@ -18693,6 +19284,14 @@ fn collect_local_elems(
                                             ".as_i64().unwrap_or(0) as i32",
                                         );
                                     }
+                                "bool" => {
+                                    if matches!(right.as_ref(), Expr::Dot(..) | Expr::Index(..)) {
+                                        value = format!(
+                                            "auto_host_runtime::a2r_std::json::truthy(&({}))",
+                                            self.value_bracket_chain(right)
+                                        );
+                                    }
+                                }
                                     "serde_json::Value" => {
                                         value = value.replace(
                                             ".as_str().unwrap_or_default().to_string()",
@@ -18760,18 +19359,24 @@ fn collect_local_elems(
                                 && !self.active_str_list_locals.borrow().contains(ln)
                                 && self.declared_locals.get(ln).map(String::as_str)
                                     != Some("str_list")
+                            && !value.contains(".as_array()")
                                 && (value.contains("json::parse(")
-                                    || (matches!(right.as_ref(), Expr::Index(..))
-                                        && self.expr_is_value_typed(right)))
-                                && !value.contains(".as_array()")
+                                || value.starts_with("serde_json::from_str::<serde_json::Value>")
+                                || (matches!(right.as_ref(), Expr::Dot(..)) && self.expr_is_value_typed(right))
+                            || (matches!(right.as_ref(), Expr::Index(..))
+                                    && self.expr_is_value_typed(right)))
                             {
-                                value = format!("({value}).as_array().cloned().unwrap_or_default()");
+                                if matches!(right.as_ref(), Expr::Dot(..)) {
+                                value = self.value_bracket_chain(right);
+                            }
+                            value = format!("({value}).as_array().cloned().unwrap_or_default()");
                             }
                         }
                     }
                     // Auto-coerce int → String when assigning to a String field
                     // e.g. .display = .val → self.display = self.val.to_string()
-                    if self.ast_expr_is_string(left) && !self.ast_expr_is_string(right) {
+                    let dynamic_list = matches!(left.as_ref(), Expr::Ident(n) if self.array_locals.contains(n.as_str()));
+                    if !dynamic_list && self.ast_expr_is_string(left) && !self.ast_expr_is_string(right) {
                         value = format!("{}.to_string()", value);
                     } else if self.ast_expr_is_string(left) && self.ast_expr_is_string(right) {
                         // String-to-String assignment from a field ref needs .clone()
@@ -18818,7 +19423,7 @@ fn collect_local_elems(
                         if matches!(
                             right.as_ref(),
                             Expr::Dot(obj, _) if matches!(obj.as_ref(), Expr::Index(..))
-                        ) && !value.contains(".clone()")
+                        ) && !value.contains(".clone()") && !is_outer_int_cast(&value)
                         {
                             value = format!("{}.clone()", value);
                         }
@@ -19282,6 +19887,9 @@ fn collect_local_elems(
                                         )
                                     });
                                 let bare = a.trim_end_matches(".clone()");
+                                if wants_str && a.ends_with(".as_i64().unwrap_or(0) as i32)") {
+                                    return a.replace(".as_i64().unwrap_or(0) as i32", ".as_str().unwrap_or_default().to_string()");
+                                }
                                 if wants_str
                                     && (self.value_locals.contains(bare) || a.contains("__at_idx("))
                                     && !a.contains("__at_str(")
@@ -19447,6 +20055,10 @@ fn collect_local_elems(
                                         format!("{}.as_str()", a)
                                     }
                                 }
+                                Some("int") if a.ends_with(".as_str().unwrap_or_default().to_string()") => {
+                                    let base = a.trim_end_matches(".as_str().unwrap_or_default().to_string()");
+                                    format!("__at_num(&({base}))")
+                                }
                                 Some("int")
                                     if a.contains("__at_idx(")
                                         || self.value_locals.contains(a.trim_end_matches(".clone()")) =>
@@ -19465,6 +20077,10 @@ fn collect_local_elems(
                                         "auto_host_runtime::a2r_std::json::truthy(&({}))",
                                         a.trim_end_matches(".clone()")
                                     )
+                                }
+                                Some("list") if self.active_str_list_locals.borrow().contains(a.trim_end_matches(".clone()"))
+                                    || self.declared_locals.get(a.trim_end_matches(".clone()")).is_some_and(|k| k == "str_list") => {
+                                    format!("({a}).into_iter().map(serde_json::Value::from).collect::<Vec<_>>()")
                                 }
                                 Some("list") if a.contains("[\"") && a.ends_with(".clone()") => {
                                     format!("{}.as_array().cloned().unwrap_or_default()", a)
@@ -19599,7 +20215,7 @@ fn collect_local_elems(
                                 .collect();
                             format!("{}({})", fn_name, cloned_args.join(", "))
                         } else {
-                            format!("{}({})", fn_name, args.join(", "))
+                            format!("{}({})", self.local_fn_name(&fn_name), args.join(", "))
                         };
                         // .len() returns usize — cast to i32 for AURA compatibility
                         if fn_name.ends_with(".len") {
@@ -19619,7 +20235,7 @@ fn collect_local_elems(
                     .iter()
                     .map(|e| {
                         let s = self.ast_expr_to_rust(e);
-                        if matches!(e, Expr::Ident(_)) && !s.ends_with(".clone()") {
+                        if matches!(e, Expr::Ident(_) | Expr::Dot(..)) && !s.ends_with(".clone()") {
                             format!("{s}.clone()")
                         } else {
                             s
@@ -19738,86 +20354,30 @@ fn collect_local_elems(
                 format!("Some({})", inner)
             }
             Expr::If(if_expr) => {
-                // Convert if-expression to Rust if/else expression.
-                // Used for conditional style values like: style: if active { "x" } else { "y" }
-                let cond = if let Some(branch) = if_expr.branches.first() {
-                    // PLAN-710 D-6：条件位同 D-6 投影。
-                    self.cond_expr_rust(&branch.cond)
-                } else {
-                    "true".to_string()
+                // An expression can contain multiple else-if branches. Keep all
+                // conditions lazy and clone borrowed fields only at block tails.
+                let body = |stmts: &[auto_ui_dialect::ir::Stmt]| {
+                    stmts.iter().enumerate().map(|(i, stmt)| {
+                        let out = self.ast_stmt_to_rust(stmt);
+                        if i + 1 == stmts.len() && out.starts_with("self.")
+                            && out[5..].chars().all(|ch| ch == '_' || ch == '.' || ch.is_alphanumeric())
+                        {
+                            format!("{out}.clone()")
+                        } else {
+                            out
+                        }
+                    }).collect::<Vec<_>>().join("; ")
                 };
-                let then_body = if let Some(branch) = if_expr.branches.first() {
-                    branch
-                        .body
-                        .stmts
-                        .iter()
-                        .filter_map(|s| {
-                            if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
-                                let r = self.ast_expr_to_rust(e);
-                                let clone_state = r.starts_with("self.")
-                                    && !r.contains('(')
-                                    && !r.contains('[')
-                                    && !r.contains(".clone()")
-                                    && self
-                                        .state_types
-                                        .get(&r["self.".len()..])
-                                        .map_or(false, |t| {
-                                            !matches!(
-                                                t.as_str(),
-                                                "i32" | "i64" | "u32" | "u64" | "f32" | "f64" | "bool"
-                                            )
-                                        });
-                                Some(if clone_state { format!("{r}.clone()") } else { r })
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("")
-                } else {
-                    String::new()
-                };
-                let else_body = if let Some(else_b) = &if_expr.else_ {
-                    else_b
-                        .stmts
-                        .iter()
-                        .filter_map(|s| {
-                            if let auto_ui_dialect::ir::Stmt::Expr(e) = s {
-                                let r = self.ast_expr_to_rust(e);
-                                let clone_state = r.starts_with("self.")
-                                    && !r.contains('(')
-                                    && !r.contains('[')
-                                    && !r.contains(".clone()")
-                                    && self
-                                        .state_types
-                                        .get(&r["self.".len()..])
-                                        .map_or(false, |t| {
-                                            !matches!(
-                                                t.as_str(),
-                                                "i32" | "i64" | "u32" | "u64" | "f32" | "f64" | "bool"
-                                            )
-                                        });
-                                Some(if clone_state { format!("{r}.clone()") } else { r })
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("")
-                } else {
-                    String::new()
-                };
-                if else_body.is_empty() {
-                    // PLAN-036 T-02：值位 if 表达式缺 else = 空值（VM 语义）
-                    // ——补 `else { "" }` 防 E0317（值位必须有 else；条件样式
-                    // `style: if .x { "A" }` 无 else 先例）。
-                    format!(
-                        "if {} {{ {} }} else {{ \"\".to_string() }}",
-                        cond, then_body
-                    )
-                } else {
-                    format!("if {} {{ {} }} else {{ {} }}", cond, then_body, else_body)
-                }
+                let mut arms: Vec<_> = if_expr.branches.iter().map(|branch| {
+                    let cond = self.cond_expr_rust(&branch.cond);
+                    format!("if {cond} {{ {} }}", body(&branch.body.stmts))
+                }).collect();
+                let fallback = if_expr.else_.as_ref()
+                    .map(|block| body(&block.stmts))
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| "String::new()".to_owned());
+                arms.push(format!("{{ {fallback} }}"));
+                arms.join(" else ")
             }
             Expr::Block(body) => {
                 // Plan 043 M5 #2: render a multi-statement computed body as a
@@ -19862,7 +20422,13 @@ fn collect_local_elems(
                         "({}).to_string().trim().parse::<u64>().unwrap_or(0)",
                         value
                     ),
-                    _ => value,
+                    _ => {
+                        let target = self.auto_type_to_rust(target_type);
+                        match target.as_str() {
+                            "f32" | "f64" => format!("(({value}) as {target})"),
+                            _ => value,
+                        }
+                    }
                 }
             }
             Expr::NullCoalesce(left, right) => self.null_coalesce_rust(left, right),
@@ -24903,6 +25469,168 @@ widget Demo {
     }
 
     #[test]
+    fn native_editor_preserves_dynamic_key_content_and_typed_arguments() {
+        let code = gen_first_widget(
+            r#"
+widget NoteEditor {
+    msg { Change(str), Move(int) }
+    model {
+        var id str = "doc"
+        var body str = "text"
+        var locked bool = false
+        var index int = 2
+    }
+    computed {
+        source => .body
+        count => .body.len()
+    }
+    view {
+        code_editor (key: .id, readonly: .locked, show: !.locked) {
+            content: .source
+            oninput: .Change
+            oncursor: .Move(.index)
+        }
+    }
+    on {
+        .Change(text) -> { .body = text }
+        .Move(idx) -> { .index = idx }
+    }
+}
+"#,
+        );
+        for fragment in [
+            ".value((self.source()).clone())",
+            ".readonly(self.locked)",
+            ".on_cursor(NoteEditorMsg::Move(self.index))",
+            "code_editor_text(&(self.id))",
+            "fn count(&self) -> i32",
+        ] {
+            assert!(code.contains(fragment), "missing {fragment}:\n{code}");
+        }
+        assert!(!code.contains("self.source ="), "{code}");
+        assert!(!code.contains("Move(0)"), "{code}");
+    }
+
+    #[test]
+    fn native_dynamic_field_assignment_preserves_the_numeric_value() {
+        let code = gen_first_widget(
+            r#"
+widget Rows {
+    msg { Select }
+    model {
+        var rows List = []
+        var selected int = 0
+    }
+    view { button "Select" { onclick: .Select } }
+    on {
+        .Select -> {
+            var found int = 0
+            found = .rows[0].record_no
+            if .rows[0].record_no == .selected { .selected = found }
+        }
+    }
+}
+"#,
+        );
+        assert!(code.contains("found = __at_num("), "{code}");
+        assert!(!code.contains(r#"["record_no"].as_str()"#), "{code}");
+    }
+
+    #[test]
+    fn native_is_statement_preserves_order_and_fallback() {
+        let code = gen_first_widget(
+            r#"
+widget Example {
+    msg { Select(str) }
+    model { var output str = "" }
+    view { text .output }
+    on {
+        .Select(mode) -> {
+            is mode {
+                "a" -> { .output = "one" }
+                "b" -> { .output = "two" }
+                else -> { .output = "three" }
+            }
+        }
+    }
+}
+"#,
+        );
+        assert!(code.contains("let __is_target = &(mode)"), "{code}");
+        assert!(code.contains("else if __is_target == &("), "{code}");
+        assert!(code.contains(r#"else { self.output = "three""#), "{code}");
+        assert!(!code.contains("unhandled stmt"), "{code}");
+    }
+
+    #[test]
+    fn native_document_commands_use_real_editor_operations() {
+        let code = gen_first_widget(
+            r#"
+widget Editor {
+    msg { Load }
+    model {
+        var key str = "text"
+        var output str = ""
+        var ok bool = false
+    }
+    view { button "Load" { onclick: .Load } }
+    on {
+        .Load -> {
+            .ok = code_editor_document_open(.key, "{}")
+            .output = code_editor_search(.key, "{}")
+            .output = code_editor_draft(.key, "{}")
+            .output = code_editor_ape_outline(.key)
+            .ok = code_editor_document_close(.key)
+        }
+    }
+}
+"#,
+        );
+        for path in [
+            "m5_ops::document_open",
+            "search_ops::execute",
+            "m5_ops::draft",
+            "code_editor_ape_outline",
+            "m5_ops::document_close",
+        ] {
+            assert!(
+                code.contains(&format!("auto_ui_runtime::ui::code_editor::{path}(")),
+                "expected native dispatch to {path}:\n{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn computed_predicates_retain_boolean_type_and_call_syntax() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Test }
+    model {
+        var mode str = "compact"
+        var active bool = false
+    }
+    computed {
+        compact => .mode == "compact"
+        available => .compact && !.active
+    }
+    view { button "Test" { onclick: .Test } }
+    on { .Test -> { .active = .available } }
+}
+"#,
+        );
+        for expected in [
+            "fn compact(&self) -> bool",
+            "fn available(&self) -> bool",
+            "self.compact()",
+            "self.available()",
+        ] {
+            assert!(code.contains(expected), "missing {expected}:\n{code}");
+        }
+        assert!(!code.contains("()()"), "duplicated computed calls:\n{code}");
+    }
+
+    #[test]
     fn plan988_multiselect_handler_uses_real_rust_host() {
         let code = gen_first_widget(
             r#"
@@ -25547,6 +26275,33 @@ widget Demo {
             !code.contains("prop `key` not in the recognized vocabulary"),
             "key 不得落拒绝门:\n{code}"
         );
+    }
+
+    #[test]
+    fn menubar_reescapes_labels_and_shortcut_literals() {
+        let code = gen_first_widget(
+            r#"
+widget Demo {
+    msg { Click }
+    model { var active bool = false }
+    view {
+        menubar {
+            menubar-menu (value: "actions") {
+                menubar-trigger "Actions"
+                menubar-content {
+                    menubar-item (title: "Quote \"", shortcut: "Ctrl+\\") { onclick: .Click }
+                    menubar-checkbox-item (title: "Other", shortcut: "Shift+\\", checked: .active)
+                    menubar-shortcut "Alt+\\"
+                }
+            }
+        }
+    }
+}
+"#,
+        );
+        for expected in ["Quote \"", "    Ctrl+\\", "    Shift+\\", "Alt+\\"] {
+            assert!(code.contains(&format!("{expected:?}")), "{expected:?}: {code}");
+        }
     }
 
     /// T-04 发现臂②：.at 字面量含引号/反斜杠时发射必须再转义
@@ -27342,3 +28097,18 @@ impl RustGenerator {
         }
     }
 }
+
+#[path = "ac_surface.rs"]
+mod ac_surface;
+
+#[path = "ac_linked.rs"]
+mod ac_linked;
+#[path = "ac_store.rs"]
+mod ac_store;
+
+#[path = "editor_ops.rs"]
+pub mod editor_ops;
+#[path = "editor_lossless_codegen.rs"]
+mod editor_lossless_codegen;
+#[path = "ac_dialog.rs"]
+mod ac_dialog;

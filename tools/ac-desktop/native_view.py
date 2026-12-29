@@ -358,7 +358,11 @@ def component(schema, view, bindings):
     variants, routes, snap = [], [], []
     for name, args in schema.messages.items():
         enum = 'AppMsg::'+name
-        variants.append(name+('('+args[0]+')' if args else '')+',')
+        variants.append(name+('('+', '.join(args)+')' if args else '')+',')
+        if len(args) > 1:
+            # dispatch_named is a single-string compatibility API. Typed
+            # multi-argument messages still travel through Component::on.
+            continue
         if args == ['String']:
             step = f'''let Some(value) = arg else {{return false}};
                 auto_ui_runtime::ui::iced::store_input_text(value);
@@ -436,7 +440,7 @@ impl Component for App {{
 
 
 class NativeWindow:
-    def __init__(self, project: Path):
+    def __init__(self, project: Path, surface=None):
         front = project/'src/front'
         self.source = (front/'app.at').read_text('utf8')
         units = [p.read_text('utf8') for p in sorted(front.glob('*.at'))]
@@ -446,6 +450,21 @@ class NativeWindow:
                             r'\{\s*"dark"\s*\}\s*else\s*\{\s*"light"\s*\}\s*', design):
             raise ValueError('unsupported design for Calc desktop')
         self.theme = theme_package(project/'vendor/themes', 'Auto')
+        if surface is not None:
+            app = surface["widgets"]["App"]
+            if (surface["stores"] or len(surface["widgets"]) != 1 or app["props"]
+                    or app["named_views"] or app["router"] or app["watch"] or app["actions"]
+                    or app["timers"] or app["tick_ms"] or app["components"]):
+                raise ValueError("scalar binding cannot own this surface")
+            if (app["messages"] != self.schema.messages or app["fields"] != self.schema.fields
+                    or app["keys"] != {k: "."+v for k, v in self.schema.keys.items()}
+                    or app["computed"] != [g.name for g in self.schema.getters]):
+                raise ValueError("AURA and AC scalar signatures differ")
+            self.inventory = dict(app["controls"], keys=len(app["keys"]),
+                                  fields=len(app["fields"]), messages=len(app["messages"]),
+                                  getters=len(app["computed"]), frontend=surface["abi"])
+            self.view = app["view"]
+            return
         tree = Layout(self.source, self.schema)
         self.view = tree.emit()
         self.inventory = dict(tree.counts, keys=len(self.schema.keys),

@@ -101,9 +101,13 @@ fn view_decl_has_pascal_child(node: &auto_ui_dialect::ast::ViewNode) -> bool {
 /// 声明序 → WIDGET_PROP_ORDERS 预注册（app.at 字母序先于 components/
 /// 编译，调用点按声明序重排需要跨文件视图；生成期组件自注册仍在 =
 /// 双保险，幂等）。klondike CardFace 参数错位株的配套面。
-fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
+fn collect_component_prop_orders(
+    at_files: &[std::path::PathBuf],
+) -> std::collections::HashMap<PathBuf, std::collections::HashMap<String, String>> {
+    let mut functions: std::collections::BTreeMap<String, Vec<(usize, bool)>> = Default::default();
     let mut front_records = std::collections::HashMap::new();
-    for at_path in at_files {
+    // Keep source indices deterministic, independent of absolute checkout paths.
+    for (index, at_path) in at_files.iter().enumerate() {
         if let Ok(code) = std::fs::read_to_string(at_path) {
             let session = CompilerSession::ui().with_backend("rust");
             let mut parser = Parser::from(code.as_str()).with_session(session);
@@ -113,6 +117,9 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
                 .and_then(|ui| auto_ui_compiler::ui_ast::lower_ui(&ui).map(|lowered| lowered.ui))
             {
                 for stmt in ast.core_stmts() {
+                    if let auto_ui_dialect::ir::Stmt::Fn(decl) = stmt {
+                        functions.entry(decl.name.as_str().to_owned()).or_default().push((index, decl.is_pub));
+                    }
                     if let auto_ui_dialect::ir::Stmt::TypeDecl(decl) = stmt {
                         if is_plain_front_record(decl) {
                             front_records.insert(
@@ -127,11 +134,18 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
                 }
                 for stmt in ast.domain_stmts() {
                     if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
+                        RustGenerator::register_native_emits(&widget_decl);
                         let order: Vec<String> = widget_decl
                             .props
                             .iter()
                             .map(|p| p.name.as_str().to_string())
                             .collect();
+                        let defaults = widget_decl.props.iter().filter_map(|p| {
+                            p.default.as_ref().map(|expr| (p.name.as_str().to_owned(), expr.clone()))
+                        }).collect::<Vec<_>>();
+                        auto_ui_compiler::ui_gen::rust::WIDGET_PROP_DEFAULTS.with(|map| {
+                            map.borrow_mut().insert(widget_decl.name.to_string(), defaults);
+                        });
                         if !order.is_empty() {
                             auto_ui_compiler::ui_gen::rust::WIDGET_PROP_ORDERS.with(|po| {
                                 po.borrow_mut()
@@ -210,6 +224,17 @@ fn collect_component_prop_orders(at_files: &[std::path::PathBuf]) {
         }
     }
     RustGenerator::new().register_front_records(front_records);
+    let mut aliases = std::collections::HashMap::new();
+    for (name, owners) in functions {
+        if owners.len() == 1 { continue; }
+        for (index, public) in owners {
+            if !public {
+                aliases.entry(at_files[index].clone()).or_insert_with(std::collections::HashMap::new)
+                    .insert(name.clone(), format!("__auto_mod_{index}_{name}"));
+            }
+        }
+    }
+    aliases
 }
 
 /// PLAN-052：路由页 canonical store / Init 处理器**文本级**预扫——不解析
@@ -586,7 +611,7 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     // Plan 371 Task 22c: cross-file component state fields.
     let component_fields = collect_component_state_fields(&at_files);
     // PLAN-039 T-14（组件传型）：props 声明序预注册（构造参数重排）。
-    collect_component_prop_orders(&at_files);
+    let local_names = collect_component_prop_orders(&at_files);
     // PLAN-052：路由页 canonical store / Init 文本级预扫（父 App 先行生成
     // 需要跨文件视图；见函数头注）。
     collect_route_store_bindings(&at_files, &all_stores);
@@ -616,6 +641,7 @@ fn regenerate_code_only(project_dir: &Path, rust_dir: &Path, src_: &PacSource) -
     for at_path in &at_files {
         match compile_at_file(
             at_path,
+            local_names.get(at_path),
             &all_stores,
             &component_fields,
             &component_semantics,
@@ -876,7 +902,7 @@ pub(crate) fn compile_rust_ui_app(
     // Plan 371 Task 22c: cross-file component state fields.
     let component_fields = collect_component_state_fields(&at_files);
     // PLAN-039 T-14（组件传型）：props 声明序预注册（构造参数重排）。
-    collect_component_prop_orders(&at_files);
+    let local_names = collect_component_prop_orders(&at_files);
     // PLAN-052：路由页 canonical store / Init 文本级预扫（父 App 先行生成
     // 需要跨文件视图；见函数头注）。
     collect_route_store_bindings(&at_files, &all_stores);
@@ -908,6 +934,7 @@ pub(crate) fn compile_rust_ui_app(
 
         match compile_at_file(
             at_path,
+            local_names.get(at_path),
             &all_stores,
             &component_fields,
             &component_semantics,
@@ -967,6 +994,7 @@ pub(crate) fn compile_rust_ui_app(
     // Wrap in main() boilerplate
     let main_widget = extract_main_widget(&all_components);
     let mut full_code = wrap_example(&project_name, &all_components, project_dir, src_);
+    auto_ui_compiler::ui_gen::rust::editor_ops::append_runtime(&mut full_code);
 
     // PLAN-013 T2: __InitLoaded 载荷类型修正——ui_gen 硬编码
     // Vec<serde_json::Value>(JSON API 客户端世界);merged db 吸收时
@@ -1196,8 +1224,60 @@ fn find_file_by_name(root: &Path, name: &str) -> Option<PathBuf> {
     walk(root, name, 0)
 }
 
+// The UI parser retains declaration spans but drops on-only argument
+// annotations and defaults unannotated function parameters to int. Check
+// the original spelling against the parsed parameter list before using it.
+fn native_parameter_spelling(
+    tokens: &[auto_ui_dialect::token::Token],
+    span: Option<(usize, usize)>,
+) -> Option<String> {
+    use auto_ui_dialect::token::TokenKind as K;
+    // Use lexer coordinates throughout. In particular, source offsets
+    // following CRLF/comment/escape normalization are not UTF-8 indices.
+    let (start, len) = span?;
+    let at = tokens.binary_search_by_key(&start, |token| token.pos.pos).ok()?;
+    let mut decl = tokens[at..].iter().take_while(|t| t.pos.pos < start + len);
+    decl.find(|t| t.kind == K::LParen)?;
+    let mut params = Vec::new();
+    for token in decl {
+        match token.kind {
+            K::RParen => return Some(params.join(" ")),
+            K::LParen | K::LBrace => return None,
+            K::Colon | K::Newline => continue,
+            _ => params.push(token.text.as_str()),
+        }
+    }
+    None
+}
+
+fn restore_native_handler_types(
+    tokens: &[auto_ui_dialect::token::Token],
+    widget: &mut auto_ui_dialect::ast::WidgetDecl,
+) {
+    let Some(on) = widget.on.as_mut() else { return };
+    for handler in &mut on.handlers {
+        if handler.params.is_empty() {
+            continue;
+        }
+        let Some(args) = native_parameter_spelling(tokens, handler.span) else { continue };
+        let parts = args.split(',').collect::<Vec<_>>();
+        if parts.len() != handler.params.len() {
+            continue;
+        }
+        let typed = parts.into_iter().zip(&handler.params).map(|(raw, name)| {
+            let (param, ty) = raw.trim().split_once(' ')?;
+            (param == name && matches!(ty, "str" | "int" | "i32" | "i64" | "bool"))
+                .then(|| format!("{name} {ty}"))
+        }).collect::<Option<Vec<_>>>();
+        if let Some(typed) = typed {
+            handler.params = typed;
+        }
+    }
+}
+
 fn compile_at_file(
     at_path: &Path,
+    local_names: Option<&std::collections::HashMap<String, String>>,
     stores: &[auto_ui_dialect::ast::StoreDecl],
     component_fields: &std::collections::HashMap<String, Vec<(String, String)>>,
     component_semantics: &std::collections::HashMap<String, ComponentSemantics>,
@@ -1240,8 +1320,18 @@ fn compile_at_file(
     )
     .map_err(|e| e.to_string())?;
 
+    let tokens = auto_ui_dialect::frontend::lexer::Lexer::new(&code)
+        .tokenize_all().unwrap_or_default();
+    let raw_tokens = (raw_code != code).then(|| {
+        auto_ui_dialect::frontend::lexer::Lexer::new(&raw_code)
+            .tokenize_all().unwrap_or_default()
+    });
     let mut output = String::new();
     let mut generator = RustGenerator::new();
+    if let Some(aliases) = local_names {
+        generator.set_local_fn_aliases(aliases.clone());
+    }
+
 
     // PLAN-039 T-12（批次 E）：预填 store 字段类型表——app.at 与
     // *_store.at 分文件编译（字母序 app 在前），`.store.<field>.<sub>`
@@ -1322,7 +1412,7 @@ fn compile_at_file(
             .iter()
             .filter(|s| file_store_names.contains(s.name.as_str()))
         {
-            let fake_decl = auto_ui_dialect::ast::WidgetDecl {
+            let mut fake_decl = auto_ui_dialect::ast::WidgetDecl {
                 name: store.name.clone(),
                 messages: store.messages.clone(),
                 model: store.model.clone(),
@@ -1343,6 +1433,7 @@ fn compile_at_file(
                 timer: store.timer.clone(),
                 design: None,
             };
+            restore_native_handler_types(raw_tokens.as_deref().unwrap_or(&tokens), &mut fake_decl);
             match auto_ui_compiler::aura::extract_widget_from_decl(&fake_decl) {
                 Ok(mut aura_widget) => {
                     aura_widget.api_imports = api_imports.clone();
@@ -1371,6 +1462,8 @@ fn compile_at_file(
     // Extract AURA widgets from AST
     for stmt in ast.domain_stmts() {
         if let auto_ui_dialect::UiStmt::WidgetDecl(widget_decl) = stmt {
+            let mut widget_decl = widget_decl.clone();
+            restore_native_handler_types(&tokens, &mut widget_decl);
             let mut aura_widget = auto_ui_compiler::aura::extract_widget_from_decl(&widget_decl)
                 .map_err(|e| e.to_string())?;
             aura_widget.api_imports = api_imports.clone();
@@ -1403,6 +1496,10 @@ fn compile_at_file(
     for stmt in ast.core_stmts() {
         if let auto_ui_dialect::ir::Stmt::Fn(fn_decl) = stmt {
             if auto_ui_compiler::aura::extract::extract_module_fn(&fn_decl).is_some() {
+                let mut fn_decl = fn_decl.clone();
+                if let Some(args) = native_parameter_spelling(&tokens, fn_decl.span) {
+                    RustGenerator::infer_record_parameters(&mut fn_decl, &args);
+                }
                 output.push_str(&generate_module_fn_rust(&mut generator, &fn_decl));
                 output.push('\n');
             }
@@ -3617,6 +3714,7 @@ fn auto_type_to_rust(ty: &str) -> String {
         "int" => "i32".to_string(),
         "i64" => "i64".to_string(),
         "str" => "String".to_string(),
+        "any" => "serde_json::Value".to_string(),
         "bool" => "bool".to_string(),
         "void" => "()".to_string(),
         s if s.starts_with("[]") => {
@@ -3845,6 +3943,17 @@ fn generate_merged_api_client(
         code.push_str(
             "\n// PLAN-681 route A: companion + endpoint-body modules (in-process merged)\n",
         );
+        // In a database-free build, the authoritative backend records live
+        // in api_impl. Companions importing "use api: Record" still refer to
+        // crate::types. Re-export exactly those records with their native
+        // field widths, keeping their identity across companion boundaries.
+        if !module.types.is_empty()
+            && ra.companions.iter().any(|(_, rs)| rs.contains("use crate::types::"))
+            && !ra.companions.iter().any(|(name, _)| name == "types")
+        {
+            let names = module.types.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
+            code.push_str(&format!("pub mod types {{ pub use crate::api_impl::{{{names}}}; }}\n"));
+        }
         for (name, src) in &ra.companions {
             code.push_str(&format!(
                 "pub mod {} {{\n#![allow(unused)]\nuse super::*;\ntype Response = auto_host_runtime::a2r_std::http::Response;\ntype dynamic = serde_json::Value;\n#[inline]\nfn __ra_str(v: &serde_json::Value) -> &str {{ v.as_str().unwrap_or(\"\") }}\n{}\n}}\n\n",
@@ -5295,6 +5404,60 @@ fn collect_dep_fn_imports(
     by_module.into_iter().collect()
 }
 
+/// Compile the transitive closure of named frontend function imports.
+/// Mixed modules retain the full module transpiler.
+fn compile_front_function_imports(
+    module: &str,
+    content: &str,
+    symbols: &[String],
+) -> Option<String> {
+    use auto_ui_dialect::ir::Stmt;
+    if symbols.is_empty() {
+        return None;
+    }
+    let session = CompilerSession::ui().with_backend("rust");
+    let mut parser = Parser::from(content).with_session(session);
+    let code = auto_ui_dialect::UiCode(parser.parse_domain(&auto_ui_dialect::UiDialect).ok()?);
+    let ast = auto_ui_compiler::ui_ast::lower_ui(&code).ok()?.ui;
+    let mut declarations = std::collections::BTreeMap::new();
+    for stmt in ast.core_stmts() {
+        match stmt {
+            Stmt::Fn(f) => { declarations.insert(f.name.as_str().to_string(), f); }
+            Stmt::EmptyLine(_) | Stmt::Comment(_) => {}
+            _ => return None,
+        }
+    }
+    if !symbols.iter().all(|name| declarations.contains_key(name)) {
+        return None;
+    }
+    // Only function-only imports take this path. Reachability is conservative:
+    // any identifier mentioned by an imported function, including a function
+    // passed by value, retains the corresponding declaration.
+    let mut stack = symbols.to_vec();
+    let mut live = std::collections::BTreeSet::new();
+    while let Some(name) = stack.pop() {
+        if !live.insert(name.clone()) { continue; }
+        let body = serde_json::to_string(&declarations.get(&name)?.body).ok()?;
+        for token in body.split(|ch: char| ch != '_' && !ch.is_alphanumeric()) {
+            if declarations.contains_key(token) && !live.contains(token) {
+                stack.push(token.to_owned());
+            }
+        }
+    }
+    let mut generator = RustGenerator::new();
+    generator.register_bare_fn_sigs_from_source(content, true);
+    let mut out = format!("mod {module} {{\nuse super::*;\n");
+    for name in live {
+        let mut item = generate_module_fn_rust(&mut generator, declarations.get(&name)?);
+        if symbols.contains(&name) {
+            item = item.replacen("\nfn ", "\npub(super) fn ", 1);
+        }
+        out.push_str(&item);
+    }
+    out.push_str(&format!("}}\nuse {module}::{{{}}};\n", symbols.join(", ")));
+    Some(out)
+}
+
 /// PLAN-681 T-05（F2 主入口）：伴生依赖解析——①`use <dep>.…: fn` 的支撑
 /// 模块转译内嵌（`mod __bps_*` + 星 use 再导出，调用点裸名零变化）；
 /// ②front 源内裸 widget 名本地未声明时，依赖包内同名 widget 的 .at 源
@@ -5416,7 +5579,7 @@ fn resolve_bps_dependencies(
 
     // ① fn 模块内嵌。
     let mut fn_code = String::new();
-    for (segs, _symbols) in collect_dep_fn_imports(at_files, &dep_names) {
+    for (segs, symbols) in collect_dep_fn_imports(at_files, &dep_names) {
         // 各 dep 根下按分段路径定位模块文件。
         let rel = segs.iter().collect::<PathBuf>();
         let mut module_src: Option<(String, String)> = None; // (stem, content)
@@ -5436,6 +5599,10 @@ fn resolve_bps_dependencies(
         // 形参 kind/bare List 元素形状）——ui_gen 的 computed 返回型推断、
         // 调用实参收口、view 迭代 Value 判定按表消费（先注册后转译,顺序
         // 无关——registry 是 thread_local 静态表）。
+        if let Some(module) = compile_front_function_imports(&mod_name, &content, &symbols) {
+            fn_code.push_str(&module);
+            continue;
+        }
         RustGenerator::new().register_bare_fn_sigs_from_source(&content, false);
         match auto_api_gen::api_gen::transpile_back_module_to_rs(&mod_name, &content) {
             Ok(rs) => {
@@ -5466,15 +5633,64 @@ fn resolve_bps_dependencies(
 }
 
 fn collect_front_entry_files(dir: &Path) -> AutoResult<Vec<PathBuf>> {
-    let files = collect_at_files(dir)?;
     let primary_app = dir.join("app.at");
-    if !primary_app.is_file() {
-        return Ok(files);
+    let mut files = collect_at_files(dir)?;
+    if primary_app.is_file() {
+        files.retain(|path| !is_secondary_app_file(path, &primary_app));
     }
-    Ok(files
-        .into_iter()
-        .filter(|path| !is_secondary_app_file(path, &primary_app))
-        .collect())
+    // Local package: imports can live outside src/front and may import other
+    // packages. Visit their direct source modules exactly once, including cycles.
+    let mut seen: std::collections::HashSet<_> =
+        files.iter().filter_map(|p| p.canonicalize().ok()).collect();
+    let mut dirs = std::collections::HashSet::new();
+    let mut cursor = 0;
+    while cursor < files.len() {
+        let file = files[cursor].clone();
+        cursor += 1;
+        let source = fs::read_to_string(&file)?;
+        if !source.contains("package") {
+            continue;
+        }
+        let session = CompilerSession::ui().with_backend("rust");
+        let mut parser = Parser::from(source.as_str()).with_session(session);
+        let Ok(ast) = parser.parse_domain(&auto_ui_dialect::UiDialect).map(auto_ui_dialect::UiCode) else {
+            continue;
+        };
+        for stmt in ast.domain_stmts() {
+            let auto_ui_dialect::UiStmt::WidgetDecl(widget) = stmt else { continue };
+            for import in &widget.ext_imports {
+                if !matches!(import.kind, auto_ui_dialect::ast::ExtImportKind::Package) {
+                    continue;
+                }
+                let rel = import.path.as_str();
+                if !(rel.starts_with("./") || rel.starts_with("../")) {
+                    continue;
+                }
+                let path = file.parent().unwrap_or(dir).join(rel);
+                let package = path.canonicalize().map_err(|e| format!(
+                    "local component package {} imported by {}: {e}", path.display(), file.display()
+                ))?;
+                if !dirs.insert(package.clone()) { continue; }
+                let mut members = Vec::new();
+                for entry in fs::read_dir(package)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if path.extension().and_then(|x| x.to_str()) != Some("at")
+                        || matches!(path.file_name().and_then(|x| x.to_str()), Some("pac.at" | "package.at"))
+                        || !entry.file_type()?.is_file()
+                    {
+                        continue;
+                    }
+                    if seen.insert(path.canonicalize()?) {
+                        members.push(path);
+                    }
+                }
+                members.sort();
+                files.extend(members);
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// PLAN-006/auto-pacs: `use { package: name from "dir" }` widget packages are
@@ -6071,60 +6287,14 @@ iced.workspace = true
     )
 }
 
-/// a2r fix 共用件（wrap_example 原内联体提取——shell-lib 目标同源复用）：
-/// ① 剥 RustGenerator 已发的重复 import；② computed 属性字段式访问修补
-/// （文件级扫描 `pub fn NAME(&self)` → `self.NAME()` 调用点改写——跨
-/// widget computed 同捕）。
+/// Remove redundant imports when joining generated widget modules.
 fn prepare_generated_components(components: &str) -> String {
-    // RustGenerator emits this canonical header per block; the shared shell
-    // supplies it once, avoiding duplicate imports across generated widgets.
-    let mut cleaned = components
+    // Getter calls are emitted by RustGenerator with the owning widget in
+    // scope. A module-wide text replacement would corrupt unrelated fields.
+    components
         .trim()
         .replace("use auto_ui_runtime::ui::{Component, View};\n", "")
         .replace("use auto_ui_runtime::ui::{Component, View};", "")
-        .replace(
-            "auto_host_runtime::host_runtime::storage::",
-            "auto_host_runtime::host_runtime::storage::",
-        );
-
-    // a2r fix: computed properties are generated as methods (fn name(&self)),
-    // but all code accesses them as fields. Scan for `pub fn NAME(&self)` to
-    // discover all computed methods, then add () to field-style accesses.
-    // This runs at file level so cross-widget computed (store.history accessed
-    // from App) is caught regardless of widget generation order.
-    let computed_methods: Vec<String> = {
-        let mut names = Vec::new();
-        for line in cleaned.lines() {
-            let trimmed = line.trim();
-            // Match: pub fn NAME(&self) -> ... {
-            if trimmed.starts_with("pub fn ") && trimmed.contains("(&self)") {
-                if let Some(name) = trimmed
-                    .strip_prefix("pub fn ")
-                    .and_then(|s| s.split('(').next())
-                {
-                    // Skip obvious non-computed methods (view, on, new, state_snapshot, etc.)
-                    if !["view", "on", "new", "state_snapshot", "default", "clone"].contains(&name)
-                    {
-                        names.push(name.to_string());
-                    }
-                }
-            }
-        }
-        names
-    };
-    for cname in &computed_methods {
-        for prefix in [format!("self.{}", cname), format!("self.store.{}", cname)] {
-            let with_call = format!("{}()", prefix);
-            if cleaned.contains(&with_call) {
-                continue;
-            }
-            cleaned = cleaned.replace(&format!("{}.", prefix), &format!("{}().", with_call));
-            cleaned = cleaned.replace(&format!("{},", prefix), &format!("{},", with_call));
-            cleaned = cleaned.replace(&format!("{})", prefix), &format!("{})", with_call));
-            cleaned = cleaned.replace(&format!("{} ", prefix), &format!("{} ", with_call));
-        }
-    }
-    cleaned
 }
 
 // ==================== PLAN-036 T-02：shell pack 无窗组件库 ====================
@@ -6344,6 +6514,7 @@ pub fn generate_shell_pack_lib_sources(pack_dir: &Path) -> AutoResult<(String, S
         println!("  {} {}", "Parsing".bright_cyan(), file_name);
         let (code, _) = compile_at_file(
             at_path,
+            None,
             &all_stores,
             &component_fields,
             &component_semantics,
@@ -10416,16 +10587,22 @@ impl<T: __AtNumValue + ?Sized> __AtNumValue for &T {
 fn __at_num<T: __AtNumValue + ?Sized>(v: &T) -> i32 {
     v.__at_num_value()
 }
-#[allow(dead_code)]
-fn __at_len(v: &serde_json::Value) -> i32 {
-    if let Some(a) = v.as_array() {
-        a.len() as i32
-    } else if let Some(s) = v.as_str() {
-        s.chars().count() as i32
-    } else {
-        v.as_i64().unwrap_or(0) as i32
+trait __AtLength { fn __len(&self) -> i32; }
+impl<T> __AtLength for Vec<T> { fn __len(&self) -> i32 { self.len() as i32 } }
+impl __AtLength for String { fn __len(&self) -> i32 { self.chars().count() as i32 } }
+impl __AtLength for str { fn __len(&self) -> i32 { self.chars().count() as i32 } }
+impl<T: __AtLength + ?Sized> __AtLength for &T { fn __len(&self) -> i32 { (**self).__len() } }
+impl __AtLength for serde_json::Value {
+    fn __len(&self) -> i32 {
+        match self {
+            Self::Array(a) => a.len() as i32,
+            Self::String(s) => s.chars().count() as i32,
+            _ => self.as_i64().unwrap_or_default() as i32,
+        }
     }
 }
+#[allow(dead_code)]
+fn __at_len<T: __AtLength + ?Sized>(v: &T) -> i32 { v.__len() }
 #[allow(dead_code)]
 fn __at_slice_v(v: &serde_json::Value, a: i32, b: i32) -> String {
     let s = v.as_str().unwrap_or_default();
@@ -10547,10 +10724,12 @@ fn generate_module_fn_rust(
             *body_stmts.last_mut().unwrap() = Stmt::Return(Box::new(e));
         }
     }
+    generator.set_returns_string(ret.trim() == "-> String");
     generator.set_returns_value_vec(ret.trim() == "-> Vec<serde_json::Value>");
     let mut body = generator
         .generate_handler_body(&auto_ui_compiler::aura::LogicPayload::AstStmts(body_stmts));
     generator.set_returns_value_vec(false);
+    generator.set_returns_string(false);
     let mut final_ret = ret;
     if fn_decl.name.as_str() == "download_cards" && final_ret == " -> Vec<serde_json::Value>" {
         final_ret = " -> Vec<FpTaskView>".to_string();
@@ -10586,7 +10765,7 @@ fn generate_module_fn_rust(
     }
     format!(
         "#[allow(unused)]\nfn {}({}){} {{\n    {}\n}}\n",
-        fn_decl.name.as_str(),
+        generator.local_fn_name(fn_decl.name.as_str()),
         params.join(", "),
         final_ret,
         body
@@ -12510,6 +12689,46 @@ pub fn list_items() []str {
     }
 
     #[test]
+    fn merged_companion_uses_endpoint_record_identity_and_dynamic_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let back = tmp.path().join("src/back");
+        std::fs::create_dir_all(&back).unwrap();
+        std::fs::write(
+            back.join("api.at"),
+            r#"
+pub type Item = {
+    count: int
+}
+use inventory: find
+#[api(method = "POST", path = "/api/lookup")]
+pub fn lookup(query any) Item {
+    return find(query)
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            back.join("inventory.at"),
+            r#"
+use api: Item
+pub fn find(query any) Item {
+    return Item { count: 2 }
+}
+"#,
+        )
+        .unwrap();
+        let module = super::parse_api_module(tmp.path()).unwrap();
+        let code = super::generate_merged_api_client(
+            &module,
+            tmp.path(),
+            &super::generate_api_type_structs(&module),
+        );
+        assert!(code.contains("pub mod types { pub use crate::api_impl::{Item}; }"), "{code}");
+        assert!(code.contains("fn lookup(query: serde_json::Value) -> Item"), "{code}");
+        assert!(code.contains("__db2ui_Item(api_impl::lookup(query))"), "{code}");
+    }
+
+    #[test]
     fn p060_merged_endpoint_body_keeps_declared_struct_types() {
         let tmp = tempfile::tempdir().unwrap();
         let back = tmp.path().join("src/back");
@@ -12677,6 +12896,67 @@ pub fn create_work(title str) Work {
         assert!(!names.contains(&"pac.at".to_string()));
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn native_type_recovery_observes_lexer_offsets_and_explicit_annotations() {
+        let source = "// 中文\r\nfn inspect(row) str { var text str = row.name; return text }\r\n\
+                      fn plain(i int) int { return i }\r\n\
+                      widget Sample {\r\n    view { text \"x\" }\r\n    on { .Select(i int, text str) -> { } }\r\n}\r\n";
+        let ast = auto_ui_dialect::parse_ui_code(source).unwrap();
+        let tokens = auto_ui_dialect::frontend::lexer::Lexer::new(source).tokenize_all().unwrap();
+        let mut functions = 0;
+        for stmt in ast.core_stmts() {
+            let auto_ui_dialect::ir::Stmt::Fn(f) = stmt else { continue };
+            let mut f = f.clone();
+            let params = native_parameter_spelling(&tokens, f.span).unwrap();
+            RustGenerator::infer_record_parameters(&mut f, &params);
+            assert_eq!(matches!(f.params[0].ty, auto_ui_dialect::ir::Type::Unknown), f.name.as_str() == "inspect");
+            functions += 1;
+        }
+        assert_eq!(functions, 2);
+        let mut widget = ast.domain_stmts().find_map(|stmt| match stmt {
+            auto_ui_dialect::UiStmt::WidgetDecl(w) => Some(w.clone()),
+            _ => None,
+        }).unwrap();
+        restore_native_handler_types(&tokens, &mut widget);
+        assert_eq!(widget.on.unwrap().handlers[0].params, ["i int", "text str"]);
+    }
+
+    #[test]
+    fn native_named_import_includes_helpers_without_unrelated_functions() {
+        let content = "fn plus(n int) int { return n + 1 }\n\
+                       pub fn next(n int) int { return plus(n) }\n\
+                       pub fn unused() int { return 3 }";
+        let module = compile_front_function_imports("math", content, &["next".to_string()]).unwrap();
+        assert!(module.contains("fn plus(") && module.contains("pub(super) fn next("), "{module}");
+        assert!(!module.contains("fn unused("));
+        assert!(compile_front_function_imports("math", content, &["missing".to_string()]).is_none());
+    }
+
+    #[test]
+    fn front_entry_follows_transitive_local_widget_packages_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["front", "dialog", "pager"] {
+            fs::create_dir_all(dir.path().join(name)).unwrap();
+        }
+        for (name, widget, dependency) in [
+            ("front", "App", "dialog"),
+            ("dialog", "Dialog", "pager"),
+            ("pager", "Pager", "dialog"),
+        ] {
+            fs::write(
+                dir.path().join(name).join("view.at"),
+                format!(
+                    "widget {widget} {{\n    use {{ package: child from \"../{dependency}\" }}\n    view {{ text \"hello\" }}\n}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(dir.path().join("pager/package.at"), "name: \"pager\"").unwrap();
+        let files = collect_front_entry_files(&dir.path().join("front")).unwrap();
+        assert_eq!(files.len(), 3, "{files:?}");
+        assert!(files.iter().all(|p| p.ends_with("view.at")));
     }
 
     #[test]
