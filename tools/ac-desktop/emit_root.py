@@ -14,6 +14,7 @@ def name(value):
 
 def generate(receipt):
     header(receipt)
+    check(not receipt.get("absent_handlers"), "AC package omitted handlers")
     state = receipt["state"]
     size = state["size"]
     check(state["abi"] == "ac.state/1" and state["align"] == 8
@@ -103,6 +104,7 @@ def generate(receipt):
             continue
         msg = name(row["msg"])
         check(msg not in events, f"duplicate AC event {msg}")
+        check(msg != "Init" or not row["payload"], "Init expects no arguments")
         events.add(msg)
         params, values, setup = ["i64"], ["ptr"], []
         for j, arg in enumerate(row["payload"]):
@@ -124,7 +126,8 @@ def generate(receipt):
         sig = ",".join(f"a{n}:{ty}" for n, ty in enumerate(params))
         decl.append(f'#[link_name="{symbol}"] fn msg{i}({sig})->i32;')
         arms.append(f'("{msg}",{len(row["payload"])}) => {{ {" ".join(setup)} unsafe {{msg{i}({",".join(values)})}} }},')
-    check(opened and ("Init" in events or service == "editor_host"), "missing Init message")
+    # The ABI constructor is mandatory even when the source defines no Init event.
+    check(opened, "missing AC state initializer")
     template = Path(__file__).with_name("ac_root.rs").read_text(encoding="utf8")
     if text_only:
         template = template.replace("ac_rt_context_", "ac_rt_text_context_")
