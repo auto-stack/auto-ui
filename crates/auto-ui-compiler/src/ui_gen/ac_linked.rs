@@ -69,11 +69,21 @@ impl RustGenerator {
             } else {
                 format!("({})", args.join(","))
             };
-            if self.input_variants.contains(v)
-                && args.len() == 1
-                && self.auto_type_to_rust(&variant.payload[0]) == "String"
-            {
-                args[0] = "auto_ui_runtime::ui::iced::last_input_text()".to_owned();
+            if args.len() == 1 && self.auto_type_to_rust(&variant.payload[0]) == "String" {
+                if let Some(keys) = self.code_editor_sources.get(v) {
+                    // Native editor change notifications carry an empty
+                    // marker. Resolve it against the same key as the view,
+                    // without replacing explicit programmatic payloads.
+                    let key = keys.first().ok_or_else(|| format!("missing editor key for {v}"))?;
+                    if keys.iter().any(|other| other != key) {
+                        return Err(format!("ambiguous editor keys for {v}"));
+                    }
+                    args[0] = format!(
+                        "if arg0.is_empty() {{ auto_ui_runtime::ui::code_editor::code_editor_text({key}).unwrap_or_default() }} else {{ arg0 }}"
+                    );
+                } else if self.input_variants.contains(v) {
+                    args[0] = "auto_ui_runtime::ui::iced::last_input_text()".to_owned();
+                }
             }
             let values = args
                 .iter()

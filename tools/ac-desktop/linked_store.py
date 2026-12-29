@@ -37,6 +37,47 @@ def timer_metadata(face, bindings, cells):
                           f'Some({period}), "AC timer drift");\n')
 
 
+def store_projection(fields, app_fields, cells):
+    # Some native Store snapshots include the entire root model as a
+    # trailing set of typed mirrors. Only accept a complete, disjoint
+    # mirror. In particular, never borrow an App field for one missing cell.
+    names = re.findall(r"^\s*pub (\w+):", fields, re.M)
+    available = {c["name"] for c in cells}
+    missing = {n for n in names if "st_" + n not in available}
+    if not missing:
+        return set(names), ""
+    tail = names[-len(missing):]
+    types = dict(re.findall(r"^\s*pub (\w+): (.*),$", fields, re.M))
+    if (missing != set(app_fields) or missing != set(tail)
+            or not missing <= available or len(set(names)) != len(names)
+            or any(types.get(n) != app_fields[n] for n in tail)):
+        raise ValueError(f"AC projection mismatch, missing Store fields {sorted(missing)}")
+    return set(names) - missing, "".join(
+        f"\n        self.store.{n}.clone_from(&self.{n});" for n in tail)
+
+
+def focus_metadata(root, cells):
+    key = "__age_p_hidden_focus"
+    requests = [c for c in cells if c["name"] == key]
+    if not requests:
+        return set(), ""
+    queue, = requests
+    elem = queue.get("elements", {})
+    if (queue["type"] != "List" or elem.get("kind") != "str" or elem.get("type") != "str"
+            or "fn take_focus_request(" not in root or "self.__focus_request.take()" not in root):
+        raise ValueError("invalid focus request queue or missing focus consumer")
+    # The native component exposes a single pending request. As in its
+    # ordinary handler, last request wins until the renderer takes it.
+    return {key}, """
+        let requests: Vec<String> = serde_json::from_value(
+            state.remove("__age_p_hidden_focus").expect("missing focus queue")
+        ).expect("invalid focus queue");
+        if let Some(target) = requests.into_iter().last() {
+            self.__focus_request = Some(target);
+        }
+"""
+
+
 def linked_surface(tool, out, inputs, package, host):
     doc = emit_surface(tool, out/"surface.json", inputs, "App", static=True)
     face = doc["widgets"]["App"]
@@ -59,16 +100,18 @@ def linked_surface(tool, out, inputs, package, host):
     if host.count(store_open) != 1:
         raise ValueError("ambiguous native Store")
     fields = host.split(store_open)[1].split("\n}")[0]
-    field_names = set(re.findall(r"^\s*pub (\w+):", fields, re.M))
+    field_names, mirrors = store_projection(fields, face["fields"], package["cells"])
     bindings = {f"st_{name}":f"store.{name}" for name in field_names}
     bindings.update({name:name for name in face["fields"]})
     meta, checks = timer_metadata(face, bindings, package["cells"])
+    focus, drain = focus_metadata(root["rust"], package["cells"])
+    meta.update(focus)
     if set(bindings) | meta != {f["name"] for f in package["cells"]}:
         other = {f["name"] for f in package["cells"]}
         raise ValueError(f"AC projection mismatch, missing {sorted(set(bindings)-other)}, extra {sorted(other-set(bindings))}")
     sync = checks + "\n".join(
         f'        self.{path}=serde_json::from_value(state.remove("{name}").expect("missing {name}")).expect("bad {name}");'
-        for name,path in sorted(bindings.items()))
+        for name,path in sorted(bindings.items())) + mirrors + drain
     component = root["rust"] + """
 #[derive(Clone)]
 struct AcInstance(std::rc::Rc<std::cell::RefCell<ac_root::Root>>);
