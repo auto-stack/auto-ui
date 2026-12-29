@@ -1,4 +1,8 @@
 """Static guest emission must reject unsafe or unsupported call frames."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 from emit_root import generate
@@ -22,6 +26,21 @@ def api_receipt():
 
 
 class ApplicationRoot(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("AC_SERDE_JSON_RLIB"), "set AC_SERDE_JSON_RLIB for x64")
+    def test_list_images_against_native_accessors(self):
+        schema = api_receipt()
+        del schema["host"], schema["host_services"]
+        rlib = Path(os.environ["AC_SERDE_JSON_RLIB"]).resolve(strict=True)
+        tests = Path(__file__).with_name("test_list_images.rs").read_text(encoding="utf8")
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / "root.rs", Path(tmp) / "list-images.exe"
+            src.write_text(generate(schema) + "\n" + tests, encoding="utf8")
+            subprocess.run(["rustc", "--edition=2021", "--test", "-Copt-level=s", "-Awarnings",
+                            "-Clinker=rust-lld.exe", f"-Ldependency={rlib.parent}",
+                            "--extern", f"serde_json={rlib}", src, "-o", exe],
+                           check=True, cwd=tmp)
+            subprocess.run([exe], check=True, cwd=tmp)
+
     def test_unbound_root_preserves_init_and_abi_checks(self):
         schema = api_receipt()
         del schema["host"]
@@ -62,6 +81,18 @@ class ApplicationRoot(unittest.TestCase):
         self.assertIn("const DIRTY_BYTES: usize = 1;", source)
         self.assertIn("fn state_dirty(ptr:i64,out:i64,cap:i32)->i32", source)
         self.assertIn("self.pending[i / 8]", source)
+
+    def test_only_bound_store_adapters_enter_a_closed_desktop_host(self):
+        schema = api_receipt()
+        schema["entries"][1]["msg"] = "St_Edit"
+        self.assertIn("fn msg1(", generate(schema))
+        self.assertNotIn("fn msg1(", generate(schema, required_events={"Init"}))
+        self.assertIn("fn msg1(", generate(schema, required_events={"Init", "St_Edit"}))
+        with self.assertRaisesRegex(ValueError, "missing bound"):
+            generate(schema, required_events={"St_Missing"})
+        schema["entries"][1]["params"] = ["i64"]
+        with self.assertRaisesRegex(ValueError, "frame mismatch"):
+            generate(schema, required_events=set())
 
     def test_invalid_signatures_and_modules(self):
         for mutate in [

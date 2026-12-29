@@ -1,0 +1,69 @@
+// Compiled alongside an emitted ac_root.rs by test_emit_root.py.
+#[cfg(test)]
+mod list_images {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Data {
+        rows: Vec<String>,
+        calls: Cell<usize>,
+    }
+
+    unsafe extern "system" fn count(p: i64, out: i64, _: i32, _: i64) -> i32 {
+        let data = &*(p as *const Data);
+        std::ptr::write_unaligned(out as *mut i32, data.rows.len() as i32);
+        4
+    }
+
+    unsafe extern "system" fn element(p: i64, i: i32, out: i64, cap: i32, _: i64) -> i32 {
+        let data = &*(p as *const Data);
+        let row = &data.rows[i as usize];
+        data.calls.set(data.calls.get() + 1);
+        let len = row.len() as i32;
+        if len > cap {
+            return -len;
+        }
+        std::ptr::copy_nonoverlapping(row.as_ptr(), out as *mut u8, row.len());
+        len
+    }
+
+    fn project(images: &mut ListImages, data: &Data, full: bool, changed: bool, calls: usize) {
+        let kind = Kind::List(element, Element::Text);
+        let update = images
+            .changed(0, data as *const _ as i64, count, &kind, full)
+            .unwrap();
+        assert_eq!(update, changed.then(|| serde_json::json!(data.rows)));
+        assert_eq!(data.calls.replace(0), calls);
+    }
+
+    #[test]
+    fn hints_do_not_hide_edits_or_reordering() {
+        let mut images = ListImages::default();
+        let mut data = Data {
+            rows: vec!["中".repeat(30), "x".into()],
+            calls: Cell::new(0),
+        };
+        project(&mut images, &data, true, true, 3);
+        project(&mut images, &data, false, false, 2);
+        data.rows[0] = "文".repeat(30);
+        project(&mut images, &data, false, true, 2);
+        data.rows.reverse();
+        project(&mut images, &data, false, true, 3);
+        project(&mut images, &data, true, true, 2);
+        data.rows.truncate(1);
+        project(&mut images, &data, false, true, 1);
+        data.rows.push("y".repeat(65537));
+        project(&mut images, &data, false, true, 3);
+        project(&mut images, &data, false, false, 3);
+        data.rows.clear();
+        project(&mut images, &data, false, true, 0);
+    }
+
+    #[test]
+    fn short_or_inconsistent_retry_is_an_error() {
+        for n in [i32::MIN, -4, -3, 5] {
+            assert!(append(&mut vec![], 4, |_, _, _| n).is_err());
+        }
+        assert!(append(&mut vec![], 4, |_, cap, _| if cap == 4 { -7 } else { 6 }).is_err());
+    }
+}

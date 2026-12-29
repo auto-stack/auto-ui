@@ -62,8 +62,9 @@ def calendar_desktop(source, project, version):
 def link(surface, manifest, obj, project, inputs, out):
     out.mkdir(parents=True, exist_ok=True)
     package = json.loads(manifest.read_bytes())
-    source = linked_store.linked_surface(surface, out, inputs, package)
-    root = emit_root.generate(package)
+    required = set()
+    source = linked_store.linked_surface(surface, out, inputs, package, required_events=required)
+    root = emit_root.generate(package, required_events=required)
     services = package.get('host_services', [])
     calendar = 'crate::calendar_host::bind' in root
     http = any(item['symbol'].startswith('auto.http.') for item in services)
@@ -122,6 +123,32 @@ def sources(workspace, app):
             files.extend(tree / p for p in ('tree_util.at', 'tree_icon.at'))
         packages['bps.navigation.filetree'] = tree
     return project, files, packages, theme
+
+
+def archive_objects(out, package):
+    """Archive the verified COFF set so the linker selects reachable units.
+
+    Rustc and LLVM Lib consume different response-file syntaxes. Only use
+    the local, hash-checked paths written by emit_root.link_args.
+    """
+    import subprocess
+    args = (out/'link.rsp').read_text('utf8').splitlines()
+    count = len(package['link']['objects'])
+    if not count or not all(arg.startswith('-Clink-arg=') for arg in args):
+        raise ValueError('missing or malformed AC link inputs')
+    paths = [arg.removeprefix('-Clink-arg=') for arg in args[:count]]
+    if any('"' in path or not path.endswith('.obj') for path in paths):
+        raise ValueError('expected verified AC COFF objects')
+    sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip()
+    lld = Path(sysroot)/'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
+    if not lld.is_file():
+        raise FileNotFoundError(lld)
+    objects = out/'objects.rsp'
+    objects.write_text(''.join(f'"{path}"\n' for path in paths), 'utf8')
+    lib = out/'components.lib'
+    subprocess.run([lld, '-flavor', 'link', '/lib', '/machine:x64',
+                    '/out:' + str(lib), '@' + str(objects)], cwd=out, check=True)
+    return ['-Clink-arg=' + str(lib), *args[count:]]
 
 
 def flags(opts):
@@ -208,7 +235,13 @@ def build(opts):
     if inputs != hashes():
         raise ValueError('application inputs changed during build')
     exe = out / ('auto-' + opts.app + '.exe')
-    run('link', flags(opts) + extra + [code, '-o', exe])
+    # All original inputs have already passed the receipt hash checks.
+    if extra[0] != '@' + str(out/'link.rsp'):
+        raise ValueError('unexpected static link response file')
+    t = time.perf_counter()
+    archived = archive_objects(out, pkg)
+    times['archive'] = time.perf_counter() - t
+    run('link', flags(opts) + archived + extra[1:] + [code, '-o', exe])
     times['total'] = time.perf_counter() - started
     report = dict(app=opts.app, version=version, profile='release', inputs=inputs,
                   seconds=times, sha256=service_link.digest(exe), bytes=exe.stat().st_size)

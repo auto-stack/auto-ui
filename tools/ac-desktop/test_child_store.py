@@ -1,7 +1,7 @@
 import unittest
 
 from child_store import child_bridge
-from linked_store import checked_handlers, navigation_metadata, projection, timer_metadata
+from linked_store import assemble, checked_handlers, navigation_metadata, projection, timer_metadata
 
 
 class Children(unittest.TestCase):
@@ -57,6 +57,48 @@ class Children(unittest.TestCase):
             navigation_metadata("", [queue])
         with self.assertRaises(ValueError):
             navigation_metadata(method, [dict(queue, type="int")])
+
+    def test_bound_calls_include_only_referenced_store_events(self):
+        events = {"Init"}
+        child_bridge("UiStore", self.enum, self.source, self.handlers, {},
+                     required_events=events)
+        self.assertEqual(events, {"Init", "St_Find", "St_Clear"})
+
+    def test_qualified_child_events_have_distinct_owners(self):
+        calls = ("self.store.on(UiStoreMsg::Clear);\n"
+                 "self.auth.on(OtherUiStoreMsg::Clear);\n"
+                 "self.auth.on(UiStoreMsg::Clear);")
+        handlers = {f"St_{kind}_Clear": {"payload": []}
+                    for kind in ("UiStore", "OtherUiStore")}
+        events = set()
+        for store, root_alias in [("UiStore", "auth"), ("OtherUiStore", "store")]:
+            _, attach, code = child_bridge(
+                store, self.enum.replace("UiStore", store), calls, handlers,
+                {5: ("name", "String")}, required_events=events,
+                aliases={"store", "auth"}, root_alias=root_alias, qualified=True)
+            self.assertEqual(attach, f"self.{root_alias}.__owner=Some(self.__ac.clone());")
+            self.assertIn(f'root.on("St_{store}_Clear", &[])', code)
+        self.assertEqual(events, set(handlers))
+        with self.assertRaisesRegex(ValueError, "unresolved"):
+            child_bridge("UiStore", self.enum, calls, handlers, {}, qualified=True)
+
+    def test_multiple_stores_require_consistent_aliases_and_disjoint_cells(self):
+        aliases = {"store": "AuthStore", "feed": "FeedStore"}
+        root = dict(store="AuthStore", stores=aliases, events=[])
+        face = dict(static_root=root, source="app", stores=aliases, fields={})
+        schemas = {kind: dict(store=f"pub struct {kind} {{\n    pub count: i32,\n}}\n")
+                   for kind in aliases.values()}
+        front = dict(stores=schemas, store=None, snapshot=None)
+        doc = dict(inputs={"app": "hash"}, widgets={"App": face}, native_front=front,
+                   stores=schemas)
+        pkg = dict(abi="ac.static/1", build=dict(profile="release"),
+                   root_component=dict(name="App"), source_sha256="hash",
+                   entries=[], cells=[{"name": "st_count"}])
+        with self.assertRaisesRegex(ValueError, "ambiguous AC field"):
+            assemble(doc, None, pkg)
+        face["stores"] = {"store": "AuthStore"}
+        with self.assertRaisesRegex(ValueError, "inconsistent multi-Store"):
+            assemble(doc, None, pkg)
 
     def test_no_child_uses_no_extra_pointer(self):
         self.assertEqual(child_bridge("UiStore", self.enum, "", {}, []), ("", "", ""))
