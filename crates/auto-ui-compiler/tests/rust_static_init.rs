@@ -5,7 +5,6 @@ use auto_ui_compiler::ui_gen::RustGenerator;
 use auto_ui_dialect::{UiCode, UiDialect, UiParser, UiStmt};
 
 fn fixture(handler: &str) -> (RustGenerator, AuraWidget) {
-    RustGenerator::clear_project_caches();
     let source = r#"
 store Notes {
     msg { Toggle }
@@ -23,8 +22,13 @@ widget App {
 }
 "#
     .replace("// INIT", handler);
+    parse_fixture(&source)
+}
+
+fn parse_fixture(source: &str) -> (RustGenerator, AuraWidget) {
+    RustGenerator::clear_project_caches();
     let session = CompilerSession::ui().with_backend("rust");
-    let mut parser = UiParser::from(source.as_str()).with_session(session);
+    let mut parser = UiParser::from(source).with_session(session);
     let ast = UiCode(parser.parse_domain(&UiDialect).expect("parse"));
     let mut gen = RustGenerator::new();
     let mut app = None;
@@ -42,6 +46,39 @@ widget App {
         }
     }
     (gen, app.expect("app"))
+}
+
+#[test]
+fn keyed_editor_notifications_resolve_empty_markers_only() {
+    let (mut gen, app) = parse_fixture(r#"
+store Notes {
+    msg { Set(str) }
+    model { var id str = "current" }
+    on { .Set(s) -> { .id = s } }
+}
+widget App {
+    msg { Changed(str), Explicit(str) }
+    model { var body str = "" }
+    view {
+        code_editor (key: .store.id) {
+            content: .body
+            oninput: .Changed
+        }
+    }
+    on {
+        .Changed(s) -> { .body = s }
+        .Explicit(s) -> { store.Set(s) }
+    }
+}
+"#);
+    let root = gen.ac_linked_root(&app).unwrap();
+    let rust = root["rust"].as_str().unwrap();
+    let arm = |msg: &str| rust.lines().find(|line| line.contains(msg)).unwrap();
+    let edit = arm("AppMsg::Changed(arg0) =>");
+    assert!(edit.contains("if arg0.is_empty()"), "{edit}");
+    assert!(edit.contains("code_editor_text(&(self.store.id))"), "{edit}");
+    assert!(edit.contains("else { arg0 }"), "{edit}");
+    assert!(arm("AppMsg::Explicit(arg0) =>").contains("serde_json::json!(arg0)"));
 }
 
 #[test]
