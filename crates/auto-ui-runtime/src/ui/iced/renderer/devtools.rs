@@ -1658,6 +1658,27 @@ where
                 iced_runtime::window::Action::RedrawAll,
             )))
         });
+        #[cfg(feature = "code-editor")]
+        let scroll_targets = crate::ui::code_editor::drain_caret_follows().into_iter();
+        #[cfg(all(feature = "code-editor", feature = "autodown"))]
+        let scroll_targets = scroll_targets.chain(crate::ui::autodown_editor::core::drain_read_scrolls());
+        #[cfg(feature = "code-editor")]
+        for (scroll_id, target_y) in scroll_targets {
+            extra_tasks.push(
+                iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::scrollable::scroll_to(
+                        iced::widget::Id::from(scroll_id),
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: Some(0.0),
+                            y: Some(target_y),
+                        },
+                    ),
+                )
+                .chain(iced_runtime::task::effect(iced_runtime::Action::Window(
+                    iced_runtime::window::Action::RedrawAll,
+                ))),
+            );
+        }
         #[cfg(feature = "ace-bridge")]
         if crate::ui::ace_widget_host::requested_exit_code().is_some() {
             return iced::exit();

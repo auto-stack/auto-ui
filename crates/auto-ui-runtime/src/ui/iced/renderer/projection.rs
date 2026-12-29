@@ -51,6 +51,23 @@ fn current_selection_instance_id() -> Option<u64> {
     SELECTION_INSTANCE_SCOPE.with(|slot| slot.get())
 }
 
+// A generated read view is commonly wrapped in one or more styled columns.
+// Only assign an id to the reader's own scroller, never to a shared pane.
+#[cfg(feature = "autodown")]
+fn reader_scroll_id<M: Clone + std::fmt::Debug>(mut view: &AbstractView<M>) -> Option<String> {
+    loop {
+        view = match view {
+            AbstractView::AutodownEditor { key, .. } => {
+                return crate::ui::autodown_editor::core::bind_read_scroll(key);
+            }
+            AbstractView::Column { children, .. } | AbstractView::Row { children, .. }
+                if children.len() == 1 => &children[0],
+            AbstractView::Container { child, .. } => child,
+            _ => return None,
+        };
+    }
+}
+
 fn canvas_css_color(s: &str) -> iced::Color {
     let hex = s.trim_start_matches('#');
     if hex.len() == 8 {
@@ -2629,6 +2646,14 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 } else {
                     None
                 };
+                #[cfg(feature = "autodown")]
+                let scroll_id = scroll_id.or_else(|| {
+                    if controller.is_none() && measure_key.is_none() {
+                        reader_scroll_id(child.as_ref())
+                    } else {
+                        None
+                    }
+                });
                 // PLAN-656: 泛型路径 controller 直传（测量缓存包装仅在动态
                 // 臂可行——M 具体；此处无用户 on-scroll 时不缓存测量）。
                 // PLAN-781 T-05: managed 桥标记（9922 unsupported 合同）。

@@ -1040,6 +1040,26 @@ impl AutodownEditorCore {
         self.is_view_instance() || self.read_only.load(Ordering::Acquire)
     }
 
+    fn is_read_view(&self) -> bool {
+        self.key.starts_with("__autodown_editor_read_view:")
+    }
+
+    fn select_all_leaves(&self) -> bool {
+        let order = self.leaf_order();
+        let (Some(&first), Some(&last)) = (order.first(), order.last()) else {
+            return false;
+        };
+        let len = self.live_text(last).len();
+        self.set_doc_selection(
+            SelAnchor { block: first, offset: 0 },
+            SelAnchor { block: last, offset: len },
+        );
+        for b in self.blocks.lock().unwrap().iter_mut() {
+            b.editor.ed_mut().set_selection(Selection::None);
+        }
+        true
+    }
+
     pub fn focused_block(&self) -> Option<usize> {
         *self.focus.lock().unwrap()
     }
@@ -1218,7 +1238,7 @@ impl AutodownEditorCore {
         // 误判为外部真变化，会整树 rebuild 清焦点 → 后续按键全哑（连打
         // 丢键）。曾 emit 过的值一律按回声处理：只推进差分基准，不重建
         //（状态由下一次发布追平）。
-        if self
+        if !self.is_read_view() && self
             .emitted_echo
             .lock()
             .unwrap()
@@ -1286,6 +1306,12 @@ impl AutodownEditorCore {
         // PLAN-069：文档整体重建（外部真变化）——弹层锚块失效，随重建关闭。
         *self.slash.lock().unwrap() = None;
         *self.slash_geom.lock().unwrap() = None;
+        if self.is_read_view() {
+            let mut layout = self.layout.lock().unwrap();
+            layout.blocks.clear();
+            layout.links.clear();
+            self.set_anchor_block(-1);
+        }
         self.revision.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -1370,6 +1396,28 @@ impl AutodownEditorCore {
         // 光标/选区活动；sync_external 不经此口，外部推流不受影响。
         if self.streaming() {
             return DocOutput::default();
+        }
+        // A reader accepts pointer selection and link activation, but never
+        // forwards mutating keys, text input or IME commits into an edit buffer.
+        if self.is_read_view() {
+            match &input {
+                DocInput::MousePressed { button: EditorButton::Left, .. } => {
+                    READ_VIEWS.with(|r| r.borrow_mut().focused = Some(self.key.clone()));
+                }
+                DocInput::KeyPressed { key, modifiers, .. } => {
+                    let safe = matches!(key, EditorKey::Left | EditorKey::Right
+                        | EditorKey::Home | EditorKey::End | EditorKey::Up | EditorKey::Down)
+                        || ((modifiers.control || modifiers.logo)
+                            && matches!(key, EditorKey::Char('a' | 'A' | 'c' | 'C')));
+                    if !safe || active_reader().is_none_or(|r| r.key != self.key) {
+                        return DocOutput::default();
+                    }
+                }
+                DocInput::ImePreedit(_) | DocInput::ImeCommit(_) | DocInput::ImeClosed => {
+                    return DocOutput::default();
+                }
+                _ => {}
+            }
         }
         match input {
             DocInput::FocusGained => DocOutput {
@@ -1749,28 +1797,7 @@ impl AutodownEditorCore {
         // ── 剪贴板 / 全选 / undo 组合键（对齐 413 最小集 + PLAN-048 T3
         //    跨块选区感知）─────────────────────────────────────────────────
         if ctrl && plain_char('a') {
-            let segs = self.segs.lock().unwrap();
-            // PLAN-053 T17：quote 块归属（骨架 Quote 段的叶子 id 集）。
-            let mut order = Vec::new();
-            dfs_leaf_order(&segs, &mut order);
-            drop(segs);
-            if let (Some(&first), Some(&last)) = (order.first(), order.last()) {
-                let len = self.live_text(last).len();
-                self.set_doc_selection(
-                    SelAnchor {
-                        block: first,
-                        offset: 0,
-                    },
-                    SelAnchor {
-                        block: last,
-                        offset: len,
-                    },
-                );
-                // 端点块原生选区清零（渲染单源 doc_sel）。
-                let mut blocks = self.blocks.lock().unwrap();
-                for b in blocks.iter_mut() {
-                    b.editor.ed_mut().set_selection(Selection::None);
-                }
+            if self.select_all_leaves() {
                 out.cursor_changed = true;
                 out.request_redraw = true;
             }
@@ -6363,6 +6390,109 @@ fn registry() -> &'static Mutex<HashMap<String, &'static AutodownEditorCore>> {
     DOC_EDITORS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+// The no-argument reading commands target the focused visible reader, with
+// the first reader as the default when a pane has just opened or closed.
+#[derive(Default)]
+struct ReadViews {
+    visible: Vec<String>,
+    focused: Option<String>,
+    scrollers: HashMap<String, String>,
+    pending: HashMap<String, f32>,
+}
+
+thread_local! {
+    static READ_VIEWS: std::cell::RefCell<ReadViews> = Default::default();
+}
+
+pub fn begin_read_frame() {
+    READ_VIEWS.with(|r| {
+        let mut readers = r.borrow_mut();
+        readers.visible.clear();
+        readers.scrollers.clear();
+    });
+}
+
+pub fn read_view_key(raw: &str) -> String {
+    let key = format!("read_view:{raw}");
+    READ_VIEWS.with(|r| r.borrow_mut().visible.push(storage_key(&key)));
+    key
+}
+
+pub(crate) fn bind_read_scroll(key: &str) -> Option<String> {
+    READ_VIEWS.with(|r| {
+        let mut readers = r.borrow_mut();
+        let sk = storage_key(key);
+        if !readers.visible.contains(&sk) {
+            return None;
+        }
+        let id = format!("autodown-scroll-{key}");
+        readers.scrollers.insert(sk, id.clone());
+        Some(id)
+    })
+}
+
+/// Only queue a jump when the current, laid-out, non-streaming document
+/// owns an actual scroll pane. A missing layout can be retried next tick.
+pub fn queue_read_scroll(raw_key: &str, content: &str, block: usize) -> bool {
+    let key = storage_key(&format!("read_view:{raw_key}"));
+    let Some(core) = registry().lock().unwrap().get(&key).copied() else {
+        return false;
+    };
+    if core.streaming() || core.last_external.lock().unwrap().as_deref() != Some(content) {
+        return false;
+    }
+    let Some(rect) = core.layout.lock().unwrap().blocks.get(block).map(|b| b.rect) else {
+        return false;
+    };
+    if !rect.y.is_finite() || rect.h <= 0.0 {
+        return false;
+    }
+    READ_VIEWS.with(|r| {
+        let mut readers = r.borrow_mut();
+        let Some(id) = readers.scrollers.get(&key).cloned() else { return false };
+        core.set_anchor_block(block as i32);
+        readers.pending.insert(id, rect.y.max(0.0));
+        true
+    })
+}
+
+pub(crate) fn drain_read_scrolls() -> Vec<(String, f32)> {
+    READ_VIEWS.with(|r| {
+        let mut readers = r.borrow_mut();
+        std::mem::take(&mut readers.pending).into_iter()
+            .filter(|(id, _)| readers.scrollers.values().any(|s| s == id))
+            .collect()
+    })
+}
+
+fn active_reader() -> Option<&'static AutodownEditorCore> {
+    READ_VIEWS.with(|r| {
+        let r = r.borrow();
+        let key = r.focused.as_ref().filter(|k| r.visible.contains(k))
+            .or_else(|| r.visible.first())?;
+        registry().lock().unwrap().get(key).copied().filter(|c| !c.streaming())
+    })
+}
+
+pub fn read_mode_select_all() -> bool {
+    active_reader().is_some_and(AutodownEditorCore::select_all_leaves)
+}
+
+pub fn read_mode_selection() -> Option<String> {
+    let core = active_reader()?;
+    if core.doc_selection().is_some() {
+        return core.doc_copy().flatten();
+    }
+    let block = core.focused_block()?;
+    let mut blocks = core.blocks.lock().unwrap();
+    blocks.get_mut(block)?.editor.ed_mut().copy_selection()
+}
+
+pub fn read_mode_copy() -> bool {
+    read_mode_selection().is_some_and(|s| !s.is_empty()
+        && crate::ui::clipboard::clipboard_set_confirmed(&s))
+}
+
 fn lru_tick() -> u64 {
     static TICK: AtomicU64 = AtomicU64::new(0);
     TICK.fetch_add(1, Ordering::Relaxed)
@@ -6582,6 +6712,28 @@ mod tests {
         let c = autodown_editor(&sk);
         assert!(c.sync_external(src, true));
         c
+    }
+
+    #[test]
+    fn read_scroll_targets_only_a_current_laid_out_document() {
+        begin_read_frame();
+        let raw = "test-reader#3";
+        let key = read_view_key(raw);
+        let src = "甲\n\n## 乙";
+        let core = core_for(&key, src);
+        let id = bind_read_scroll(&key).unwrap();
+        assert!(!queue_read_scroll(raw, src, 1));
+        run_fs(|fs| core.render_frame(fs, 600.0, WHITE, None));
+        let y = core.block_rects()[1].y;
+        assert!(y > 0.0);
+        assert!(!queue_read_scroll(raw, "stale", 1));
+        assert!(!queue_read_scroll(raw, src, 2));
+        assert!(queue_read_scroll(raw, src, 1));
+        assert_eq!(core.anchor_block(), 1);
+        assert_eq!(drain_read_scrolls(), [(id, y)]);
+        assert!(drain_read_scrolls().is_empty());
+        begin_read_frame();
+        assert!(!queue_read_scroll(raw, src, 1));
     }
 
     fn press(core: &AutodownEditorCore, key: EditorKey) -> DocOutput {
