@@ -120,9 +120,7 @@ impl Root {
             // acmod.call.0 opens the root and writes declaration defaults.
             // Bind *after* that reset and before the first application event.
             check("open", unsafe { state_init(context.0) })?;
-            unsafe {
-                crate::calendar_host::bind(context.0)?;
-            }
+            // @bind@
         }
         root.on("Init", &[])?;
         Ok(root)

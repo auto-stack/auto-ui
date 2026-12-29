@@ -22,6 +22,27 @@ def api_receipt():
 
 
 class ApplicationRoot(unittest.TestCase):
+    def test_unbound_root_preserves_init_and_abi_checks(self):
+        schema = api_receipt()
+        del schema["host"]
+        del schema["host_services"]
+        source = generate(schema)
+        self.assertNotIn("::bind(", source)
+        self.assertIn("state_init(context.0)", source)
+        self.assertIn('root.on("Init", &[])?;', source)
+        schema["state"]["dirty_bytes"] = 0
+        with self.assertRaisesRegex(ValueError, "bitmap"):
+            generate(schema)
+
+    def test_host_descriptors_must_be_consistent(self):
+        schema = api_receipt()
+        self.assertIn("crate::calendar_host::bind(context.0)?;", generate(schema))
+        for key in ("host", "host_services"):
+            schema = api_receipt()
+            del schema[key]
+            with self.assertRaisesRegex(ValueError, "host"):
+                generate(schema)
+
     def test_optional_init_still_requires_complete_package(self):
         schema = api_receipt()
         schema["entries"].pop()
