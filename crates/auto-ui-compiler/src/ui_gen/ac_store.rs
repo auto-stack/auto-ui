@@ -73,9 +73,6 @@ impl RustGenerator {
         let mut foreign = String::new();
         let mut native = std::collections::BTreeMap::new();
         let mut arms = std::collections::BTreeMap::new();
-        if widget.actions.is_some() && !self.has_init {
-            return Err("actions require initialization".into());
-        }
         let mut bodies = std::collections::BTreeMap::new();
         for (pattern, payload) in &widget.handlers {
             let name = self.extract_variant_name(pattern);

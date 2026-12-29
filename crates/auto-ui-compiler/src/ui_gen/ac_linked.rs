@@ -8,15 +8,17 @@ impl RustGenerator {
     pub fn ac_linked_root(&mut self, widget: &AuraWidget) -> Result<Value, String> {
         self.prepare_surface(widget).map_err(|e| e.to_string())?;
         let store = self.canonical_store_name().ok_or("expected a Store")?;
-        if self.init_api_info.is_some()
-            || widget.setup.is_some()
+        if widget.setup.is_some()
             || !widget.watchers.is_empty()
-            || (!self.has_init && widget.actions.is_some())
             || self.router_root
             || self.router_page
         {
             return Err("unsupported static component lifecycle".into());
         }
+        // The static root performs Init and all its in-process API calls
+        // before the first projection. Only A2R needs a Rust boot task and
+        // __InitLoaded message. Keep the required AC Init entry intact.
+        self.init_api_info = None;
         let msg = self.current_msg_name();
         let name = &widget.name;
         let mut code = self.generate_msg_enum(widget).map_err(|e| e.to_string())?;

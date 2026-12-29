@@ -2735,6 +2735,11 @@ fn collect_local_elems(
             } else if project_ac {
                 code.push_str("        self.__ac_sync();\n");
             }
+            if !self.has_init {
+                if let Some(register) = Self::action_registration(widget) {
+                    code.push_str(&register);
+                }
+            }
             for (child_name, site) in self.child_instances() {
                 if self.is_persistent_child(child_name, site)
                     && !self.is_keyed_persistent_child(child_name, site)
