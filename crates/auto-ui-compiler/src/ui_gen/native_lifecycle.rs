@@ -39,6 +39,15 @@ impl RustGenerator {
                     " && matches!(__route_match(__ROUTES, &self.__route), Some((_, {child:?}, _)))"
                 ));
             }
+            let mounted;
+            let args = if self.static_route_child(child) {
+                mounted = Self::route_prop_names(child).iter()
+                    .map(|name| format!("self.{field}.{name}.clone()"))
+                    .collect::<Vec<_>>().join(", ");
+                mounted.as_str()
+            } else {
+                args
+            };
             code.push_str(&format!("        if {guard} {{\n"));
             for (owned, parent) in &pairs {
                 code.push_str(&format!("            self.{field}.{owned} = self.{parent}.clone();\n"));

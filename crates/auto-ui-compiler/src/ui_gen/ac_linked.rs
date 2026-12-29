@@ -13,13 +13,7 @@ impl RustGenerator {
         if self.router_page && !self.router_root {
             return Err("static root navigation requires a routes block".into());
         }
-        if let OutletRoute::Multi(routes) = &self.outlet_route {
-            for route in routes {
-                if WIDGET_PROP_ORDERS.with(|m| m.borrow().get(&route.module).is_some_and(|p| !p.is_empty())) {
-                    return Err(format!("route {} expects page props; use route parameters", route.path));
-                }
-            }
-        }
+        self.check_route_props()?;
         // The static root performs Init and all its in-process API calls
         // before the first projection. Only A2R needs a Rust boot task and
         // __InitLoaded message. Keep the required AC Init entry intact.

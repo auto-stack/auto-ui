@@ -2692,8 +2692,9 @@ fn collect_local_elems(
                     // Real props are applied post-construct below.
                     let field = Self::child_instance_field(child_name, site);
                     if self.static_route_child(child_name) {
+                        let args = vec!["Default::default()"; Self::route_prop_names(child_name).len()].join(", ");
                         code.push_str(&format!(
-                            "            {field}: {child_name}::__new_uninit(),\n"
+                            "            {field}: {child_name}::__new_uninit({args}),\n"
                         ));
                     } else if ac_dialog::has_lifecycle(child_name) && !own_names.contains(&field) {
                         code.push_str(&format!(
@@ -3405,6 +3406,17 @@ fn collect_local_elems(
                     "            self.{}.__route_params = self.__route_params.clone();\n",
                     field
                 );
+                if self.static_route_child(&child) {
+                    let args = self.route_arguments(&child);
+                    if !args.is_empty() {
+                        // Mount with real props before running setup and Init.
+                        // A new URL can target the same page with different values.
+                        body.insert_str(0, &format!(
+                            "            self.{field} = {child}::__new_uninit({});\n",
+                            args.join(", ")
+                        ));
+                    }
+                }
                 for (child_alias, parent_alias) in &pairs {
                     body.push_str(&format!(
                         "            self.{}.{} = self.{}.clone();\n",
@@ -28267,6 +28279,8 @@ mod ac_surface;
 
 #[path = "ac_linked.rs"]
 mod ac_linked;
+#[path = "ac_route_props.rs"]
+mod ac_route_props;
 #[path = "ac_store.rs"]
 mod ac_store;
 #[path = "native_front.rs"]
