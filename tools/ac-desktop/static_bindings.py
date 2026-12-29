@@ -16,6 +16,7 @@ TYPES = {
     "bool": ("bool", 4, "read_bool", "Bool"),
 }
 STORAGE = {"ac_rt_storage_get", "ac_rt_storage_set", "ac_rt_storage_version"}
+CONTEXT = ["ac_rt_context_" + op for op in ("enter", "leave", "drop")]
 
 
 def check(condition, message):
@@ -67,6 +68,7 @@ def abi(receipt, fields, messages):
           and 0 < size <= 2**31 - 1 and count and state["dirty_bytes"] == dirty_bytes,
           "AC static state layout mismatch")
     check(set(receipt["storage_exports"]) == STORAGE, "AC requires versioned static storage")
+    check(receipt.get("context_exports") == CONTEXT, "AC requires isolated root contexts")
     decl = [
         f"const ROOT_BYTES: i32 = {size};",
         f"pub(super) const DIRTY_BYTES: usize = {dirty_bytes};",
@@ -75,6 +77,8 @@ def abi(receipt, fields, messages):
         'fn ac_rt_storage_set(key: *const u8, n: i32, value: *const u8, len: i32) -> i32;',
         'fn ac_rt_storage_version() -> i64;',
     ]
+    for symbol in CONTEXT:
+        decl.append(f'#[link_name="{symbol}"] fn {symbol[6:]}(root:i64)->i32;')
     for op, signature in (("size", ""), ("release", "root:i64"),
                           ("dirty", "root:i64, out:i64, cap:i32")):
         symbol = state[op + "_entry"]
@@ -115,7 +119,7 @@ def abi(receipt, fields, messages):
             args, raw = messages[name], f"raw_{ordinal}"
             calls[name] = f"call_{ordinal}"
         check(row["payload"] == [TYPES[a][0] for a in args], f"invalid AC payload {name}")
-        params, words, formals = ["i64"], ["self.root.as_mut_ptr() as i64"], []
+        params, words, formals = ["i64"], ["self.root()"], []
         for i, ty in enumerate(args):
             var = f"a{i}"
             if ty == "String":
@@ -162,12 +166,12 @@ def generate(receipt, source, fields, messages, getters):
         params = ", ".join(("&" if t == "String" else "") + n for t, n in zip(args, names))
         if name in input_names:
             pattern, params = "(_)", "&auto_ui_runtime::ui::iced::last_input_text()"
-        arms.append(f"AppMsg::{name}{pattern} => host.event(|ac| ac.{calls[name]}({params})),")
+        arms.append(f"AppMsg::{name}{pattern} => ac.{calls[name]}({params}),")
     copies = []
     for name, ty in fields.items():
         i = index[name]
         copies.append(f"""if dirty.contains({i}) {{
-    let next = host.module.{TYPES[ty][2]}({i}).expect("AC field {name}");
+    let next = ac.{TYPES[ty][2]}({i})?;
     if self.{name} != next {{
         self.{name} = next;
         changed.0[{i // 8}] |= {1 << (i % 8)};
@@ -202,26 +206,30 @@ def generate(receipt, source, fields, messages, getters):
             + f"const AC_STORAGE_KEYS:&[&str]=&[{storage}];\n"
             + "const AC_DEPENDENCIES: &[[u8;ac_static::DIRTY_BYTES]] = &" + json.dumps(masks) + ";\n"
             + (HERE / "static_host.rs").read_text(encoding="utf8"))
+    projections.append("""pub fn open_at(path: impl Into<std::path::PathBuf>) -> Result<Self, String> {
+    let mut app = Self::__new_uninit();
+    let host = AcHost::open_at(path.into())?;
+    app.ac = Some(std::sync::Arc::new(std::sync::Mutex::new(host)));
+    app.on(AppMsg::Init);
+    Ok(app)
+}""")
     on = """fn on(&mut self, msg: Self::Msg) {
     let shared = self.ac.get_or_insert_with(|| std::sync::Arc::new(
         std::sync::Mutex::new(AcHost::open().expect("open AC static root")))).clone();
     let mut host = shared.lock().unwrap();
     let refresh = host.epoch == 0 || self.ac_epoch != host.epoch;
-    let dirty = match msg {
+    let changed = host.event(|ac| match msg {
         """ + "\n".join(arms) + """
-    }.unwrap_or_else(|e| panic!("AC event failed: {e}"));
+    }, |ac, dirty| {
     let dirty = if refresh { ac_static::Dirty::ALL } else { dirty };
     // AC may replace a string's backing allocation without changing its text.
     // Compare copied values first. A stale clone cannot tell if the host's
     // previous value matched its own, so invalidate all dependencies then.
     let mut changed = if refresh { ac_static::Dirty::ALL }
         else { ac_static::Dirty([0; ac_static::DIRTY_BYTES]) };
-    #[cfg(ac_sync_metrics)]
-    let start = host.module.reads.get();
     """ + "\n".join(copies) + """
-    #[cfg(ac_sync_metrics)]
-    { host.sync_reads += host.module.reads.get() - start; }
-    host.invalidate(changed);
+    Ok(changed)
+    }).unwrap_or_else(|e| panic!("AC event failed: {e}"));
     self.ac_epoch = host.epoch;
     if changed.contains(""" + str(index["dark_mode"]) + """) {
         theme::set_dark_mode(self.dark_mode);

@@ -48,19 +48,25 @@ impl AcHost {
         let path = std::path::PathBuf::from(
             std::env::var_os("AUTO_VM_STORAGE_FILE").ok_or("No local state directory")?,
         );
+        Self::open_at(path)
+    }
+
+    fn open_at(path: std::path::PathBuf) -> Result<Self, String> {
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let initial = read_state(&path)?;
         let mut module = ac_static::Guest::open()?;
         let mut stored = Vec::with_capacity(AC_STORAGE_KEYS.len());
+        let mut ac = module.enter()?;
         for &key in AC_STORAGE_KEYS {
-            // The linked storage table outlives the previous root. Overwrite
-            // every owned key, including missing values, before the Init event.
             let value = initial.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
-            module.storage_set(key, value)?;
+            ac.storage_set(key, value)?;
             stored.push(value.to_owned());
         }
+        let version = ac.version();
+        drop(ac);
         Ok(Self {
             path,
-            version: module.version(),
+            version,
             module,
             stored,
             cache: vec![None; AC_DEPENDENCIES.len()],
@@ -76,19 +82,39 @@ impl AcHost {
 
     fn event(
         &mut self,
-        call: impl FnOnce(&mut ac_static::Guest) -> Result<(), String>,
+        call: impl FnOnce(&mut ac_static::Session<'_>) -> Result<(), String>,
+        sync: impl FnOnce(&ac_static::Session<'_>, ac_static::Dirty) -> Result<ac_static::Dirty, String>,
     ) -> Result<ac_static::Dirty, String> {
-        call(&mut self.module)?;
-        let dirty = self.module.take_dirty()?;
-        self.epoch = self.epoch.wrapping_add(1);
+        let mut ac = self.module.enter()?;
+        call(&mut ac)?;
+        let dirty = ac.take_dirty()?;
         #[cfg(ac_sync_metrics)]
-        { self.sync_events += 1; }
-        let version = self.module.version();
-        if self.version != version {
-            self.flush().map_err(|e| format!("cannot save AC state: {e}"))?;
-            self.version = version;
+        let start = ac.reads();
+        let changed = sync(&ac, dirty)?;
+        #[cfg(ac_sync_metrics)]
+        {
+            self.sync_events += 1;
+            self.sync_reads += ac.reads() - start;
         }
-        Ok(dirty)
+        let version = ac.version();
+        let mut updates = Vec::new();
+        if self.version != version {
+            for (index, &key) in AC_STORAGE_KEYS.iter().enumerate() {
+                let value = ac.storage_get(key)?;
+                if self.stored[index] != value {
+                    updates.push((index, value));
+                }
+            }
+        }
+        // Never perform I/O or call the UI while holding the runtime lock.
+        drop(ac);
+        self.epoch = self.epoch.wrapping_add(1);
+        self.invalidate(changed);
+        if !updates.is_empty() {
+            self.flush(updates).map_err(|e| format!("cannot save AC state: {e}"))?;
+        }
+        self.version = version;
+        Ok(changed)
     }
 
     fn invalidate(&mut self, changed: ac_static::Dirty) {
@@ -102,24 +128,19 @@ impl AcHost {
     fn property(
         &mut self,
         index: usize,
-        compute: impl FnOnce(&mut ac_static::Guest) -> Result<AcProperty, String>,
+        compute: impl FnOnce(&mut ac_static::Session<'_>) -> Result<AcProperty, String>,
     ) -> AcProperty {
         self.cache[index].get_or_insert_with(|| {
-            compute(&mut self.module).unwrap_or_else(|e| panic!("AC projection {index}: {e}"))
+            self.module.enter().and_then(|mut ac| compute(&mut ac))
+                .unwrap_or_else(|e| panic!("AC projection {index}: {e}"))
         }).clone()
     }
 
-    fn flush(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let mut updates = Vec::new();
-        for (index,&key) in AC_STORAGE_KEYS.iter().enumerate() {
-            let value = self.module.storage_get(key)?;
-            if self.stored[index] != value {
-                updates.push((index,value));
-            }
-        }
-        if updates.is_empty() {
-            return Ok(());
-        }
+    fn flush(&mut self, updates: Vec<(usize, String)>) -> Result<(), Box<dyn std::error::Error>> {
+        // Windows explicitly opened on one profile can save distinct keys.
+        // Serialize only the file read/merge/replace, not native rendering.
+        static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _save = SAVE.lock().unwrap_or_else(|poison| poison.into_inner());
         let dir = self.path.parent().filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(std::path::Path::new("."));
         std::fs::create_dir_all(dir)?;

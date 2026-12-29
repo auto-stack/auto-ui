@@ -1,0 +1,96 @@
+"""Prepare a Windows A2R control from AutoCalendar's native build script.
+
+Use the same release SDK as the AC host. This command only builds. Run the
+isolated executable with --self-check separately, before opening its window.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import time
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def prepare(args):
+    start = time.perf_counter()
+    out = args.out
+    if out.is_relative_to(args.project):
+        raise ValueError("the output must be outside the application checkout")
+    out.mkdir(parents=True)
+    os.environ.update(TEMP=str(out), TMP=str(out), CARGO_NET_OFFLINE="true")
+
+    # Never stage generated/developer files such as screenshots from src/front/tmp.
+    def git(*cmd):
+        return subprocess.check_output(["git", "-C", args.project, *cmd]).decode("utf8").strip()
+
+    inputs = ["src", "vendor", "pac.at", "scripts/build-native.py", "scripts/native-smoke.rs"]
+    revision = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=no", "--", *inputs):
+        raise ValueError("expected unmodified tracked Calendar inputs")
+    files = git("ls-files", "-z", "--", *inputs).rstrip("\0").split("\0")
+    stage = out / "project"
+    for path in files:
+        (stage / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args.project / path, stage / path)
+    sdk = {"release": str(args.sdk), "rlibs": {}}
+    for name in ("auto_ui_runtime", "auto_host_runtime", "a2r_std", "serde", "serde_json"):
+        lib, = (args.sdk / "deps").glob(f"lib{name}-*.rlib")
+        sdk["rlibs"][name] = lib.name
+    manifest = out / "sdk.json"
+    manifest.write_text(json.dumps(sdk, indent=2), encoding="utf8")
+
+    # The application already supplies its typed A2R compatibility adapter,
+    # native repository integration, embedded icon and built-in smoke checks.
+    os.chdir(stage)
+    script = runpy.run_path("scripts/build-native.py")
+    version = re.search(r'(?m)^version: "(\d+\.\d+\.\d+)"', Path("pac.at").read_text("utf8"))[1]
+    native = script["generate"](args.root, out, args)
+    generated = native / "generated/src/main.rs"
+    rust = script["adapt"](generated.read_text("utf8"), version)
+    entry = "fn main() -> auto_ui_runtime::ui::AppResult<()> {"
+    if rust.count(entry) != 1:
+        raise ValueError("unexpected Calendar entry point")
+    # Use the native CPU renderer on machines with slow GPU adapter discovery.
+    # Respect an explicit renderer preference. This precedes thread startup.
+    rust = rust.replace(entry, entry + """
+    if std::env::var_os("ICED_BACKEND").is_none() {
+        std::env::set_var("ICED_BACKEND", "tiny-skia");
+    }""")
+    source = native / "native.rs"
+    source.write_text(rust, encoding="utf8")
+    icon = script["windows_resource"](native, args.root, version)
+    exe = out / "bin/auto-calendar.exe"
+    exe.parent.mkdir()
+    script["compile_cached"](manifest, source, native / exe.name,
+                             ["-Clink-arg=/STACK:268435456", f"-Clink-arg={icon}"])
+    (native / exe.name).rename(exe)
+    inputs = {path: sha(stage / path) for path in files}
+    if git("rev-parse", "HEAD") != revision or any(
+        sha(args.project / name) != digest or
+        (name.startswith(("src/", "vendor/")) and sha(native / name) != digest)
+        for name, digest in inputs.items()
+    ):
+        raise ValueError("Calendar inputs changed during build")
+    record = dict(backend="a2r", version=version, commit=revision, inputs=inputs,
+                  compile_ms=round((time.perf_counter() - start) * 1000),
+                  rustc=subprocess.check_output(["rustc", "-V"], text=True).strip(),
+                  exe_bytes=exe.stat().st_size, exe_sha256=sha(exe),
+                  artifacts={str(f): sha(f) for f in (args.auto, args.auto_ui_tool,
+                                                       generated, source, icon, manifest)})
+    (out / "build.json").write_text(json.dumps(record, indent=2), encoding="utf8")
+    print(exe, record["exe_sha256"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("root", "project", "auto", "auto-ui-tool", "sdk", "out"):
+        parser.add_argument("--" + name, type=lambda p: Path(p).resolve(), required=True)
+    prepare(parser.parse_args())

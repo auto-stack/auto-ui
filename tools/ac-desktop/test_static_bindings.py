@@ -19,6 +19,7 @@ def receipt():
         build=dict(profile="release", backend="cranelift", opt_level="speed",
                    target="x86_64-pc-windows-msvc"),
         storage_exports=["ac_rt_storage_get", "ac_rt_storage_set", "ac_rt_storage_version"],
+        context_exports=["ac_rt_context_enter", "ac_rt_context_leave", "ac_rt_context_drop"],
         state=dict(abi="ac.state/1", size=96, align=8, dirty_bytes=1,
                    dirty_entry="acmod.state.dirty.v1", release_entry="acmod.state.release.v1",
                    size_entry="acmod.state.size.v1"),
@@ -45,12 +46,15 @@ class StaticBindings(unittest.TestCase):
         self.assertIn('read_string(2)', parts["on"])
         self.assertIn('last_input_text()', parts["on"])
         self.assertIn('read_string(0)', parts["getters"])
+        self.assertIn('fn open_at(', parts["getters"])
+        self.assertIn('fn context_enter(root:i64)', parts["host"])
         self.assertNotIn("libloading", parts["host"])
         self.assertNotIn(".dll", parts["host"])
 
     def test_wrong_identity_frame_field_or_bitmap_is_rejected(self):
         for key, value in [
             ("abi", "ac.mod/1"), ("build.profile", "dev"), ("module", {}),
+            ("context_exports", []), ("context_exports.1", "ac_rt_context_drop"),
             ("storage_exports", []), ("state.dirty_bytes", 2), ("state.align", 4),
             ("cells.1.width", 16), ("cells.1.field_entry", "acmod.field.10.v1"),
             ("entries.1.params", ["i64", "i32"]), ("entries.1.payload", ["bool"]),
@@ -62,7 +66,7 @@ class StaticBindings(unittest.TestCase):
                 *parents, name = key.split(".")
                 for part in parents:
                     target = target[int(part) if part.isdigit() else part]
-                target[name] = value
+                target[int(name) if name.isdigit() else name] = value
                 with self.assertRaises(ValueError):
                     generate(r)
 
