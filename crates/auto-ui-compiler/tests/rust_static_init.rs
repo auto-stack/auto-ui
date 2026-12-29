@@ -259,6 +259,36 @@ fn no_init_projects_once_before_child_setup_without_fabricating_an_event() {
 }
 
 #[test]
+fn local_models_do_not_implicitly_bind_store_calls() {
+    let (mut gen, app) = parse_fixture(r#"
+widget App {
+    model { var count int = 0 }
+    msg { Step }
+    on { .Step -> { .count = .count + 1 } }
+    view { text "store.Toggle()" }
+}
+"#);
+    let root = gen.ac_linked_root(&app).unwrap();
+    assert!(root["store"].is_null());
+    assert_eq!(root["events"], serde_json::json!(["Step"]));
+    for extra in [
+        "setup { store.Toggle() }",
+        "on { .Init -> { store.Toggle() } }",
+        "watch { .count -> { store.Toggle() } }",
+    ] {
+        let (mut gen, app) = parse_fixture(&format!(
+            "widget App {{
+ model {{ var count int = 0 }}
+ {extra}
+ view {{ text \"test\" }}
+}}"
+        ));
+        let err = gen.ac_linked_root(&app).unwrap_err();
+        assert!(err.contains("needs a Store for store.Toggle"), "{err}");
+    }
+}
+
+#[test]
 fn explicit_init_remains_a_required_event_and_dispatches_once() {
     let (mut gen, app) = fixture(".Init -> { store.Toggle() }");
     let root = gen.ac_linked_root(&app).unwrap();
