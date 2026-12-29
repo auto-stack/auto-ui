@@ -8,9 +8,6 @@ impl RustGenerator {
     pub fn ac_linked_root(&mut self, widget: &AuraWidget) -> Result<Value, String> {
         self.prepare_surface(widget).map_err(|e| e.to_string())?;
         let store = self.canonical_store_name().ok_or("expected a Store")?;
-        if widget.setup.is_some() || !widget.watchers.is_empty() {
-            return Err("unsupported static component lifecycle".into());
-        }
         if self.router_page && !self.router_root {
             return Err("static root navigation requires a routes block".into());
         }
@@ -32,7 +29,7 @@ impl RustGenerator {
         // Root::new opens AC state even if the component has no Init event.
         // Project that state before persistent children read their props.
         // An explicit Init instead owns the first sync through its event arm.
-        let ctor = self.constructor_with_initial_projection(widget, !self.has_init);
+        let ctor = self.constructor_with_initial_projection(widget, true);
         let prefix = format!("pub struct {name} {{");
         if structure.matches(&prefix).count() != 1 || ctor.matches("Self {").count() < 2 {
             return Err("unknown native component layout".into());
@@ -144,8 +141,15 @@ impl RustGenerator {
         if !widget.computed.is_empty() {
             code.push_str(&self.generate_computed_impl(widget));
         }
-        Ok(
-            json!({"store":store,"events":arms.keys().collect::<Vec<_>>(),"declarations":declarations,"rust":self.resolve_ac_reads(&code)}),
-        )
+        code.push_str(&self.native_watches(widget, true).map_err(|e| e.to_string())?);
+        let mut events = arms.into_keys().collect::<Vec<_>>();
+        if widget.setup.is_some() && !self.has_init {
+            // The package creates one checked Init entry for a standalone
+            // setup. It is not a new UI message and is never replayed here.
+            declarations.retain(|v| v != "Init");
+            events.push("Init".into());
+        }
+        events.extend((0..widget.watchers.len()).map(|i| format!("AcWatch{i}")));
+        Ok(json!({"store":store,"events":events,"declarations":declarations,"rust":self.resolve_ac_reads(&code)}))
     }
 }

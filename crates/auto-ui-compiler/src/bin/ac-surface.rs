@@ -272,6 +272,19 @@ fn run() -> Result<(), String> {
                         face["static_root"] = generator
                             .ac_linked_root(&widget)
                             .map_err(|e| format!("{key}: {e}"))?;
+                        if widget.setup.is_some() && declared == 0 {
+                            if face["messages"].get("Init").is_some_and(|sig| sig != &json!([])) {
+                                return Err(format!("{key}: native setup requires a zero-argument Init"));
+                            }
+                            face["messages"]["Init"] = json!([]);
+                        }
+                        for i in 0..widget.watchers.len() {
+                            face["messages"][format!("AcWatch{i}")] = json!([]);
+                        }
+                        if native && widget.routes.is_some() {
+                            let prelude = face["prelude"].as_str().ok_or("missing route prelude")?;
+                            children.push_str(&prelude.replace("use auto_ui_runtime::ui::{Component, View};\n", ""));
+                        }
                     } else {
                         face["store_root"] = generator
                             .ac_store_root(
@@ -282,9 +295,6 @@ fn run() -> Result<(), String> {
                     }
                 }
                 if native && !is_root {
-                    if !widget.watchers.is_empty() {
-                        return Err(format!("{key}: native child watch requires a linked event owner"));
-                    }
                     let child = generator.generate_rust(&widget).map_err(|e| format!("{key}: {e}"))?;
                     children.push_str(&child.replace("use auto_ui_runtime::ui::{Component, View};\n", ""));
                     children.push('\n');

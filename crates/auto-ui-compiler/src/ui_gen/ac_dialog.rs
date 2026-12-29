@@ -4,11 +4,21 @@
 use super::*;
 
 thread_local! {
+    static LIFECYCLE: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    static WATCHED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
     static EMITS: std::cell::RefCell<std::collections::HashMap<String, std::collections::HashSet<String>>> = Default::default();
 }
 
 pub(super) fn clear_emits() {
     EMITS.with(|m| m.borrow_mut().clear());
+    LIFECYCLE.with(|m| m.borrow_mut().clear());
+    WATCHED.with(|m| m.borrow_mut().clear());
+}
+pub(super) fn has_watches(name: &str) -> bool {
+    WATCHED.with(|m| m.borrow().contains(name))
+}
+pub(super) fn has_lifecycle(name: &str) -> bool {
+    LIFECYCLE.with(|m| m.borrow().contains(name))
 }
 pub(super) fn has_emits(name: &str) -> bool {
     EMITS.with(|m| m.borrow().contains_key(name))
@@ -23,6 +33,12 @@ pub(super) fn is_emit(name: &str, prop: &str) -> bool {
 
 impl RustGenerator {
     pub fn register_native_emits(decl: &auto_ui_dialect::ast::WidgetDecl) {
+        if decl.setup.is_some() || !decl.watch.is_empty() {
+            LIFECYCLE.with(|m| m.borrow_mut().insert(decl.name.to_string()));
+        }
+        if !decl.watch.is_empty() {
+            WATCHED.with(|m| m.borrow_mut().insert(decl.name.to_string()));
+        }
         let out: std::collections::HashSet<_> = decl
             .messages
             .iter()
@@ -107,6 +123,20 @@ impl RustGenerator {
                         else {"    __focus_request: Option<String>,\n    __focus_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,\n"});
         }
         s.push_str(&self.timers.state(init));
+        if widget.setup.is_some() {
+            s.push_str(if init {
+                "            __setup_done: false,\n"
+            } else {
+                "    __setup_done: bool,\n"
+            });
+        }
+        if !widget.watchers.is_empty() {
+            s.push_str(if init {
+                "            __watch_values: None, __watch_running: false,\n"
+            } else {
+                "    __watch_values: Option<Vec<serde_json::Value>>,\n    __watch_running: bool,\n"
+            });
+        }
         s
     }
     pub(super) fn desktop_sync(
@@ -114,12 +144,15 @@ impl RustGenerator {
         sig: &str,
         props: &[&crate::aura::AuraProp],
     ) -> String {
-        if !Self::native_package(&widget.name) {
+        if !Self::native_package(&widget.name) && widget.watchers.is_empty() {
             return String::new();
         }
         let mut out = format!("    fn __refresh_props(&mut self, {sig}) {{\n");
         for p in props {
             out.push_str(&format!("        self.{0} = {0};\n", p.name));
+        }
+        if !widget.watchers.is_empty() {
+            out.push_str("        self.__run_native_watches();\n");
         }
         out.push_str("    }\n");
         out
