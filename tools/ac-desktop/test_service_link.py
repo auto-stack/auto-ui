@@ -35,6 +35,22 @@ class Services(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(link.declared_routes(bad))
 
+    def test_closed_imports_keep_aliases_overloads_and_errors(self):
+        io = (link.HERE / "service_io.rs").read_text("utf8")
+        vals = (link.HERE / "service_values.rs").read_text("utf8")
+        source = link.closed_intrinsics(io, {"fs.read_text", "File.write_text"})
+        disabled = '        #[cfg(test)]\n        ("'
+        self.assertIn(disabled + 'http.get"', source)
+        self.assertNotIn(disabled + 'File.read_text"', source)
+        self.assertNotIn(disabled + 'File.write_text"', source)
+        self.assertIn('_ => return Err(format!("unsupported AC service call', source)
+        value = link.closed_intrinsics(vals, {"method.contains", "method.slice"})
+        self.assertIn(disabled + 'op.Neg"', value)
+        self.assertEqual(value.count('("method.contains", 2)'), 2)
+        self.assertNotIn(disabled + 'method.contains"', value)
+        self.assertNotIn(disabled + 'method.substr"', value)
+        self.assertEqual(link.closed_intrinsics("unfamiliar", {}), "unfamiliar")
+
     def test_abi_width_matches_machine_calls(self):
         symbols = link.symbols(self.verify())
         self.assertIn('binding!(ac_service_op_set_v2, "op.set", a, b, c, d);', symbols)

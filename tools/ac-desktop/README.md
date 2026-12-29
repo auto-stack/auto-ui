@@ -350,10 +350,11 @@ members need to enter the EXE. The archive is a build input only.
 Each root has its own state and projection cache. List accessors get
 bounded capacity hints from the previous image. Hints do not establish
 identity or equality. Each row is reread, with one checked retry for
-growth, before comparing the actual bytes. Multiple Store types must
-have disjoint static fields. Child aliases resolve by type within their
-module and dispatch to the owning root. Duplicate fields, mismatched
-declarations and missing event signatures fail generation.
+growth, before comparing the actual bytes. Several Stores may reuse a field name.
+The static package must qualify shared names by type. Child aliases
+resolve by type within their module and dispatch to the owning root.
+Duplicate fields within a type, mismatched declarations, ambiguous
+unqualified access and missing event signatures fail generation.
 
 Set `AC_SERDE_JSON_RLIB` to the absolute path of the SDK's serde_json rlib
 to compile and run the native list accessor tests on x64 Windows.
@@ -368,3 +369,11 @@ compiler keeps the complete module set. Do not derive the set from a
 benchmark trace. The static ABI also supports checked record arguments
 and serialized record state. See the native code generation semantics
 in docs/specs/runtime/native-codegen-semantics.md.
+
+For a smaller host use `independent.py --compact-host` with the same
+build inputs. It uses Rust `opt-level=z` and a single codegen unit for
+the host, which may increase compile time. Default builds retain
+`opt-level=s` and eight units. Neither choice changes the AC backend.
+Service builds keep intrinsic arms required by the verified imports.
+An unrecognized pattern stays in the binary. Nested service arguments
+borrow caller slots until modified. Writes and checks remain synchronous.

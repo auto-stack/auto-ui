@@ -151,6 +151,13 @@ def archive_objects(out, package):
     return ['-Clink-arg=' + str(lib), *args[count:]]
 
 
+def host_profile(compact):
+    # These settings affect only the Rust desktop adapter. The AC object
+    # archive, service object and precompiled SDK stay byte-identical.
+    return ['-Copt-level=z', '-Cstrip=symbols', '-Ccodegen-units=1'] if compact else [
+        '-Copt-level=s', '-Cstrip=symbols', '-Ccodegen-units=8']
+
+
 def flags(opts):
     deps = opts.sdk / 'deps'
     args = ['rustc', '--edition=2021', '--crate-name', 'auto_' + opts.app,
@@ -163,7 +170,7 @@ def flags(opts):
         (libs[name],) = deps.glob('lib' + name + '-*.rlib')
     for name, path in libs.items():
         args.extend(['--extern', name + '=' + str(path.resolve(strict=True))])
-    args += ['-Clinker=rust-lld.exe', '-Copt-level=s', '-Cstrip=symbols', '-Ccodegen-units=8',
+    args += ['-Clinker=rust-lld.exe', *host_profile(getattr(opts, 'compact_host', False)),
              '-Cembed-bitcode=no', '-Clink-arg=/STACK:268435456', '-Clink-arg=/DEBUG:NONE',
              '-Clink-arg=/OPT:REF', '-Clink-arg=/OPT:ICF', '-Clink-arg=/SUBSYSTEM:WINDOWS',
              '-Clink-arg=/ENTRY:mainCRTStartup', '-Clink-arg=' + str(opts.resource)]
@@ -251,6 +258,7 @@ def build(opts):
     run('link', flags(opts) + archived + extra[1:] + [code, '-o', exe])
     times['total'] = time.perf_counter() - started
     report = dict(app=opts.app, version=version, profile='release', inputs=inputs,
+                  host_flags=host_profile(getattr(opts, 'compact_host', False)),
                   seconds=times, sha256=service_link.digest(exe), bytes=exe.stat().st_size)
     (out / 'build.json').write_text(json.dumps(report, indent=2), 'utf8')
     print(exe, times)
@@ -263,4 +271,6 @@ if __name__ == '__main__':
     for opt in ('workspace', 'ac-native', 'ac-services', 'ac-surface', 'support',
                 'sdk', 'runtime', 'host', 'autodown', 'resource', 'out'):
         parser.add_argument('--' + opt, type=lambda x: Path(x).resolve(), required=True)
+    parser.add_argument('--compact-host', action='store_true',
+                        help='optimize Rust host glue for size with a single codegen unit')
     build(parser.parse_args())
