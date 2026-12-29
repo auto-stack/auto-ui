@@ -52,7 +52,7 @@ pub fn eval(key: &str, values: &mut [Value], ids: &[u32]) -> Result<Value, Strin
         return Err(format!("{key}: invalid frame slot"));
     }
     if ids.is_empty() {
-        return crate::service_io::invoke(key, &[]);
+        return crate::service_io::invoke_refs(key, &[]);
     }
     let a = ids[0] as usize;
     let b = ids.get(1).copied().unwrap_or(ids[0]) as usize;
@@ -183,12 +183,18 @@ pub fn eval(key: &str, values: &mut [Value], ids: &[u32]) -> Result<Value, Strin
             }
         }
         _ => {
-            return crate::service_io::invoke(
-                key,
-                &ids.iter()
-                    .map(|&i| values[i as usize].clone())
-                    .collect::<Vec<_>>(),
-            )
+            // Materialize references only. Indices are checked above and
+            // can alias or occur in any order. All current service calls
+            // fit the inline array, including the five-slot forms.
+            let mut args = [&Value::Null; 5];
+            if ids.len() > args.len() {
+                let refs: Vec<_> = ids.iter().map(|&i| &values[i as usize]).collect();
+                return crate::service_io::invoke_refs(key, &refs);
+            }
+            for (arg, &i) in args.iter_mut().zip(ids) {
+                *arg = &values[i as usize];
+            }
+            return crate::service_io::invoke_refs(key, &args[..ids.len()]);
         }
     })
 }
@@ -197,6 +203,17 @@ pub fn eval(key: &str, values: &mut [Value], ids: &[u32]) -> Result<Value, Strin
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn intrinsic_arguments_can_alias_without_moving_values() {
+        let mut frame = [json!("title"), Value::Null, json!({"title": ["中文", 1]})];
+        let before = frame.clone();
+        let output = eval("json.get", &mut frame, &[2, 0]).unwrap();
+        assert_eq!(output, json!(["中文", 1]));
+        assert!(eval("json.get", &mut frame, &[2, 2]).is_err());
+        assert!(eval("json.get", &mut frame, &[2, 3]).is_err());
+        assert_eq!(frame, before);
+    }
 
     #[test]
     fn unicode_byte_and_scalar_indices_do_not_mix() {
