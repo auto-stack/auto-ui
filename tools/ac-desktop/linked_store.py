@@ -138,9 +138,15 @@ def assemble(doc, out, package, host=None):
     front = doc["native_front"] if host is None else None
     if front is not None:
         host = front["store"]
-    if host.count(store_open) != 1:
-        raise ValueError("ambiguous native Store")
-    fields = host.split(store_open)[1].split("\n}")[0]
+    if store is None:
+        if (front is None or host is not None or front["snapshot"] is not None
+                or doc["stores"] or any(name.startswith("St_") for name in handlers)):
+            raise ValueError("unexpected Store or handler for a local model")
+        fields = ""
+    else:
+        if host.count(store_open) != 1:
+            raise ValueError("ambiguous native Store")
+        fields = host.split(store_open)[1].split("\n}")[0]
     field_names, mirrors = store_projection(fields, face["fields"], package["cells"])
     bindings = {f"st_{name}":f"store.{name}" for name in field_names}
     bindings.update({name:name for name in face["fields"]})
@@ -186,6 +192,9 @@ impl App {
         snapshot = front["snapshot"]
     else:
         pre, children, helpers, snapshot = split_legacy(host, store)
+    if store is None:
+        (out/"root.rs").write_text(component, encoding="utf8")
+        return component + "\n" + children + helpers
     owner, attach, forwarding = child_bridge(
         store, host, pre + root["rust"] + children + helpers, handlers, child_fields)
     if owner:

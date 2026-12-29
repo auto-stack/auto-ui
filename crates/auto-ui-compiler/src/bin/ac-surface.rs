@@ -125,10 +125,11 @@ fn run() -> Result<(), String> {
         if store_root.is_none() || env::var("AC_LINK_STATIC").as_deref() != Ok("1") {
             return Err("AC_HOST_FRONT requires a linked static root".into());
         }
-        let [store] = stores.as_slice() else {
-            return Err("native linked front expects exactly one Store".into());
+        store_schema = match stores.as_slice() {
+            [] => None,
+            [store] => Some(generator.static_store_declaration(store)?),
+            _ => return Err("native linked front expects at most one Store".into()),
         };
-        store_schema = Some(generator.static_store_declaration(store)?);
         helpers.push_str(front::AT_BUILTIN_METHOD_SHIMS);
         // Local helpers remain private to the authored module. Prefix only
         // collisions; a single public definition keeps the imported name.
@@ -335,11 +336,12 @@ fn run() -> Result<(), String> {
     }
     let mut manifest = json!({"abi":"auto.ui.surface/1","inputs":inputs,"widgets":widgets,
         "stores":stores.iter().map(|s|s.name.to_string()).collect::<Vec<_>>()});
-    if let Some((store, snapshot)) = store_schema {
+    if native {
         let root = &widgets[store_root.as_deref().unwrap()]["static_root"];
-        if root["store"].as_str() != Some(stores[0].name.as_str()) {
+        if root["store"].as_str() != stores.first().map(|s| s.name.as_str()) {
             return Err("root and projected Store disagree".into());
         }
+        let (store, snapshot) = store_schema.unzip();
         let mut code = format!("{}\n{children}\n{helpers}", root["rust"].as_str().ok_or("missing linked root")?);
         let boundary = code.len();
         editor_ops::append_required_runtime(&mut code, &editor_imports);
