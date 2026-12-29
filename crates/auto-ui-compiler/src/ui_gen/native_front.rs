@@ -36,7 +36,12 @@ impl RustGenerator {
         self.prepare_surface(&widget).map_err(|e| e.to_string())?;
         let mut schema = self.generate_msg_enum(&widget).map_err(|e| e.to_string())?;
         schema.push_str(&self.generate_struct(&widget));
-        let snapshot = self.generate_state_snapshot(&widget);
+        let mut snapshot = self.generate_state_snapshot(&widget);
+        if snapshot.is_empty() {
+            // The projected Store is a DTO, so it does not inherit the
+            // Component trait default for Stores without any scalar fields.
+            snapshot.push_str("    fn state_snapshot(&self) -> std::collections::HashMap<String, auto_ui_runtime::ui::auto_val::Value> { Default::default() }\n");
+        }
         Ok((schema, snapshot))
     }
 }

@@ -89,6 +89,84 @@ widget App {
 }
 
 #[test]
+fn linked_setup_owns_one_checked_init_even_without_an_authored_handler() {
+    for init in ["", ".Init -> { .count = .count + 1 }"] {
+        let source = r#"
+store Notes { model { var ready bool = true } }
+widget App {
+    model {
+        var count int = 0
+        var copy int = 0
+    }
+    setup {
+        let seed = 6
+        .count = seed + 1
+    }
+    on {
+        // INIT
+        .Raise -> { .count = .count + 1 }
+    }
+    watch {
+        .count.immediate -> { .copy = .count + 2 }
+    }
+    view { text "watch" }
+}
+"#.replace("// INIT", init);
+        let (mut gen, app) = parse_fixture(&source);
+        let root = gen.ac_linked_root(&app).unwrap();
+        let events = root["events"].as_array().unwrap();
+        assert_eq!(events.iter().filter(|e| **e == "Init").count(), 1);
+        assert!(events.iter().any(|e| e == "AcWatch0"));
+        let code = root["rust"].as_str().unwrap();
+        assert!(code.contains("borrow_mut().on(\"AcWatch0\", &[])"));
+        assert!(!code.contains("let seed"));
+        assert!(!code.contains("self.copy ="));
+        assert!(!code.contains("borrow_mut().on(\"Init\""));
+    }
+}
+
+#[test]
+fn native_children_observe_changed_props_after_setup() {
+    let (mut gen, app) = parse_fixture(r#"
+store Notes { msg { Ping } }
+widget Child(value: int) {
+    model { var last int = 0 }
+    setup { .last = .value }
+    watch { .value -> { .last = .value + 1 } }
+    view { text "child" }
+}
+widget App {
+    model { var value int = 2 }
+    on { .Raise -> { .value = .value + 1 } }
+    view { Child { value: .value } }
+}
+"#);
+    let root = gen.ac_linked_root(&app).unwrap();
+    let code = root["rust"].as_str().unwrap();
+    assert!(code.contains("child: Child::__native_placeholder()"));
+    assert!(code.contains("self.child.__refresh_props("));
+    let attach = code.find("self.child.store = self.store.clone();").unwrap();
+    assert!(attach < code.find("self.child.__init_after_sync();").unwrap());
+}
+
+#[test]
+fn invalid_watch_sources_and_vue_refs_are_refused() {
+    let (mut gen, mut app) = parse_fixture(r#"
+store Notes { msg { Ping } }
+widget App {
+    model { var count int = 1 }
+    setup { let initial = 2 }
+    watch { .count -> { .count = 3 } }
+    view { text "test" }
+}
+"#);
+    app.watchers[0].sources = vec!["missing".into()];
+    assert!(gen.ac_linked_root(&app).unwrap_err().contains("missing"));
+    app.setup.as_mut().unwrap().ref_annotations.push(("session".into(), vec!["ready".into()]));
+    assert!(gen.ac_linked_root(&app).unwrap_err().contains("vue-render"));
+}
+
+#[test]
 fn keyed_editor_notifications_resolve_empty_markers_only() {
     let (mut gen, app) = parse_fixture(
         r#"

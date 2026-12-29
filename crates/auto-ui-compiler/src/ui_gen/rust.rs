@@ -447,7 +447,7 @@ pub struct BareFnSig {
     pub ret_rust_type: String,
     /// 形参 kind 序列（与位置实参对位）。
     pub param_kinds: Vec<String>,
-    /// bare List 返回的元素形状（None = 非记录列表/不可推）。
+    /// Field kinds for a returned object literal or a returned list's elements.
     pub list_elem_shape: Option<std::collections::HashMap<String, String>>,
     /// PLAN-052：str 形参的 Rust ABI——true = owned String（项目内模块 fn
     /// 经 generate_module_fn_rust 声明型直译），调用点传 String 原形；
@@ -1092,9 +1092,6 @@ impl RustGenerator {
             .map_or(false, |ty| ty == "serde_json::Value")
     }
 
-    /// PLAN-039 T-13（批次 E，E-D2）：记录字面量的子字段形状——默认值
-    /// 字面量推型（Int/I64→int、Bool→bool、其余含 Str→str 容错）。
-    /// 非记录字面量返回 None。
     fn computed_reference(expr: &auto_ui_dialect::ir::Expr) -> Option<&str> {
         use auto_ui_dialect::ir::Expr;
         match expr {
@@ -1106,6 +1103,7 @@ impl RustGenerator {
         }
     }
 
+    /// Field kinds from a literal object, when statically known.
     fn object_literal_shape(
         &self,
         expr: &auto_ui_dialect::ir::Expr,
@@ -1888,15 +1886,9 @@ fn collect_local_elems(
             }
         }
 
-        // Plan 436 T1(决策 1-A):setup 前导槽是 a2vue 语义(script setup
-        // 顶层,每组件实例同步执行、先于首渲染);Rust 目标的 Elm 架构
-        // (struct + new + on/view)尚无每实例 setup 槽位——显式报错止血,
-        // 不再静默丢弃(PLAN-037 T7 哲学,同 use.web 门控先例)。1-B 生成
-        // (new() 后、首次 view() 前注入)需将 setup 绑定接入 struct 字段
-        // 与视图/处理器的标识符解析,面较大,留待需要时立项。
-        if widget.setup.is_some() {
+        if widget.setup.as_ref().is_some_and(|setup| !setup.ref_annotations.is_empty()) {
             return Err(GenError::UnsupportedStmt(format!(
-                "widget `{}` declares a `setup {{}}` block; setup is vue-render only for now — the Rust target has no per-instance setup slot yet (Plan 436 决策 1-A)",
+                "widget {} setup refs require vue-render; native setup supports synchronous locals and model writes",
                 widget.name
             )));
         }
@@ -2276,6 +2268,13 @@ fn collect_local_elems(
         // Reserve names after explicit and inferred parent messages are complete.
         self.ensure_child_store_aliases(widget);
         self.assign_repeated_child_names();
+        for (child, site) in self.child_instances() {
+            if ac_dialog::has_lifecycle(child) && !self.is_persistent_child(child, site) {
+                return Err(GenError::UnsupportedStmt(format!(
+                    "setup/watch requires a persistent child instance for {child}"
+                )));
+            }
+        }
         self.timers = self.timer_schedule(widget)?;
         Ok(code)
     }
@@ -2294,7 +2293,11 @@ fn collect_local_elems(
         code.push('\n');
 
         // Constructor
-        code.push_str(&self.generate_constructor(widget));
+        let constructor = self.generate_constructor(widget);
+        if widget.setup.is_some() && constructor.contains("/* unhandled stmt */") {
+            return Err(GenError::UnsupportedStmt(format!("unsupported setup statement in {}", widget.name)));
+        }
+        code.push_str(&constructor);
         code.push('\n');
 
         // Pre-scan view tree for input event→field mappings
@@ -2310,6 +2313,7 @@ fn collect_local_elems(
         }
 
         code.push_str(&Self::desktop_module(widget));
+        code.push_str(&self.native_watches(widget, false)?);
         // NOTE: API function stubs are generated at the file level in rust_ui.rs,
         // not per-widget, to avoid duplicate definitions.
 
@@ -2691,6 +2695,10 @@ fn collect_local_elems(
                         code.push_str(&format!(
                             "            {field}: {child_name}::__new_uninit(),\n"
                         ));
+                    } else if ac_dialog::has_lifecycle(child_name) && !own_names.contains(&field) {
+                        code.push_str(&format!(
+                            "            {field}: {child_name}::__native_placeholder(),\n"
+                        ));
                     } else if !own_names.contains(&field) {
                         code.push_str(&format!(
                             "            {}: {}::default(),\n",
@@ -2790,7 +2798,28 @@ fn collect_local_elems(
             code.push_str("        }\n");
             code.push_str("    }\n");
             code.push_str("    #[allow(dead_code)]\n");
+            if widget.setup.is_some() || !widget.watchers.is_empty() {
+                let args = vec!["Default::default()"; non_msg_props.len()].join(", ");
+                code.push_str(&format!(
+                    "    pub fn __native_placeholder() -> Self {{ Self::__new_uninit({args}) }}\n"
+                ));
+            }
+            if let Some(setup) = &widget.setup {
+                if !project_ac {
+                    let body = self.generate_handler_body(&LogicPayload::AstStmts(setup.body.stmts.clone()));
+                    code.push_str(&format!("    fn __native_setup(&mut self) {{\n        {body}\n    }}\n"));
+                }
+            }
             code.push_str("    pub fn __init_after_sync(&mut self) {\n");
+            if widget.setup.is_some() {
+                if project_ac {
+                    // The linked root already executed setup and any Init
+                    // body in one checked, non-replayed AC initialization.
+                    code.push_str("        self.__setup_done = true;\n");
+                } else {
+                    code.push_str("        if !self.__setup_done { self.__setup_done = true; self.__native_setup(); }\n");
+                }
+            }
             let msg_name = self.current_msg_name();
             if sync_init {
                 code.push_str(&format!("        self.on({}::Init);\n", msg_name));
@@ -2798,6 +2827,9 @@ fn collect_local_elems(
                 code.push_str("        self.__ac_sync();\n");
             }
             if !self.has_init {
+                if !widget.watchers.is_empty() {
+                    code.push_str("        self.__run_native_watches();\n");
+                }
                 if let Some(register) = Self::action_registration(widget) {
                     code.push_str(&register);
                 }
@@ -2811,7 +2843,7 @@ fn collect_local_elems(
                     if self.static_route_child(child_name) {
                         continue;
                     }
-                    let stmt = format!("self.{} = {}::new({});", field, child_name, constructor_args);
+                    let stmt = self.activate_child(child_name, &field, constructor_args);
                     if let Some(collection) = first_indexed_collection(constructor_args) {
                         code.push_str(&format!(
                             "        if !{}.is_empty() {{\n            {}\n        }}\n",
@@ -3948,6 +3980,10 @@ fn collect_local_elems(
         if !is_store_itself && has_keyed_persistent {
             code.push_str("        self.__sync_keyed_children();\n");
         }
+        if !widget.watchers.is_empty() {
+            code.push_str("        self.__run_native_watches();\n");
+        }
+        self.refresh_watch_children(&mut code);
 
         code.push_str("    }\n");
 
@@ -22519,10 +22555,9 @@ widget App {
         assert!(code.contains("(80u32, AppMsg::SearchStep)"), "{code}");
     }
 
-    /// Plan 436 T1(决策 1-A):带 setup 前导槽的 widget 在 Rust 目标显式
-    /// 报错(PLAN-037 T7 哲学),不再静默丢弃 setup 语义。
+    /// Vue ref annotations cannot be silently discarded by a native target.
     #[test]
-    fn test_setup_block_rejected_on_rust_target() {
+    fn test_setup_refs_rejected_on_rust_target() {
         let widget = AuraWidget {
             design: Vec::new(),
             named_views: Vec::new(),
@@ -22552,7 +22587,7 @@ widget App {
                     has_new_line: false,
                     source_lines: vec![],
                 },
-                ref_annotations: vec![],
+                ref_annotations: vec![("session".into(), vec!["ready".into()])],
             }),
         };
         let mut gen = RustGenerator::new();
@@ -28236,6 +28271,8 @@ mod ac_linked;
 mod ac_store;
 #[path = "native_front.rs"]
 pub mod native_front;
+#[path = "native_lifecycle.rs"]
+mod native_lifecycle;
 
 #[path = "editor_ops.rs"]
 pub mod editor_ops;
