@@ -71,7 +71,7 @@ impl RustGenerator {
 }
 
 // Exhaustive so that additions to AuraNode must also be considered by AC.
-fn inventory(
+pub(super) fn inventory(
     node: &AuraNode,
     counts: &mut BTreeMap<String, usize>,
     deps: &mut BTreeMap<String, usize>,
@@ -128,7 +128,8 @@ impl RustGenerator {
     // Some renderer branches lower textual conditions instead of IR dots.
     // Restrict conversion to the actual owner's computed names. Do not touch
     // quoted strings, comments, names with a longer prefix, or explicit calls.
-    pub(super) fn resolve_ac_reads(&self, code: &str) -> String {
+    pub fn resolve_ac_reads(&self, code: &str) -> String {
+        let partitioned = self.partitioned;
         let mut out = String::with_capacity(code.len());
         let mut rest = code;
         let mut ident = false;
@@ -160,6 +161,31 @@ impl RustGenerator {
                 let len = tail
                     .find(|c: char| !c.is_alphanumeric() && c != '_')
                     .unwrap_or(tail.len());
+                if partitioned {
+                    // Text, interpolation and conditional nodes may carry
+                    // a flattened path, bypassing the Expr::Dot owner lookup.
+                    if let Some(path) = tail[len..].strip_prefix('.') {
+                        let end = path.find(|c: char| !c.is_alphanumeric() && c != '_')
+                            .unwrap_or(path.len());
+                        let prefix = &tail[..len];
+                        if end > 0 && !path[end..].trim_start().starts_with('(') {
+                            let field = &path[..end];
+                            let alias = if prefix == "store" {
+                                Some(self.store_field_base(field))
+                            } else {
+                                STORE_NAMES.with(|sn| sn.borrow().iter()
+                                    .find(|(_, ty)| ty.as_str() == prefix)
+                                    .map(|(alias, _)| format!("self.{alias}")))
+                            };
+                            if let Some(alias) = alias {
+                                out.push_str(&alias);
+                                rest = &tail[len..];
+                                ident = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if self.computed_names.contains(&tail[..len]) {
                     // Message arguments and simple view conditions are
                     // extracted as paths rather than Expr::Dot. Apply the
