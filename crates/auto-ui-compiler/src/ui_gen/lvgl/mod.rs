@@ -65,6 +65,13 @@ pub struct LvglOutput {
 pub struct LvglConfig {
     /// Override the header `#include "..."` emitted at the top of the `.c` file.
     pub header_include: Option<String>,
+    /// Optional custom LVGL font symbol prefix (e.g. `"lv_font_cjk"` -> `&lv_font_cjk_{14,16,24,32}`).
+    /// When `None`, defaults to built-in `lv_font_montserrat`.
+    pub font_prefix: Option<String>,
+    /// Auto-attach a shared bottom-docked `lv_keyboard` to every `input`/`textarea` on focus.
+    pub enable_keyboard: bool,
+    /// Emit smooth freestanding `lv_anim_t` fade+slide transitions when conditional views/modals reveal.
+    pub enable_animations: bool,
 }
 
 /// AURA -> LVGL v9 C11 generator.
@@ -85,7 +92,7 @@ impl LvglGenerator {
 
     /// Generate a clean header/source pair (`<prefix>_gen.h` and `<prefix>_gen.c`).
     pub fn generate_split(&mut self, widget: &AuraWidget) -> GenResult<LvglOutput> {
-        let ctx = WidgetLowerer::lower(widget)?;
+        let ctx = WidgetLowerer::lower(widget, &self.config)?;
         let prefix = to_lower_snake(&widget.name);
         let header_name = self
             .config
@@ -112,7 +119,7 @@ impl Default for LvglGenerator {
 
 impl BackendGenerator for LvglGenerator {
     fn generate(&mut self, widget: &AuraWidget) -> GenResult<String> {
-        let ctx = WidgetLowerer::lower(widget)?;
+        let ctx = WidgetLowerer::lower(widget, &self.config)?;
         let mut combined = String::new();
         combined.push_str(&ctx.emit_header());
         combined.push('\n');
@@ -233,10 +240,16 @@ struct WidgetLowerer {
     uses_math_abs: bool,
     uses_parse_float: bool,
     uses_fmt_float: bool,
+    /// Production UI feature flags from LvglConfig.
+    font_prefix: Option<String>,
+    enable_keyboard: bool,
+    enable_animations: bool,
+    uses_vkbd: bool,
+    uses_anim_reveal: bool,
 }
 
 impl WidgetLowerer {
-    fn lower(widget: &AuraWidget) -> GenResult<Self> {
+    fn lower(widget: &AuraWidget, config: &LvglConfig) -> GenResult<Self> {
         let struct_name = c_ident(&widget.name);
         let prefix = to_lower_snake(&widget.name);
         let upper_prefix = to_upper_snake(&widget.name);
@@ -422,6 +435,11 @@ impl WidgetLowerer {
             uses_math_abs: false,
             uses_parse_float: false,
             uses_fmt_float: false,
+            font_prefix: config.font_prefix.clone(),
+            enable_keyboard: config.enable_keyboard,
+            enable_animations: config.enable_animations,
+            uses_vkbd: false,
+            uses_anim_reveal: false,
         };
 
         lowerer.lower_root(&widget.view_tree)?;
@@ -877,6 +895,12 @@ impl WidgetLowerer {
             "lv_obj_set_style_bg_opa(ui->{}, LV_OPA_COVER, 0);",
             root_handle
         ));
+        if let Some(ref fp) = self.font_prefix {
+            self.init_lines.push(format!(
+                "lv_obj_set_style_text_font(ui->{}, &{}_16, 0);",
+                root_handle, fp
+            ));
+        }
         // If widget uses design theme tokens, make the root screen itself react to bg-background + text-foreground.
         if self.has_design_theme {
             let root_obj = format!("ui->{}", root_handle);
@@ -965,7 +989,15 @@ impl WidgetLowerer {
                     let obj = format!("ui->{}", handle);
                     let mut lines = Vec::new();
                     lines.push(format!("if ({}) {{", cond_c));
-                    lines.push(format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", obj));
+                    if self.enable_animations {
+                        self.uses_anim_reveal = true;
+                        lines.push(format!(
+                            "    if (lv_obj_has_flag({}, LV_OBJ_FLAG_HIDDEN)) {{ lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN); {}_anim_reveal({}, ui->dirty_applies); }}",
+                            obj, obj, self.prefix, obj
+                        ));
+                    } else {
+                        lines.push(format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", obj));
+                    }
                     lines.push("} else {".to_string());
                     lines.push(format!("    lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", obj));
                     lines.push("}".to_string());
@@ -980,7 +1012,15 @@ impl WidgetLowerer {
                         let obj = format!("ui->{}", handle);
                         let mut lines = Vec::new();
                         lines.push(format!("if (!({})) {{", cond_c));
-                        lines.push(format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", obj));
+                        if self.enable_animations {
+                            self.uses_anim_reveal = true;
+                            lines.push(format!(
+                                "    if (lv_obj_has_flag({}, LV_OBJ_FLAG_HIDDEN)) {{ lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN); {}_anim_reveal({}, ui->dirty_applies); }}",
+                                obj, obj, self.prefix, obj
+                            ));
+                        } else {
+                            lines.push(format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", obj));
+                        }
                         lines.push("} else {".to_string());
                         lines.push(format!("    lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", obj));
                         lines.push("}".to_string());
@@ -1496,6 +1536,17 @@ impl WidgetLowerer {
                     ));
                     self.init_lines
                         .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                }
+                if self.enable_keyboard {
+                    self.uses_vkbd = true;
+                    self.init_lines.push("#if LV_USE_KEYBOARD".to_string());
+                    self.init_lines.push(format!(
+                        "lv_obj_add_event_cb({}, {}_on_ta_focus, LV_EVENT_FOCUSED, NULL);",
+                        obj, self.prefix
+                    ));
+                    self.init_lines
+                        .push(format!("lv_obj_set_user_data({}, ui);", obj));
+                    self.init_lines.push("#endif".to_string());
                 }
                 Ok(handle)
             }
@@ -2209,13 +2260,27 @@ impl WidgetLowerer {
                 {
                     let mut deps = BTreeSet::new();
                     let cond_c = self.eval_expr(open_expr, &mut deps);
-                    let lines = vec![
-                        format!("if ({}) {{", cond_c),
-                        format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", obj),
-                        "} else {".to_string(),
-                        format!("    lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", obj),
-                        "}".to_string(),
-                    ];
+                    let lines = if self.enable_animations {
+                        self.uses_anim_reveal = true;
+                        vec![
+                            format!("if ({}) {{", cond_c),
+                            format!(
+                                "    if (lv_obj_has_flag({}, LV_OBJ_FLAG_HIDDEN)) {{ lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN); {}_anim_reveal({}, ui->dirty_applies); }}",
+                                obj, obj, self.prefix, obj
+                            ),
+                            "} else {".to_string(),
+                            format!("    lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", obj),
+                            "}".to_string(),
+                        ]
+                    } else {
+                        vec![
+                            format!("if ({}) {{", cond_c),
+                            format!("    lv_obj_remove_flag({}, LV_OBJ_FLAG_HIDDEN);", obj),
+                            "} else {".to_string(),
+                            format!("    lv_obj_add_flag({}, LV_OBJ_FLAG_HIDDEN);", obj),
+                            "}".to_string(),
+                        ]
+                    };
                     if deps.is_empty() {
                         self.init_lines.extend(lines);
                     } else {
@@ -2865,6 +2930,12 @@ impl WidgetLowerer {
                         "lv_obj_set_style_bg_opa({}, LV_OPA_COVER, 0);",
                         obj
                     ));
+                    if let Some(ref fp) = self.font_prefix {
+                        self.init_lines.push(format!(
+                            "lv_obj_set_style_text_font({}, &{}_16, 0);",
+                            obj, fp
+                        ));
+                    }
                 }
 
                 match tag_l.as_str() {
@@ -3473,6 +3544,14 @@ impl WidgetLowerer {
         out.push_str("/* AUTO-GENERATED by a2lvgl (auto-ui-compiler M-05) -- DO NOT EDIT. */\n");
         out.push_str(&format!("#ifndef {}\n#define {}\n\n", guard, guard));
         out.push_str("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include \"lvgl.h\"\n\n");
+        if let Some(ref fp) = self.font_prefix {
+            if fp != "lv_font_montserrat" {
+                out.push_str(&format!("LV_FONT_DECLARE({}_14);\n", fp));
+                out.push_str(&format!("LV_FONT_DECLARE({}_16);\n", fp));
+                out.push_str(&format!("LV_FONT_DECLARE({}_24);\n", fp));
+                out.push_str(&format!("LV_FONT_DECLARE({}_32);\n\n", fp));
+            }
+        }
 
         // 1. Integer event enum.
         out.push_str("typedef enum {\n");
@@ -3551,6 +3630,9 @@ impl WidgetLowerer {
         }
         for t in &self.timers {
             out.push_str(&format!("    lv_timer_t *{};\n", t.handle));
+        }
+        if self.uses_vkbd {
+            out.push_str("#if LV_USE_KEYBOARD\n    lv_obj_t *vkbd;\n#endif\n");
         }
         out.push_str(&format!("}} {}Ui;\n\n", self.struct_name));
 
@@ -3951,7 +4033,61 @@ impl WidgetLowerer {
             out.push_str("    }\n}\n\n");
         }
 
-        // 1b. Native LVGL timer callbacks for `timer {}` / `tick_interval`.
+        // 1b. Optional smooth LVGL fade+slide reveal animation helper.
+        if self.uses_anim_reveal {
+            out.push_str(&format!(
+                "static void {}_anim_opa_cb(void *var, int32_t v)\n{{\n    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);\n}}\n\n",
+                self.prefix
+            ));
+            out.push_str(&format!(
+                "static void {}_anim_y_cb(void *var, int32_t v)\n{{\n    lv_obj_set_style_translate_y((lv_obj_t *)var, v, 0);\n}}\n\n",
+                self.prefix
+            ));
+            out.push_str(&format!(
+                "static void {}_anim_reveal(lv_obj_t *obj, uint32_t dirty_applies)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    if (!obj || dirty_applies <= 1u) { return; }\n");
+            out.push_str("    lv_anim_t a;\n");
+            out.push_str("    lv_anim_init(&a);\n");
+            out.push_str("    lv_anim_set_var(&a, obj);\n");
+            out.push_str("    lv_anim_set_duration(&a, 180u);\n");
+            out.push_str("    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);\n");
+            out.push_str("    lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);\n");
+            out.push_str(&format!("    lv_anim_set_exec_cb(&a, {}_anim_opa_cb);\n", self.prefix));
+            out.push_str("    lv_anim_start(&a);\n");
+            out.push_str("    lv_anim_set_values(&a, 14, 0);\n");
+            out.push_str(&format!("    lv_anim_set_exec_cb(&a, {}_anim_y_cb);\n", self.prefix));
+            out.push_str("    lv_anim_start(&a);\n}\n\n");
+        }
+
+        // 1c. Optional auto-popup touch virtual keyboard callbacks (`LV_USE_KEYBOARD`).
+        if self.uses_vkbd {
+            out.push_str("#if LV_USE_KEYBOARD\n");
+            out.push_str(&format!(
+                "static void {}_on_ta_focus(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *ta = lv_event_get_target_obj(e);\n");
+            out.push_str(&format!(
+                "    {}Ui *ui = ({}Ui *)lv_obj_get_user_data(ta);\n",
+                self.struct_name, self.struct_name
+            ));
+            out.push_str("    if (!ui || !ui->vkbd) { return; }\n");
+            out.push_str("    lv_keyboard_set_textarea(ui->vkbd, ta);\n");
+            out.push_str("    lv_obj_remove_flag(ui->vkbd, LV_OBJ_FLAG_HIDDEN);\n");
+            out.push_str("    lv_obj_move_foreground(ui->vkbd);\n}\n\n");
+            out.push_str(&format!(
+                "static void {}_on_vkbd_close(lv_event_t *e)\n{{\n",
+                self.prefix
+            ));
+            out.push_str("    lv_obj_t *kb = lv_event_get_target_obj(e);\n");
+            out.push_str("    lv_keyboard_set_textarea(kb, NULL);\n");
+            out.push_str("    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);\n}\n");
+            out.push_str("#endif\n\n");
+        }
+
+        // 1d. Native LVGL timer callbacks for `timer {}` / `tick_interval`.
         for (idx, t) in self.timers.iter().enumerate() {
             out.push_str(&format!(
                 "static void {}_on_timer_{}(lv_timer_t *tmr)\n{{\n",
@@ -4103,6 +4239,22 @@ impl WidgetLowerer {
                 t.handle, self.prefix, idx, t.every_ms
             ));
         }
+        if self.uses_vkbd {
+            out.push_str("#if LV_USE_KEYBOARD\n");
+            out.push_str("    ui->vkbd = lv_keyboard_create(lv_layer_top());\n");
+            out.push_str("    lv_obj_set_size(ui->vkbd, LV_PCT(100), 260);\n");
+            out.push_str("    lv_obj_align(ui->vkbd, LV_ALIGN_BOTTOM_MID, 0, 0);\n");
+            out.push_str("    lv_obj_add_flag(ui->vkbd, LV_OBJ_FLAG_HIDDEN);\n");
+            out.push_str(&format!(
+                "    lv_obj_add_event_cb(ui->vkbd, {}_on_vkbd_close, LV_EVENT_READY, ui);\n",
+                self.prefix
+            ));
+            out.push_str(&format!(
+                "    lv_obj_add_event_cb(ui->vkbd, {}_on_vkbd_close, LV_EVENT_CANCEL, ui);\n",
+                self.prefix
+            ));
+            out.push_str("#endif\n");
+        }
         out.push_str("}\n\n");
 
         // 3b. `<prefix>_init_self`
@@ -4135,6 +4287,11 @@ impl WidgetLowerer {
                 "    if (ui && ui->{0}) {{ lv_timer_delete(ui->{0}); ui->{0} = NULL; }}\n",
                 t.handle
             ));
+        }
+        if self.uses_vkbd {
+            out.push_str("#if LV_USE_KEYBOARD\n");
+            out.push_str("    if (ui && ui->vkbd) { lv_obj_delete(ui->vkbd); ui->vkbd = NULL; }\n");
+            out.push_str("#endif\n");
         }
         out.push_str("}\n\n");
 
@@ -4189,6 +4346,11 @@ impl WidgetLowerer {
         out.push_str("    lv_obj_update_layout(lv_screen_active());\n");
         out.push_str("    return mask;\n");
         out.push_str("}\n");
+        if let Some(ref fp) = self.font_prefix {
+            if fp != "lv_font_montserrat" {
+                return out.replace("&lv_font_montserrat_", &format!("&{}_", fp));
+            }
+        }
         out
     }
 }

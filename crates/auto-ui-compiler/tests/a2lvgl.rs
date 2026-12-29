@@ -197,6 +197,7 @@ widget Tab5App {
         src,
         LvglConfig {
             header_include: Some("tab5_ui_gen.h".to_string()),
+            ..Default::default()
         },
     )
     .expect("Tab5App a2lvgl compile");
@@ -236,6 +237,7 @@ widget Tab5App {
         src,
         LvglConfig {
             header_include: Some("tab5_ui_gen.h".to_string()),
+            ..Default::default()
         },
     )
     .expect("Tab5App second compile");
@@ -600,4 +602,58 @@ fn official_examples_001_through_008_compile_directly_via_a2lvgl() {
             demo
         );
     }
+}
+
+#[test]
+fn cjk_font_prefix_virtual_keyboard_and_animations() {
+    let src = r##"
+widget Tab5Chinese {
+    msg { TogglePanel, SaveNote(str) }
+    model {
+        var show_panel bool = false
+        var note str = "你好 Tab5"
+    }
+    view {
+        screen {
+            id: "root_scr"
+            col {
+                text "系统设置" { style: "text-2xl font-bold" }
+                if .show_panel {
+                    textarea (id: "ta_note", value: .note, placeholder: "点击输入笔记...") {
+                        style: "w-full h-[140px]"
+                        onchange: .SaveNote
+                    }
+                }
+                button "切换面板" { onclick: .TogglePanel }
+            }
+        }
+    }
+    on {
+        .TogglePanel -> { .show_panel = !.show_panel }
+    }
+}
+"##;
+    let cfg = LvglConfig {
+        header_include: Some("tab5_cn.h".to_string()),
+        font_prefix: Some("lv_font_cjk".to_string()),
+        enable_keyboard: true,
+        enable_animations: true,
+    };
+    let out = transpile_lvgl_split_aura(src, cfg).expect("Tab5Chinese compile");
+    // Custom CJK font declarations & bindings
+    assert!(out.header.contains("LV_FONT_DECLARE(lv_font_cjk_14);"));
+    assert!(out.header.contains("LV_FONT_DECLARE(lv_font_cjk_24);"));
+    assert!(out.source.contains("&lv_font_cjk_16"));
+    assert!(out.source.contains("&lv_font_cjk_24"));
+    assert!(!out.source.contains("&lv_font_montserrat_"));
+    // Chinese UTF-8 preserved verbatim
+    assert!(out.source.contains("\"系统设置\""));
+    assert!(out.source.contains("\"你好 Tab5\""));
+    // Auto-popup virtual keyboard
+    assert!(out.header.contains("lv_obj_t *vkbd;"));
+    assert!(out.source.contains("lv_keyboard_create(lv_layer_top())"));
+    assert!(out.source.contains("lv_keyboard_set_textarea(ui->vkbd, ta)"));
+    // Smooth lv_anim_t reveal transition
+    assert!(out.source.contains("tab5_chinese_anim_reveal("));
+    assert!(out.source.contains("lv_anim_set_path_cb(&a, lv_anim_path_ease_out)"));
 }

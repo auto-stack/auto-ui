@@ -1,7 +1,8 @@
 //! Standalone `a2lvgl` CLI: compiles an AutoUI `.at` widget into freestanding LVGL v9 `.h` + `.c`.
 //!
 //! Usage:
-//!   a2lvgl <input.at> <out_dir> [--header <header_name.h>] [--source <source_name.c>]
+//!   a2lvgl <input.at> <out_dir> [--header <name.h>] [--source <name.c>]
+//!          [--font-prefix <lv_font_cjk>] [--keyboard] [--anim]
 
 use auto_ui_compiler::ui_gen::{transpile_lvgl_file_split_aura, LvglConfig};
 use std::path::PathBuf;
@@ -10,7 +11,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
         eprintln!(
-            "usage: a2lvgl <input.at> <out_dir> [--header <name.h>] [--source <name.c>]"
+            "usage: a2lvgl <input.at> <out_dir> [--header <name.h>] [--source <name.c>] [--font-prefix <prefix>] [--keyboard] [--anim]"
         );
         std::process::exit(2);
     }
@@ -18,6 +19,9 @@ fn main() {
     let out_dir = PathBuf::from(&args[1]);
     let mut header_override: Option<String> = None;
     let mut source_override: Option<String> = None;
+    let mut font_prefix: Option<String> = None;
+    let mut enable_keyboard = false;
+    let mut enable_animations = false;
 
     let mut i = 2;
     while i < args.len() {
@@ -30,6 +34,18 @@ fn main() {
                 source_override = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--font-prefix" if i + 1 < args.len() => {
+                font_prefix = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--keyboard" => {
+                enable_keyboard = true;
+                i += 1;
+            }
+            "--anim" => {
+                enable_animations = true;
+                i += 1;
+            }
             other => {
                 eprintln!("unknown argument: {}", other);
                 std::process::exit(2);
@@ -39,6 +55,9 @@ fn main() {
 
     let cfg = LvglConfig {
         header_include: header_override.clone(),
+        font_prefix,
+        enable_keyboard,
+        enable_animations,
     };
     let out = transpile_lvgl_file_split_aura(&input, cfg).unwrap_or_else(|e| {
         eprintln!("a2lvgl compilation failed for {}: {}", input.display(), e);

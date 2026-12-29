@@ -151,15 +151,49 @@ pub fn transpile_lvgl_split_aura(
     Err("No widget declaration found in source".to_string())
 }
 
+/// Recursively expand modular `// @include "relative/path.at"` directives so multi-app
+/// embedded UIs (like AutoOS Tab5 OS Shell) can split apps into separate `.at` files.
+fn expand_at_includes(path: &Path, depth: usize) -> Result<String, String> {
+    if depth > 8 {
+        return Err(format!("@include nesting too deep at {}", path.display()));
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("// @include ") {
+            let rel = rest.trim().trim_matches('"');
+            let inc_path = base_dir.join(rel);
+            let inc_body = expand_at_includes(&inc_path, depth + 1)?;
+            let indent_len = line.len() - line.trim_start().len();
+            let indent = &line[..indent_len];
+            for inc_line in inc_body.lines() {
+                if inc_line.trim().is_empty() {
+                    out.push('\n');
+                } else {
+                    out.push_str(indent);
+                    out.push_str(inc_line);
+                    out.push('\n');
+                }
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
 /// Transpile a `.at` file on disk into split LVGL v9 `.h` + `.c`, resolving
-/// `use stylekit.styles:` and sibling style recipe imports relative to the file's directory.
+/// `// @include "..."`, `use stylekit.styles:`, and sibling style recipe imports relative to the file's directory.
 pub fn transpile_lvgl_file_split_aura(
     input_path: impl AsRef<Path>,
     config: LvglConfig,
 ) -> Result<LvglOutput, String> {
     let path = input_path.as_ref();
-    let source = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let source = expand_at_includes(path, 0)?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let recipe_imports = crate::design_tokens::recipe::prepare_style_recipe_imports(base_dir, &source)
         .map_err(|e| format!("Failed to prepare style imports for {}: {}", path.display(), e))?;
