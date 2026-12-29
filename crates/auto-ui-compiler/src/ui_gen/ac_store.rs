@@ -10,6 +10,20 @@ impl RustGenerator {
     pub fn register_ac_child(&self, decl: &auto_ui_dialect::ast::WidgetDecl) {
         Self::register_native_emits(decl);
         let name = decl.name.to_string();
+        if let Some(routes) = &decl.routes {
+            for route in &routes.routes {
+                let page = &route.module;
+                STATIC_ROUTE_PAGES.with(|s| s.borrow_mut().insert(page.clone()));
+                // Registration order must not matter, even for pages
+                // whose only message is a link's synthetic __Navigate.
+                CHILD_MSG_TYPES.with(|m| {
+                    m.borrow_mut().insert(page.clone(), format!("{page}Msg"));
+                });
+            }
+        }
+        if decl.on.iter().flat_map(|on| &on.handlers).any(|h| h.pattern == ".Init") {
+            WIDGET_HAS_INIT.with(|s| s.borrow_mut().insert(name.clone()));
+        }
         WIDGET_PROP_DEFAULTS.with(|m| {
             m.borrow_mut().insert(
                 name.clone(),
@@ -35,7 +49,9 @@ impl RustGenerator {
             );
         });
         CHILD_MSG_TYPES.with(|m| {
-            let msg = if decl.messages.is_empty() && decl.on.is_none() {
+            let msg = if decl.messages.is_empty() && decl.on.is_none()
+                && !STATIC_ROUTE_PAGES.with(|s| s.borrow().contains(&name))
+            {
                 "()".into()
             } else {
                 format!("{name}Msg")

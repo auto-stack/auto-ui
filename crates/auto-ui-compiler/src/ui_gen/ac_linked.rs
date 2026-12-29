@@ -8,12 +8,18 @@ impl RustGenerator {
     pub fn ac_linked_root(&mut self, widget: &AuraWidget) -> Result<Value, String> {
         self.prepare_surface(widget).map_err(|e| e.to_string())?;
         let store = self.canonical_store_name().ok_or("expected a Store")?;
-        if widget.setup.is_some()
-            || !widget.watchers.is_empty()
-            || self.router_root
-            || self.router_page
-        {
+        if widget.setup.is_some() || !widget.watchers.is_empty() {
             return Err("unsupported static component lifecycle".into());
+        }
+        if self.router_page && !self.router_root {
+            return Err("static root navigation requires a routes block".into());
+        }
+        if let OutletRoute::Multi(routes) = &self.outlet_route {
+            for route in routes {
+                if WIDGET_PROP_ORDERS.with(|m| m.borrow().get(&route.module).is_some_and(|p| !p.is_empty())) {
+                    return Err(format!("route {} expects page props; use route parameters", route.path));
+                }
+            }
         }
         // The static root performs Init and all its in-process API calls
         // before the first projection. Only A2R needs a Rust boot task and
@@ -113,6 +119,28 @@ impl RustGenerator {
             }
         }
         code.push_str(&self.component_with_update(widget, &on));
+        if self.router_root {
+            code.push_str(&format!("impl {name} {{\n"));
+            code.push_str(
+                r#"    fn __ac_navigation(&mut self, queue: Vec<String>) {
+        // AC writes a flat stream: 'push', destination, or 'back'.
+        // Process in order, including navigation requested by Init.
+        let mut words = queue.into_iter();
+        while let Some(op) = words.next() {
+            match op.as_str() {
+                "push" => self.__apply_route(&words.next().expect("missing AC route destination")),
+                "back" => if let Some(path) = self.__route_history.pop() {
+                    self.__route.clear();
+                    self.__apply_route(&path);
+                },
+                other => panic!("invalid AC navigation request {other}"),
+            }
+        }
+    }
+}
+"#,
+            );
+        }
         if !widget.computed.is_empty() {
             code.push_str(&self.generate_computed_impl(widget));
         }
