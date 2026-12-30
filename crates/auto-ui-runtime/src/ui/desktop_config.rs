@@ -184,7 +184,7 @@ fn config_from_root(root: &Node) -> DesktopConfig {
         .collect();
     let mut cfg = DesktopConfig::default();
     if let Some(v) = f.get("dock_position") {
-        if v == "bottom" || v == "top" {
+        if matches!(v.as_str(), "bottom" | "top" | "left" | "right") {
             cfg.dock_position = v.clone();
         }
     }
@@ -345,7 +345,7 @@ pub fn load_from(
         }
         let mut cfg = DesktopConfig::default();
         if let Some(v) = reads[0].as_deref().map(str::trim) {
-            if v == "top" || v == "bottom" {
+            if matches!(v, "top" | "bottom" | "left" | "right") {
                 cfg.dock_position = v.to_string();
             }
         }
@@ -1346,9 +1346,11 @@ desktop {
     /// 坏值逐字段回退默认（坏位置档/坏布尔/坏透明档/纯逗号 pinned）。
     #[test]
     fn parse_bad_values_fall_back_to_defaults() {
-        let src = "desktop {\n    dock_position : \"left\"\n    dock_enabled : maybe\n    dock_pinned : \" , , \"\n    dark_theme : 1\n    transparency : \"extreme\"\n    notes_enabled : yes\n}\n";
+        let src = "desktop {\n    dock_position : \"diagonal\"\n    dock_enabled : maybe\n    dock_pinned : \" , , \"\n    dark_theme : 1\n    transparency : \"extreme\"\n    notes_enabled : yes\n}\n";
         let cfg = parse_config(src);
         assert_eq!(cfg, DesktopConfig::default());
+        assert_eq!(parse_config("desktop {\n    dock_position : \"left\"\n}\n").dock_position, "left");
+        assert_eq!(parse_config("desktop {\n    dock_position : \"right\"\n}\n").dock_position, "right");
     }
 
     /// 空文本/无块文本 = 全默认。

@@ -604,26 +604,43 @@ impl<C: Component> FrameSource for RqProjector<C> {
             canvas_scene_sig: std::mem::take(&mut self.canvas_scene_sig),
         };
         let root_style = NodeStyle::default();
-        let avail_w = (self.width - MARGIN * 2.0).max(0.0);
+        let root_node = node_style_of_view(&view);
+        // Full-bleed viewport roots (`w-screen h-screen` with explicit padding or `gap-0`,
+        // e.g. edge-docked taskbar shell & desktop surface) render 0px flush to all four
+        // viewport edges instead of inset by MARGIN=10, while bare `w-screen h-screen` app
+        // windows retain the default 10px content margin.
+        let edge_flush = matches!(
+            root_node.box_layout.width,
+            Some(crate::ui::style::SizeValue::Screen)
+        ) && matches!(
+            root_node.box_layout.height,
+            Some(crate::ui::style::SizeValue::Screen)
+        ) && (root_node.box_layout.padding_left.is_some()
+            || root_node.box_layout.padding_top.is_some()
+            || root_node.box_layout.gap == Some(0.0));
+        let root_margin = if edge_flush { 0.0 } else { MARGIN };
+        let avail_w = (self.width - root_margin * 2.0).max(0.0);
+        let avail_h = (self.height - root_margin * 2.0).max(0.0);
         let laid = layout_view_block(
             &mut ctx,
             std::slice::from_ref(&view),
-            MARGIN,
-            MARGIN,
+            root_margin,
+            root_margin,
             avail_w,
             Dir::Vertical,
             &root_style,
         );
-        // flex-col-reverse 根 + 满高声明（任务栏贴底的任务栏面）：首遍量出
-        // 内容高，撤产物后从底边重排——栏位于最终位置，它向上展开的弹层
-        // （关机确认、工作区）按真实锚点定几何。
-        let root_node = node_style_of_view(&view);
+        // flex-col-reverse 根 + 满高声明（任务栏贴底）：首遍量出内容高，撤产物后从底边重排。
+        // flex-row-reverse 根 + 满宽声明（任务栏贴右）：首遍量出内容宽，撤产物后从右边重排。
         let fills_h = matches!(
             root_node.box_layout.height,
             Some(crate::ui::style::SizeValue::Screen | crate::ui::style::SizeValue::Full)
         );
+        let fills_w = matches!(
+            root_node.box_layout.width,
+            Some(crate::ui::style::SizeValue::Screen | crate::ui::style::SizeValue::Full)
+        );
         if root_node.col_reverse && fills_h {
-            let avail_h = (self.height - MARGIN * 2.0).max(0.0);
             let dy = (avail_h - laid.size.1).max(0.0);
             if dy > 0.0 {
                 ctx.ops.clear();
@@ -638,8 +655,30 @@ impl<C: Component> FrameSource for RqProjector<C> {
                 layout_view_block(
                     &mut ctx,
                     std::slice::from_ref(&view),
-                    MARGIN,
-                    MARGIN + dy,
+                    root_margin,
+                    root_margin + dy,
+                    avail_w,
+                    Dir::Vertical,
+                    &root_style,
+                );
+            }
+        } else if root_node.row_reverse && fills_w {
+            let dx = (avail_w - laid.size.0).max(0.0);
+            if dx > 0.0 {
+                ctx.ops.clear();
+                ctx.hits.clear();
+                ctx.right_hits.clear();
+                ctx.overlays.clear();
+                ctx.popover_overlays.clear();
+                ctx.pending_bitmaps.clear();
+                ctx.input_slots = 0;
+                ctx.select_slots = 0;
+                ctx.canvas_slots = 0;
+                layout_view_block(
+                    &mut ctx,
+                    std::slice::from_ref(&view),
+                    root_margin + dx,
+                    root_margin,
                     avail_w,
                     Dir::Vertical,
                     &root_style,
@@ -648,7 +687,6 @@ impl<C: Component> FrameSource for RqProjector<C> {
         } else if root_node.justify_between && fills_h {
             if let View::Column { children, .. } = &view {
                 if children.len() >= 2 {
-                    let avail_h = (self.height - MARGIN * 2.0).max(0.0);
                     ctx.ops.clear();
                     ctx.hits.clear();
                     ctx.right_hits.clear();
@@ -661,8 +699,8 @@ impl<C: Component> FrameSource for RqProjector<C> {
                     let first = layout_view_block(
                         &mut ctx,
                         &children[..children.len() - 1],
-                        MARGIN,
-                        MARGIN,
+                        root_margin,
+                        root_margin,
                         avail_w,
                         Dir::Vertical,
                         &root_style,
@@ -673,8 +711,8 @@ impl<C: Component> FrameSource for RqProjector<C> {
                     let last = layout_view_block(
                         &mut ctx,
                         &children[children.len() - 1..],
-                        MARGIN,
-                        MARGIN + first.size.1,
+                        root_margin,
+                        root_margin + first.size.1,
                         avail_w,
                         Dir::Vertical,
                         &root_style,
@@ -687,8 +725,8 @@ impl<C: Component> FrameSource for RqProjector<C> {
                         layout_view_block(
                             &mut ctx,
                             &children[children.len() - 1..],
-                            MARGIN,
-                            MARGIN + first.size.1 + dy,
+                            root_margin,
+                            root_margin + first.size.1 + dy,
                             avail_w,
                             Dir::Vertical,
                             &root_style,
@@ -1527,12 +1565,18 @@ impl<M: Clone + std::fmt::Debug> NativeCtx<M> {
     }
 
     fn push_quad(&mut self, rect: WRect, color: Rgba8) {
+        if color.a == 0 {
+            return;
+        }
         self.ops.push(DrawOp::Quad { rect, color });
     }
 
     /// PLAN-679 Phase 2：带圆角发射——radius Some 且 >0.5 → QuadR
     /// （rounded-full 哨兵 9999 在此解析 min(w,h)/2），否则普通 Quad。
     fn push_quad_rounded(&mut self, rect: WRect, color: Rgba8, radius: Option<f32>) {
+        if color.a == 0 {
+            return;
+        }
         match radius {
             Some(r) if r > 0.5 => {
                 let r = r.min(rect.w.min(rect.h) / 2.0);
@@ -1763,9 +1807,9 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
     // 交叉轴居中（列臂 items-center）首轮自然宽录制——仅 parent 声明
     // 居中时收集（热路径零余账；Horizontal 主轴臂不需要逐子宽）。
     let mut child_widths: Vec<f32> = Vec::new();
-    // P679-D1②：Horizontal 行（natural_w, flex 因子）逐可见子录制——
-    // flex 份额分配的消费源。
-    let mut h_meta: Vec<(f32, f32)> = Vec::new();
+    // P679-D1②：Horizontal 行（natural_w, natural_h, flex 因子）逐可见子录制——
+    // flex 份额分配与 items-center 交叉轴垂直居中的消费源。
+    let mut h_meta: Vec<(f32, f32, f32)> = Vec::new();
     for view in views {
         // PLAN-032 T-02（D3）：hidden 子级整段跳过——不占主轴 cursor 也
         // 不参与 gap 序（CSS display:none：兄弟间只留一个 gap，非每
@@ -1788,7 +1832,7 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
         match dir {
             Dir::Vertical => {
                 let inner_w = style.fixed_w().unwrap_or(w);
-                let child_x = if style.center_children {
+                let child_x = if style.self_center {
                     x + (w - inner_w).max(0.0) / 2.0
                 } else {
                     x
@@ -1808,7 +1852,7 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
                 ctx.hflow_item = true;
                 let laid = layout_view_node(ctx, view, x + cursor, y + my, w);
                 ctx.hflow_item = outer;
-                h_meta.push((laid.size.0, style.flex.unwrap_or(0.0)));
+                h_meta.push((laid.size.0, laid.size.1, style.flex.unwrap_or(0.0)));
                 cursor += laid.size.0;
                 cross_max = cross_max.max(my + laid.size.1);
             }
@@ -1821,15 +1865,16 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
     // 登记——全套快照回滚后以同一槽序重注册（聚焦身份不变）。Vertical
     // 列 flex 暂不消费（登记边界）。
     let mut flex_applied = false;
-    if dir == Dir::Horizontal && h_meta.iter().any(|(_, f)| *f > 0.0) {
+    if dir == Dir::Horizontal && h_meta.iter().any(|(_, _, f)| *f > 0.0) {
         let gaps_total = gap * h_meta.len().saturating_sub(1) as f32;
         let fixed_total: f32 = h_meta
             .iter()
-            .filter(|(_, f)| *f == 0.0)
-            .map(|(n, _)| *n)
+            .filter(|(_, _, f)| *f == 0.0)
+            .map(|(n, _, _)| *n)
             .sum();
-        let flex_total: f32 = h_meta.iter().filter(|m| m.1 > 0.0).map(|m| m.1).sum();
+        let flex_total: f32 = h_meta.iter().filter(|m| m.2 > 0.0).map(|m| m.2).sum();
         let share = ((w - gaps_total - fixed_total) / flex_total.max(1.0)).max(0.0);
+        let row_h = parent.fixed_h().unwrap_or(cross_max).max(cross_max);
         let snap = (
             ctx.input_slots,
             ctx.select_slots,
@@ -1846,7 +1891,7 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
         ctx.select_slots = snap.1;
         ctx.canvas_slots = snap.2;
         let mut cursor2 = 0.0f32;
-        let mut cross2 = 0.0f32;
+        let mut cross2 = row_h;
         let mut first2 = true;
         let mut mi = 0usize;
         for view in views {
@@ -1859,7 +1904,7 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
             }
             first2 = false;
             let my = style.margin_y();
-            let (natural, flex) = h_meta[mi];
+            let (_natural, natural_h, flex) = h_meta[mi];
             mi += 1;
             // 非伸缩子级给足剩余宽（不以首轮自然宽为上限——带内边距的列
             // 按自然宽重排会把文字挤成折行，任务栏时钟实机在案）。
@@ -1868,9 +1913,14 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
             } else {
                 (w - cursor2).max(0.0)
             };
+            let dy = if parent.center_children && my == 0.0 && natural_h < row_h {
+                ((row_h - natural_h) / 2.0).max(0.0)
+            } else {
+                0.0
+            };
             let outer = ctx.hflow_item;
             ctx.hflow_item = true;
-            let laid = layout_view_node(ctx, view, x + cursor2, y + my, inner);
+            let laid = layout_view_node(ctx, view, x + cursor2, y + my + dy, inner);
             ctx.hflow_item = outer;
             cursor2 += laid.size.0;
             cross2 = cross2.max(my + laid.size.1);
@@ -1921,11 +1971,40 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
         place_absolute_children(ctx, &absolute_children, x, y, inner_w, size.1);
         return Laid { size };
     }
-    if dir == Dir::Vertical && parent.center_children && !child_widths.is_empty() {
-        // 交叉轴居中（items-center 列臂）：首轮自然宽已录 → 撤产物后以
-        // (w - natural_w)/2 起点重排（Horizontal 主轴两遍法同构；块流
-        // 无 Fill——自然宽 = 首轮 laid.size.0，重排零测量漂移；固定宽
-        // 子级的自身居中臂与本通道偏移恒等，双录不冲突）。
+    let v_target_h = parent.fixed_h().or_else(|| {
+        matches!(
+            parent.box_layout.height,
+            Some(crate::ui::style::SizeValue::Screen)
+        )
+        .then_some((ctx.viewport.1 - parent.pad_top() - parent.pad_bottom()).max(0.0))
+    });
+    let v_flex_total: f32 = if dir == Dir::Vertical {
+        views
+            .iter()
+            .filter_map(|v| {
+                let s = node_style_of_view(v);
+                if s.hidden || s.absolute {
+                    None
+                } else {
+                    s.flex.filter(|f| *f > 0.0)
+                }
+            })
+            .sum()
+    } else {
+        0.0
+    };
+    let v_extra = if dir == Dir::Vertical && v_flex_total > 0.0 {
+        v_target_h.map_or(0.0, |th| (th - cursor).max(0.0))
+    } else {
+        0.0
+    };
+    let v_share = if v_flex_total > 0.0 {
+        v_extra / v_flex_total
+    } else {
+        0.0
+    };
+    if dir == Dir::Vertical && ((parent.center_children && !child_widths.is_empty()) || v_extra > 0.0) {
+        // 垂直二遍重排：统一支持 items-center 交叉轴居中与 flex-1 纵向伸缩分配（用于左右侧竖排任务栏）。
         ctx.rewind_layout(mark);
         let mut cursor = 0.0f32;
         let mut cross_max = 0.0f32;
@@ -1942,14 +2021,26 @@ fn layout_view_block<M: Clone + std::fmt::Debug>(
             first = false;
             let my = style.margin_y();
             let inner_w = style.fixed_w().unwrap_or(w);
-            let natural_w = child_widths[wi];
-            wi += 1;
-            let child_x = x + (w - natural_w).max(0.0) / 2.0;
+            let natural_w = if parent.center_children && wi < child_widths.len() {
+                let nw = child_widths[wi];
+                wi += 1;
+                nw
+            } else {
+                inner_w
+            };
+            let text_self_centers = matches!(view, View::Text { .. })
+                && (style.text_center || style.center_children);
+            let child_x = if !parent.center_children || text_self_centers {
+                x
+            } else {
+                x + (w - natural_w).max(0.0) / 2.0
+            };
             let outer = ctx.hflow_item;
             ctx.hflow_item = false;
             let laid = layout_view_node(ctx, view, child_x, y + cursor + my, inner_w);
             ctx.hflow_item = outer;
-            cursor += my + laid.size.1 + style.box_layout.margin_bottom.unwrap_or(0.0);
+            let flex_add = style.flex.filter(|f| *f > 0.0).map_or(0.0, |f| v_share * f);
+            cursor += my + laid.size.1 + flex_add + style.box_layout.margin_bottom.unwrap_or(0.0);
             cross_max = cross_max.max(laid.size.0);
         }
         let size = (cross_max.max(0.0), cursor.max(0.0));
@@ -2069,12 +2160,42 @@ fn layout_view_node<M: Clone + std::fmt::Debug>(
             // role 徽章）：文本自带 bg 时先垫底盒（圆角随 style；宽 =
             // 自然宽 + px-3 等效 24）。
             if let Some(bg) = style.bg {
-                let box_w = (w + 24.0).min(if avail_w > 0.0 { avail_w } else { w + 24.0 });
-                ctx.push_quad_rounded(
-                    WRect::new(tx, y - 4.0, box_w, line_n * line_h + 8.0),
-                    bg,
-                    style.radius,
-                );
+                if bg.a > 0 {
+                    let px_l = if style.box_layout.padding_left.is_some() {
+                        style.pad_left()
+                    } else {
+                        6.0
+                    };
+                    let px_r = if style.box_layout.padding_right.is_some() {
+                        style.pad_right()
+                    } else {
+                        6.0
+                    };
+                    let py_t = if style.box_layout.padding_top.is_some() {
+                        style.pad_top()
+                    } else {
+                        2.0
+                    };
+                    let py_b = if style.box_layout.padding_bottom.is_some() {
+                        style.pad_bottom()
+                    } else {
+                        2.0
+                    };
+                    let raw_w = style.fixed_w().unwrap_or(w + px_l + px_r);
+                    let box_w = raw_w.min(if avail_w > 0.0 { avail_w } else { raw_w });
+                    let box_h = style.fixed_h().unwrap_or(line_n * line_h + py_t + py_b);
+                    let box_x = if style.text_center || style.center_children {
+                        tx + (avail_w - box_w).max(0.0) / 2.0
+                    } else {
+                        tx
+                    };
+                    let box_y = y + (line_n * line_h - box_h) / 2.0;
+                    ctx.push_quad_rounded(
+                        WRect::new(box_x, box_y, box_w, box_h),
+                        bg,
+                        style.radius,
+                    );
+                }
             }
             for (li, (line, lw)) in lines.iter().enumerate() {
                 let ltx = if style.text_center || style.center_children {
@@ -3122,8 +3243,26 @@ fn layout_view_group<M: Clone + std::fmt::Debug>(
     );
     let mut laid = laid;
     if has_visual {
-        let outer_w = laid.size.0 + pad.0 + pad.2;
-        let outer_h = laid.size.1 + pad.1 + pad.3;
+        let target_w = group_style.fixed_w().or_else(|| {
+            matches!(
+                group_style.box_layout.width,
+                Some(crate::ui::style::SizeValue::Full | crate::ui::style::SizeValue::Screen)
+            )
+            .then_some(avail_w)
+        });
+        let target_h = group_style.fixed_h().or_else(|| {
+            matches!(
+                group_style.box_layout.height,
+                Some(crate::ui::style::SizeValue::Screen)
+            )
+            .then_some(ctx.viewport.1)
+        });
+        let outer_w = target_w
+            .unwrap_or(laid.size.0 + pad.0 + pad.2)
+            .max(laid.size.0 + pad.0 + pad.2);
+        let outer_h = target_h
+            .unwrap_or(laid.size.1 + pad.1 + pad.3)
+            .max(laid.size.1 + pad.1 + pad.3);
         let outer = WRect::new(x, y, outer_w, outer_h);
         ctx.rewind_layout(mark);
         if let (Some(vertical), Some(from), Some(to)) = (
@@ -3559,8 +3698,12 @@ fn apply_style_class(class: &StyleClass, s: &mut NodeStyle) {
         }
         StyleClass::GradientFrom(c) => s.grad_from = resolve_typed_color(c),
         StyleClass::GradientTo(c) => s.grad_to = resolve_typed_color(c),
-        StyleClass::ItemsCenter | StyleClass::JustifyCenter | StyleClass::MarginXAuto => {
+        StyleClass::ItemsCenter => {
             s.center_children = true;
+        }
+        StyleClass::JustifyCenter | StyleClass::MarginXAuto => {
+            s.center_children = true;
+            s.self_center = true;
         }
         StyleClass::TextCenter => {
             s.center_children = true;
@@ -3585,13 +3728,20 @@ fn apply_style_class(class: &StyleClass, s: &mut NodeStyle) {
             s.hidden = false;
             s.col_reverse = true;
         }
+        StyleClass::FlexRowReverse => {
+            s.hidden = false;
+            s.row_reverse = true;
+        }
         StyleClass::JustifyBetween => {
             s.justify_between = true;
         }
         // PLAN-032 T-02（D5）：self-center = 交叉轴自对齐——块流单列 =
         // 父宽居中（layout_view_block 子级 center_children 通道既有，
         // 真渲非降级；012 步进值/单位标签）。
-        StyleClass::SelfCenter => s.center_children = true,
+        StyleClass::SelfCenter => {
+            s.center_children = true;
+            s.self_center = true;
+        }
         // PLAN-032 T-04（D4）：样式版 grid（grid-cols/grid-rows）——记档
         // 入 NodeStyle，layout_view_block 入口分岔复用 Grid walker。
         // GridCols(n) 优先；GridRows(m) 主驱时列数 = ceil(cells/m)（布局
@@ -3638,6 +3788,9 @@ fn apply_style_class(class: &StyleClass, s: &mut NodeStyle) {
 /// typed Color → Rgba8（语义 token 走 theme 双盘解析，余者直转——
 /// 解释态 `resolve_color` 的 typed 直达形）。
 fn resolve_typed_color(c: &Color) -> Option<Rgba8> {
+    if let Color::Rgba { r, g, b, a } = c {
+        return Some(Rgba8::new(*r, *g, *b, *a));
+    }
     if let Some((r, g, b)) = crate::ui::style::theme::resolve_semantic_rgb(c) {
         return Some(Rgba8::new(r, g, b, 255));
     }

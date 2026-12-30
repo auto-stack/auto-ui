@@ -697,14 +697,76 @@ impl DesktopWidgetsHost {
             return None;
         }
         let card_bg = if dark {
-            iced::Color::from_rgba8(22, 29, 47, 0.90)
+            iced::Color::from_rgba8(14, 24, 34, 0.74)
         } else {
-            iced::Color::from_rgba8(248, 250, 252, 0.92)
+            iced::Color::from_rgba8(248, 250, 252, 0.88)
         };
         let border_col = if dark {
-            iced::Color::from_rgba8(255, 255, 255, 0.14)
+            iced::Color::from_rgba8(255, 255, 255, 0.16)
         } else {
             iced::Color::from_rgba8(15, 23, 42, 0.14)
+        };
+        let fg_primary = if dark {
+            iced::Color::from_rgb8(244, 248, 252)
+        } else {
+            iced::Color::from_rgb8(15, 23, 42)
+        };
+        let fg_muted = if dark {
+            iced::Color::from_rgb8(156, 182, 194)
+        } else {
+            iced::Color::from_rgb8(100, 116, 139)
+        };
+        let emerald = iced::Color::from_rgb8(52, 211, 153);
+        let sky = iced::Color::from_rgb8(56, 189, 248);
+        let indigo = iced::Color::from_rgb8(129, 140, 248);
+        let amber = iced::Color::from_rgb8(251, 191, 36);
+        let track_bg = if dark {
+            iced::Color::from_rgba8(255, 255, 255, 0.11)
+        } else {
+            iced::Color::from_rgba8(15, 23, 42, 0.10)
+        };
+        let pill_bg = if dark {
+            iced::Color::from_rgba8(255, 255, 255, 0.08)
+        } else {
+            iced::Color::from_rgba8(15, 23, 42, 0.07)
+        };
+        let progress_bar = |pct: f32, fill_color: iced::Color| -> Element<'static, DesktopHostMsg> {
+            let p = pct.clamp(0.0, 100.0);
+            let fill_portion = (p.round() as u16).max(if p > 0.5 { 2 } else { 0 }).min(100);
+            let rem_portion = 100u16.saturating_sub(fill_portion);
+            let mut bar = iced::widget::Row::new().width(Length::Fill).height(Length::Fixed(6.0));
+            if fill_portion > 0 {
+                bar = bar.push(
+                    container(iced::widget::Space::new())
+                        .width(Length::FillPortion(fill_portion))
+                        .height(Length::Fixed(6.0))
+                        .style(move |_: &iced::Theme| container::Style {
+                            background: Some(fill_color.into()),
+                            border: iced::Border {
+                                radius: 999.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                );
+            }
+            if rem_portion > 0 {
+                bar = bar.push(
+                    iced::widget::Space::new().width(Length::FillPortion(rem_portion)),
+                );
+            }
+            container(bar)
+                .width(Length::Fill)
+                .height(Length::Fixed(6.0))
+                .style(move |_: &iced::Theme| container::Style {
+                    background: Some(track_bg.into()),
+                    border: iced::Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into()
         };
 
         let mut layers: Vec<Element<'static, DesktopHostMsg>> = Vec::new();
@@ -724,10 +786,10 @@ impl DesktopWidgetsHost {
                     .map_or(0, |m| m.last_updated_epoch_s);
                 iced::widget::Column::new()
                     .spacing(6.0)
-                    .push(iced::widget::text(format!("{app_id} · 连接断开")).size(12))
-                    .push(iced::widget::text(format!("上次更新: {updated}")).size(10))
+                    .push(iced::widget::text(format!("{app_id} · 连接断开")).size(12).color(fg_primary))
+                    .push(iced::widget::text(format!("上次更新: {updated}")).size(10).color(fg_muted))
                     .push(
-                        container(iced::widget::text("[重试]").size(11))
+                        container(iced::widget::text("[重试]").size(11).color(emerald))
                             .height(Length::Fixed(28.0)),
                     )
                     .into()
@@ -744,6 +806,23 @@ impl DesktopWidgetsHost {
                         } else {
                             "⏱ 计时".to_string()
                         };
+                        let timer_pill = container(
+                            iced::widget::text(timer_lbl).size(10).color(emerald),
+                        )
+                        .padding(iced::Padding {
+                            top: 2.0,
+                            bottom: 2.0,
+                            left: 7.0,
+                            right: 7.0,
+                        })
+                        .style(move |_: &iced::Theme| container::Style {
+                            background: Some(pill_bg.into()),
+                            border: iced::Border {
+                                radius: 999.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
                         iced::widget::Column::new()
                             .spacing(4.0)
                             .push(
@@ -751,35 +830,64 @@ impl DesktopWidgetsHost {
                                     iced::widget::Row::new()
                                         .spacing(8.0)
                                         .align_y(Alignment::Center)
-                                        .push(iced::widget::text("时钟").size(11))
-                                        .push(iced::widget::text(timer_lbl).size(11))
+                                        .push(iced::widget::text("时钟").size(11).color(fg_muted))
+                                        .push(timer_pill)
                                         .push(iced::widget::Space::new().width(Length::Fill))
-                                        .push(iced::widget::text("↗").size(11)),
+                                        .push(iced::widget::text("↗").size(11).color(fg_muted)),
                                 )
                                 .height(Length::Fixed(24.0)),
                             )
-                            .push(iced::widget::text(snap.time_hms).size(24))
-                            .push(iced::widget::text(snap.date_label).size(11))
+                            .push(iced::widget::Space::new().height(Length::Fixed(4.0)))
+                            .push(iced::widget::text(snap.time_hms).size(32).color(fg_primary))
+                            .push(iced::widget::text(snap.date_label).size(12).color(fg_muted))
                             .into()
                     }
                     "013-todo" => {
                         let rem = self.hub.todo.incomplete_count();
+                        let badge = container(
+                            iced::widget::text(format!("{rem} 待完成")).size(10).color(indigo),
+                        )
+                        .padding(iced::Padding {
+                            top: 2.0,
+                            bottom: 2.0,
+                            left: 7.0,
+                            right: 7.0,
+                        })
+                        .style(move |_: &iced::Theme| container::Style {
+                            background: Some(iced::Color::from_rgba8(129, 140, 248, 0.16).into()),
+                            border: iced::Border {
+                                radius: 999.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
                         let mut col = iced::widget::Column::new().spacing(0.0).push(
                             container(
                                 iced::widget::Row::new()
                                     .spacing(6.0)
                                     .align_y(Alignment::Center)
-                                    .push(iced::widget::text(format!("待办 · {rem} 未完成")).size(11))
+                                    .push(iced::widget::text("今日待办").size(11).color(fg_muted))
+                                    .push(badge)
                                     .push(iced::widget::Space::new().width(Length::Fill))
-                                    .push(iced::widget::text("↗").size(11)),
+                                    .push(iced::widget::text("↗").size(11).color(fg_muted)),
                             )
                             .height(Length::Fixed(28.0)),
                         );
-                        for item in self.hub.todo.doc.items.iter().take(3) {
-                            let mark = if item.done { "☑" } else { "☐" };
-                            let label = format!("{mark} {}", item.title);
+                        let dot_colors = [emerald, sky, amber];
+                        for (idx, item) in self.hub.todo.doc.items.iter().take(3).enumerate() {
+                            let mark = if item.done { "☑" } else { "○" };
+                            let dot_col = if item.done { fg_muted } else { dot_colors[idx % dot_colors.len()] };
+                            let row_el = iced::widget::Row::new()
+                                .spacing(6.0)
+                                .align_y(Alignment::Center)
+                                .push(iced::widget::text(mark).size(11).color(dot_col))
+                                .push(
+                                    iced::widget::text(item.title.clone())
+                                        .size(11)
+                                        .color(if item.done { fg_muted } else { fg_primary }),
+                                );
                             col = col.push(
-                                container(iced::widget::text(label).size(11))
+                                container(row_el)
                                     .height(Length::Fixed(32.0))
                                     .align_y(iced::alignment::Vertical::Center),
                             );
@@ -796,20 +904,63 @@ impl DesktopWidgetsHost {
                             snap.duration_s / 60,
                             snap.duration_s % 60
                         );
+                        let pct = if snap.duration_s > 0 {
+                            (snap.position_s as f32 / snap.duration_s as f32 * 100.0).clamp(0.0, 100.0)
+                        } else {
+                            28.0
+                        };
+                        let cover = container(
+                            iced::widget::text("♫").size(15).color(emerald),
+                        )
+                        .width(Length::Fixed(32.0))
+                        .height(Length::Fixed(32.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_: &iced::Theme| container::Style {
+                            background: Some(iced::Color::from_rgba8(16, 185, 129, 0.22).into()),
+                            border: iced::Border {
+                                color: iced::Color::from_rgba8(52, 211, 153, 0.35),
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        });
+                        let play_pill = container(
+                            iced::widget::text(play_lbl).size(13).color(iced::Color::from_rgb8(12, 22, 30)),
+                        )
+                        .width(Length::Fixed(30.0))
+                        .height(Length::Fixed(30.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_: &iced::Theme| container::Style {
+                            background: Some(fg_primary.into()),
+                            border: iced::Border {
+                                radius: 999.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
                         iced::widget::Column::new()
-                            .spacing(4.0)
+                            .spacing(5.0)
                             .push(
                                 container(
                                     iced::widget::Row::new()
-                                        .spacing(6.0)
+                                        .spacing(8.0)
                                         .align_y(Alignment::Center)
-                                        .push(iced::widget::text(snap.title).size(12))
+                                        .push(cover)
+                                        .push(
+                                            iced::widget::Column::new()
+                                                .spacing(1.0)
+                                                .push(iced::widget::text(snap.title).size(11).color(fg_primary))
+                                                .push(iced::widget::text(snap.artist).size(10).color(fg_muted)),
+                                        )
                                         .push(iced::widget::Space::new().width(Length::Fill))
-                                        .push(iced::widget::text("↗").size(11)),
+                                        .push(iced::widget::text("↗").size(11).color(fg_muted)),
                                 )
-                                .height(Length::Fixed(24.0)),
+                                .height(Length::Fixed(34.0)),
                             )
-                            .push(iced::widget::text(format!("{} · {time_str}", snap.artist)).size(10))
+                            .push(progress_bar(pct.max(12.0), emerald))
+                            .push(iced::widget::text(time_str).size(9).color(fg_muted))
                             .push(iced::widget::Space::new().height(Length::Fill))
                             .push(
                                 container(
@@ -817,17 +968,17 @@ impl DesktopWidgetsHost {
                                         .width(Length::Fill)
                                         .align_y(Alignment::Center)
                                         .push(
-                                            container(iced::widget::text("⏮").size(13))
+                                            container(iced::widget::text("⏮").size(13).color(fg_muted))
                                                 .width(Length::Fill)
                                                 .align_x(Alignment::Center),
                                         )
                                         .push(
-                                            container(iced::widget::text(play_lbl).size(13))
+                                            container(play_pill)
                                                 .width(Length::Fill)
                                                 .align_x(Alignment::Center),
                                         )
                                         .push(
-                                            container(iced::widget::text("⏭").size(13))
+                                            container(iced::widget::text("⏭").size(13).color(fg_muted))
                                                 .width(Length::Fill)
                                                 .align_x(Alignment::Center),
                                         ),
@@ -839,37 +990,63 @@ impl DesktopWidgetsHost {
                     "025-sys-monitor" => {
                         let snap = self.hub.monitor.snapshot();
                         iced::widget::Column::new()
-                            .spacing(6.0)
+                            .spacing(8.0)
                             .push(
                                 container(
                                     iced::widget::Row::new()
                                         .spacing(6.0)
                                         .align_y(Alignment::Center)
-                                        .push(iced::widget::text("系统监视器").size(11))
-                                        .push(iced::widget::text("↻").size(11))
+                                        .push(iced::widget::text("系统监视器").size(11).color(fg_muted))
+                                        .push(iced::widget::text("↻").size(11).color(fg_muted))
                                         .push(iced::widget::Space::new().width(Length::Fill))
-                                        .push(iced::widget::text("↗").size(11)),
+                                        .push(iced::widget::text("● 流畅").size(10).color(emerald))
+                                        .push(iced::widget::text("↗").size(11).color(fg_muted)),
                                 )
                                 .height(Length::Fixed(24.0)),
                             )
-                            .push(iced::widget::text(format!("CPU {:.1}%", snap.cpu_pct)).size(13))
-                            .push(iced::widget::text(format!("内存 {:.1}%", snap.mem_pct)).size(13))
+                            .push(
+                                iced::widget::Column::new()
+                                    .spacing(4.0)
+                                    .push(
+                                        iced::widget::Row::new()
+                                            .push(iced::widget::text("CPU").size(11).color(fg_muted))
+                                            .push(iced::widget::Space::new().width(Length::Fill))
+                                            .push(iced::widget::text(format!("{:.1}%", snap.cpu_pct)).size(12).color(emerald)),
+                                    )
+                                    .push(progress_bar(snap.cpu_pct, emerald)),
+                            )
+                            .push(
+                                iced::widget::Column::new()
+                                    .spacing(4.0)
+                                    .push(
+                                        iced::widget::Row::new()
+                                            .push(iced::widget::text("内存").size(11).color(fg_muted))
+                                            .push(iced::widget::Space::new().width(Length::Fill))
+                                            .push(iced::widget::text(format!("{:.1}%", snap.mem_pct)).size(12).color(sky)),
+                                    )
+                                    .push(progress_bar(snap.mem_pct, sky)),
+                            )
                             .into()
                     }
-                    _ => iced::widget::text(app_id.clone()).size(12).into(),
+                    _ => iced::widget::text(app_id.clone()).size(12).color(fg_primary).into(),
                 }
             };
 
             let card = container(content)
                 .width(Length::Fixed(rect.width))
                 .height(Length::Fixed(rect.height))
-                .padding(10)
+                .padding(12)
                 .style(move |_: &iced::Theme| container::Style {
                     background: Some(card_bg.into()),
                     border: iced::Border {
                         color: border_col,
                         width: 1.0,
-                        radius: 12.0.into(),
+                        radius: 16.0.into(),
+                    },
+                    shadow: iced::Shadow {
+                        color: iced::Color::from_rgba8(0, 0, 0, 0.34),
+                        offset: iced::Vector::new(0.0, 8.0),
+                        blur_radius: 20.0,
                     },
                     ..Default::default()
                 });

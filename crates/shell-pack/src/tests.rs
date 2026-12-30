@@ -1006,4 +1006,109 @@ mod desktop_interactions {
             assert!(faces.hit_rects(SWITCHER).is_empty());
         }
     }
+
+    #[test]
+    fn shell_four_edge_flush_geometry_and_layouts() {
+        let mut faces = desktop_faces();
+        let g = faces.geometry();
+        let first_bar_rect = |ops: &[DrawOp]| {
+            ops.iter()
+                .find_map(|op| match op {
+                    DrawOp::Quad { rect, .. } | DrawOp::QuadR { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .expect("taskbar background quad")
+        };
+
+        // 1. Bottom flush (0..vw, vh-56..vh)
+        {
+            let proj = ShellProjection {
+                dock_position: "bottom".into(),
+                tray_input_label: "US".into(),
+                ..Default::default()
+            };
+            let mut payload = Vec::new();
+            proj.wire_encode(&mut payload);
+            assert!(faces.apply_projection(shell_face::SHELL, &payload));
+            faces.apply_clock(shell_face::SHELL, "20:45", "12/30");
+            let frame = faces.render(shell_face::SHELL).unwrap();
+            let bar = first_bar_rect(&frame.ops);
+            eprintln!("[shell-pack] 4-edge bottom: x={} y={} w={} h={}", bar.x, bar.y, bar.w, bar.h);
+            assert_eq!(bar.x, 0.0, "bottom bar flush left");
+            assert_eq!(bar.w, g.viewport_w, "bottom bar full width");
+            assert!((56.0..=64.0).contains(&bar.h), "bottom bar 56..64px tall, got {}", bar.h);
+            assert!((bar.y + bar.h - g.viewport_h).abs() <= 1.0, "bottom bar flush bottom");
+        }
+
+        // 2. Top flush (0..vw, 0..56)
+        {
+            let proj = ShellProjection {
+                dock_position: "top".into(),
+                tray_input_label: "US".into(),
+                ..Default::default()
+            };
+            let mut payload = Vec::new();
+            proj.wire_encode(&mut payload);
+            assert!(faces.apply_projection(shell_face::SHELL, &payload));
+            let frame = faces.render(shell_face::SHELL).unwrap();
+            let bar = first_bar_rect(&frame.ops);
+            eprintln!("[shell-pack] 4-edge top: x={} y={} w={} h={}", bar.x, bar.y, bar.w, bar.h);
+            assert_eq!(bar.x, 0.0, "top bar flush left");
+            assert_eq!(bar.y, 0.0, "top bar flush top");
+            assert_eq!(bar.w, g.viewport_w, "top bar full width");
+            assert!((56.0..=64.0).contains(&bar.h), "top bar 56..64px tall, got {}", bar.h);
+        }
+
+        // 3. Left flush (0..64, 0..vh) + vertical 2x5 tray + preserved 44x44 Tile buttons
+        {
+            let proj = ShellProjection {
+                dock_position: "left".into(),
+                tray_input_label: "US".into(),
+                ..Default::default()
+            };
+            let mut payload = Vec::new();
+            proj.wire_encode(&mut payload);
+            assert!(faces.apply_projection(shell_face::SHELL, &payload));
+            let frame = faces.render(shell_face::SHELL).unwrap();
+            let bar = first_bar_rect(&frame.ops);
+            eprintln!("[shell-pack] 4-edge left: x={} y={} w={} h={}", bar.x, bar.y, bar.w, bar.h);
+            assert_eq!(bar.x, 0.0, "left bar flush left");
+            assert_eq!(bar.y, 0.0, "left bar flush top");
+            assert!((bar.w - 64.0).abs() <= 1.0, "left bar 64px wide, got {}", bar.w);
+            assert!((bar.h - g.viewport_h).abs() <= 1.0, "left bar full height, got {}", bar.h);
+            let (sx, sy) = point(&frame, "lucide:shield#6ee7b7").expect("left tray shield rendered");
+            let (ix, _) = point(&frame, "US").expect("left tray input rendered");
+            let (gx, gy) = point(&frame, "iconfile:layout-grid").expect("left tile grid rendered");
+            assert!(sx > 0.0 && sx < 64.0 && ix > 0.0 && ix < 64.0, "left tray inside 64px bar");
+            assert!(gy < sy, "Tile Grid sits above 2x5 vertical tray ({gy} < {sy})");
+            assert!(gx > 0.0 && gx < 64.0);
+            press(&mut faces, shell_face::SHELL, &frame, "lucide:shield#6ee7b7", MouseButton::Left);
+            assert_eq!(faces.drain_commands(shell_face::SHELL), ["tray_toggle"]);
+            press(&mut faces, shell_face::SHELL, &frame, "US", MouseButton::Left);
+            assert_eq!(faces.drain_commands(shell_face::SHELL), ["tray_input_cycle"]);
+        }
+
+        // 4. Right flush (vw-64..vw, 0..vh) + vertical 2x5 tray
+        {
+            let proj = ShellProjection {
+                dock_position: "right".into(),
+                tray_input_label: "US".into(),
+                ..Default::default()
+            };
+            let mut payload = Vec::new();
+            proj.wire_encode(&mut payload);
+            assert!(faces.apply_projection(shell_face::SHELL, &payload));
+            let frame = faces.render(shell_face::SHELL).unwrap();
+            let bar = first_bar_rect(&frame.ops);
+            eprintln!("[shell-pack] 4-edge right: x={} y={} w={} h={}", bar.x, bar.y, bar.w, bar.h);
+            assert!((bar.w - 64.0).abs() <= 1.0, "right bar 64px wide, got {}", bar.w);
+            assert!((bar.x + bar.w - g.viewport_w).abs() <= 1.0, "right bar flush right, x={} w={}", bar.x, bar.w);
+            assert_eq!(bar.y, 0.0, "right bar flush top");
+            assert!((bar.h - g.viewport_h).abs() <= 1.0, "right bar full height, got {}", bar.h);
+            let (bx, _) = point(&frame, "lucide:bell#fdba74").expect("right tray bell rendered");
+            assert!(bx > g.viewport_w - 64.0 && bx < g.viewport_w, "right tray inside right 64px bar");
+            press(&mut faces, shell_face::SHELL, &frame, "lucide:bell#fdba74", MouseButton::Left);
+            assert_eq!(faces.drain_commands(shell_face::SHELL), ["notes_toggle"]);
+        }
+    }
 }

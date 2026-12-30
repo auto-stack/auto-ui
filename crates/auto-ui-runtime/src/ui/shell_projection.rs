@@ -160,6 +160,8 @@ pub struct ShellProjection {
     pub variant_id: String,
     pub variant_trial_secs: u16,
     pub variant_safe_mode: bool,
+    /// 4-edge docked taskbar position ("bottom" | "top" | "left" | "right").
+    pub dock_position: String,
     /// 指纹（协议 v1 §2.3 段式）——门控判定留在宿主 apply 侧。
     pub fp: String,
 }
@@ -291,6 +293,8 @@ pub struct DesktopSurfaceSnapshot {
     pub hidden: String,
     /// `__wm_running`（launching ack 求差数据面）。
     pub running_csv: String,
+    /// 4-edge docked taskbar position ("bottom" | "top" | "left" | "right").
+    pub dock_position: String,
     pub events: Vec<ShellEvent>,
     /// 指纹门（per-face 宿主侧缓存比较——与 ShellProjection.fp 同册）。
     pub fp: String,
@@ -552,6 +556,7 @@ pub mod wire {
             put_string(out, &self.variant_id);
             put_u32(out, self.variant_trial_secs as u32);
             put_bool(out, self.variant_safe_mode);
+            put_string(out, &self.dock_position);
         }
 
         pub fn wire_decode(r: &mut Reader<'_>) -> CResult<Self> {
@@ -606,6 +611,11 @@ pub mod wire {
             } else {
                 Default::default()
             };
+            let dock_position = if r.remaining() > 0 {
+                r.string()?
+            } else {
+                String::new()
+            };
             Ok(Self {
                 wins,
                 workspaces,
@@ -631,6 +641,7 @@ pub mod wire {
                 variant_id,
                 variant_trial_secs,
                 variant_safe_mode,
+                dock_position,
                 fp,
             })
         }
@@ -705,6 +716,7 @@ pub mod wire {
             put_string(out, &self.running_csv);
             put_events(out, &self.events);
             put_string(out, &self.fp);
+            put_string(out, &self.dock_position);
         }
 
         pub fn wire_decode(r: &mut Reader<'_>) -> CResult<Self> {
@@ -727,6 +739,11 @@ pub mod wire {
             let running_csv = r.string()?;
             let events = events_of(r)?;
             let fp = r.string()?;
+            let dock_position = if r.remaining() > 0 {
+                r.string()?
+            } else {
+                String::new()
+            };
             Ok(Self {
                 icons,
                 cells,
@@ -737,6 +754,7 @@ pub mod wire {
                 label_dark,
                 hidden,
                 running_csv,
+                dock_position,
                 events,
                 fp,
             })
@@ -1142,6 +1160,65 @@ impl ShellProjection {
                 "__wm_variant_safe_mode",
                 s(if self.variant_safe_mode { "1" } else { "" }),
             ),
+            ShellWrite::Scalar(
+                "__dock_position",
+                s(if self.dock_position.is_empty() {
+                    "bottom".to_string()
+                } else {
+                    self.dock_position.clone()
+                }),
+            ),
+            ShellWrite::Scalar(
+                "__dock_root_align",
+                s(if self.variant_id == "split_top_bar_dock" {
+                    "justify-between"
+                } else {
+                    match self.dock_position.as_str() {
+                        "top" | "left" => "",
+                        "right" => "flex-row-reverse",
+                        _ => "flex-col-reverse",
+                    }
+                }),
+            ),
+            ShellWrite::Scalar(
+                "__dock_border",
+                s(if self.variant_id == "split_top_bar_dock" {
+                    "border-b border-white/15"
+                } else {
+                    match self.dock_position.as_str() {
+                        "top" => "border-b border-white/15",
+                        "left" => "border-r border-white/15",
+                        "right" => "border-l border-white/15",
+                        _ => "border-t border-white/15",
+                    }
+                }),
+            ),
+            ShellWrite::Scalar(
+                "__dock_pop_place",
+                s(if self.variant_id == "split_top_bar_dock" {
+                    "bottom"
+                } else {
+                    match self.dock_position.as_str() {
+                        "top" => "bottom",
+                        "left" => "right",
+                        "right" => "left",
+                        _ => "top",
+                    }
+                }),
+            ),
+            ShellWrite::Scalar(
+                "__dock_pop_start",
+                s(if self.variant_id == "split_top_bar_dock" {
+                    "bottom-start"
+                } else {
+                    match self.dock_position.as_str() {
+                        "top" => "bottom-start",
+                        "left" => "right",
+                        "right" => "left",
+                        _ => "top-start",
+                    }
+                }),
+            ),
             ShellWrite::Scalar("__wm_fp", s(self.fp.clone())),
         ]
     }
@@ -1214,6 +1291,24 @@ impl DesktopSurfaceSnapshot {
             ),
             ShellWrite::Scalar("__desktop_hidden", s(self.hidden.clone())),
             ShellWrite::Scalar("__wm_running", s(self.running_csv.clone())),
+            ShellWrite::Scalar(
+                "__dock_position",
+                s(if self.dock_position.is_empty() {
+                    "bottom".to_string()
+                } else {
+                    self.dock_position.clone()
+                }),
+            ),
+            ShellWrite::Scalar(
+                "__desktop_inset_pad",
+                s(match self.dock_position.as_str() {
+                    "left" => "pl-[80px] pr-4 pt-4 pb-4",
+                    "right" => "pl-4 pr-[80px] pt-4 pb-4",
+                    "top" => "pt-[72px] px-4 pb-4",
+                    "split" => "pt-[84px] px-4 pb-4",
+                    _ => "p-4",
+                }),
+            ),
         ]
     }
 }
@@ -1639,6 +1734,11 @@ mod tests {
                 "__wm_variant_id",
                 "__wm_variant_trial_secs",
                 "__wm_variant_safe_mode",
+                "__dock_position",
+                "__dock_root_align",
+                "__dock_border",
+                "__dock_pop_place",
+                "__dock_pop_start",
                 "__wm_fp",
             ]
         );
@@ -1998,6 +2098,7 @@ mod tests {
             label_dark: true,
             hidden: "003-x".into(),
             running_csv: ",a,".into(),
+            dock_position: "left".into(),
             events: vec![ShellEvent::RunningSync],
             fp: "desk-fp".into(),
         };
@@ -2124,6 +2225,8 @@ mod tests {
                 "__desktop_label_dark",
                 "__desktop_hidden",
                 "__wm_running",
+                "__dock_position",
+                "__desktop_inset_pad",
             ]
         );
     }

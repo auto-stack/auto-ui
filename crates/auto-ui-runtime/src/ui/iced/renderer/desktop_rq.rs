@@ -692,9 +692,25 @@ impl DesktopHostState {
             );
             return Rectangle::new(Point::new(a.x, a.y), Size::new(a.width, a.height));
         }
-        // Guard against transitional split-variant top-bar frames (r.y < vh/2) or oversized frames.
-        let safe_tb = tb.filter(|r| r.y > self.viewport.height * 0.5 && r.height <= 96.0);
-        workspace(self.viewport, safe_tb)
+        match self.config.dock_position.as_str() {
+            "top" => Rectangle::new(
+                Point::new(0.0, 56.0),
+                Size::new(self.viewport.width, (self.viewport.height - 56.0).max(1.0)),
+            ),
+            "left" => Rectangle::new(
+                Point::new(64.0, 0.0),
+                Size::new((self.viewport.width - 64.0).max(1.0), self.viewport.height),
+            ),
+            "right" => Rectangle::new(
+                Point::new(0.0, 0.0),
+                Size::new((self.viewport.width - 64.0).max(1.0), self.viewport.height),
+            ),
+            _ => {
+                // Guard against transitional split-variant top-bar frames (r.y < vh/2) or oversized frames.
+                let safe_tb = tb.filter(|r| r.y > self.viewport.height * 0.5 && r.height <= 96.0);
+                workspace(self.viewport, safe_tb)
+            }
+        }
     }
 
     pub(super) fn hit_window(&self) -> Option<u64> {

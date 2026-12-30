@@ -67,6 +67,7 @@ use desktop_widgets_host::DesktopWidgetsHost;
 
 // Shell h-14 is a startup hint only. Its projector insets the whole row.
 const SHELL_BAND_H: f32 = 56.0;
+const SHELL_SIDE_W: f32 = 64.0;
 const BG_WID: u64 = 1;
 const CHROME_WID: u64 = 2;
 const SWITCHER_WID: u64 = 3;
@@ -118,6 +119,7 @@ pub(super) enum DesktopHostMsg {
     VariantStudioValidate,
     VariantStudioPreview,
     VariantStudioTrialCopy,
+    SetDockPosition(String),
     Focus(bool),
     #[cfg(all(target_os = "linux", feature = "linux-x11"))]
     KeysReleasedAway(u64, BTreeSet<u64>),
@@ -214,6 +216,7 @@ pub(crate) enum DesktopBusCmd {
     VariantConfirm,
     VariantRevert,
     VariantSafeMode,
+    SetDockPosition(String),
     Other,
 }
 
@@ -449,6 +452,11 @@ pub(crate) fn parse_desktop_bus_cmd(record: &str) -> DesktopBusCmd {
             } else {
                 DesktopBusCmd::Other
             }
+        }
+        (Some("set_dock_position"), Some(pos))
+            if matches!(pos, "bottom" | "top" | "left" | "right") =>
+        {
+            DesktopBusCmd::SetDockPosition(pos.to_string())
         }
         _ => DesktopBusCmd::Other,
     }
@@ -802,17 +810,31 @@ impl DesktopHostState {
         let variants = crate::ui::desktop_variants::VariantTrialManager::load_or_init(
             crate::ui::desktop_variants::default_variant_state_path(),
         );
-        let boot_wa = crate::ui::desktop_variants::compute_variant_work_area(
-            variants.active_variant_id(),
-            viewport.width,
-            viewport.height,
-            SHELL_BAND_H,
-        );
-        grid.sync_variant_insets(
+        let (boot_top, boot_bottom, boot_left, boot_right) = if variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        {
+            let boot_wa = crate::ui::desktop_variants::compute_variant_work_area(
+                variants.active_variant_id(),
+                viewport.width,
+                viewport.height,
+                SHELL_BAND_H,
+            );
+            (boot_wa.top_inset, boot_wa.bottom_inset, 0.0, 0.0)
+        } else {
+            match config.dock_position.as_str() {
+                "top" => (SHELL_BAND_H, 0.0, 0.0, 0.0),
+                "left" => (0.0, 0.0, SHELL_SIDE_W, 0.0),
+                "right" => (0.0, 0.0, 0.0, SHELL_SIDE_W),
+                _ => (0.0, SHELL_BAND_H, 0.0, 0.0),
+            }
+        };
+        grid.sync_dock_insets(
             viewport,
             1.0,
-            boot_wa.top_inset,
-            boot_wa.bottom_inset,
+            boot_top,
+            boot_bottom,
+            boot_left,
+            boot_right,
             ws.current,
             &config.wallpaper_path,
         );
@@ -1391,6 +1413,10 @@ impl DesktopHostState {
                 self.start_builtin_variant_trial(&id);
                 return self.sync_focused_ime();
             }
+            DesktopHostMsg::SetDockPosition(pos) => {
+                self.set_dock_position(&pos);
+                return self.sync_focused_ime();
+            }
             DesktopHostMsg::VariantConfirm => {
                 if self.variants.confirm_trial().is_ok() {
                     self.sync_variant_layout();
@@ -1889,6 +1915,7 @@ impl DesktopHostState {
             return false;
         };
         self.config_mtime = mtime;
+        let dock_changed = next.dock_position != self.config.dock_position;
         let changed = next.dark_theme != self.config.dark_theme
             || next.wallpaper_path != self.config.wallpaper_path
             || next.wallpapers_dir != self.config.wallpapers_dir;
@@ -1911,6 +1938,13 @@ impl DesktopHostState {
         let requested = !next.wallpaper_request.is_empty()
             && next.wallpaper_request != self.config.wallpaper_request;
         self.config = next;
+        if dock_changed {
+            self.sync_variant_layout();
+            if let Some(conn) = self.shell.as_mut() {
+                conn.last_proj_fp = None;
+            }
+            self.sync_shell_projection(false);
+        }
         if changed {
             self.grid.sync_context(
                 self.ws.current,
@@ -1932,7 +1966,7 @@ impl DesktopHostState {
         if requested {
             self.open_picker();
         }
-        changed || requested
+        changed || dock_changed || requested
     }
 
     pub(super) fn occluding_window_rects(&self) -> Vec<iced::Rectangle> {
@@ -2504,7 +2538,7 @@ impl DesktopHostState {
         let card_h = if self.tray.clock_popover_open {
             116.0
         } else {
-            let mut h = 328.0_f32;
+            let mut h = 396.0_f32;
             h += (self.tray.privacy_consumers.len() as f32) * 28.0;
             if self.tray.pending_display_revert.is_some() {
                 h += 32.0;
@@ -2514,18 +2548,49 @@ impl DesktopHostState {
             }
             h.min((vh - 72.0).max(160.0))
         };
-        let left = (vw - card_w - 12.0).max(8.0);
-        let right = left + card_w;
-        if self.variants.active_variant_id()
-            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
-        {
-            let top = 72.0_f32;
-            let bottom = (top + card_h).min(vh - 72.0);
-            x >= left && x <= right && y >= top && y <= bottom
+        let is_split = self.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID;
+        let pos = if is_split {
+            "split"
         } else {
-            let bottom = (vh - 80.0).max(60.0);
-            let top = (bottom - card_h).max(8.0);
-            x >= left && x <= right && y >= top && y <= bottom
+            self.config.dock_position.as_str()
+        };
+        match pos {
+            "split" => {
+                let left = (vw - card_w - 12.0).max(8.0);
+                let right = left + card_w;
+                let top = 72.0_f32;
+                let bottom = (top + card_h).min(vh - 72.0);
+                x >= left && x <= right && y >= top && y <= bottom
+            }
+            "top" => {
+                let left = (vw - card_w - 12.0).max(8.0);
+                let right = left + card_w;
+                let top = 64.0_f32;
+                let bottom = (top + card_h).min(vh - 12.0);
+                x >= left && x <= right && y >= top && y <= bottom
+            }
+            "left" => {
+                let left = 72.0_f32;
+                let right = (left + card_w).min(vw - 8.0);
+                let bottom = (vh - 12.0).max(60.0);
+                let top = (bottom - card_h).max(8.0);
+                x >= left && x <= right && y >= top && y <= bottom
+            }
+            "right" => {
+                let left = (vw - card_w - 72.0).max(8.0);
+                let right = left + card_w;
+                let bottom = (vh - 12.0).max(60.0);
+                let top = (bottom - card_h).max(8.0);
+                x >= left && x <= right && y >= top && y <= bottom
+            }
+            _ => {
+                let left = (vw - card_w - 12.0).max(8.0);
+                let right = left + card_w;
+                let bottom = (vh - 64.0).max(60.0);
+                let top = (bottom - card_h).max(8.0);
+                x >= left && x <= right && y >= top && y <= bottom
+            }
         }
     }
 
@@ -2554,18 +2619,60 @@ impl DesktopHostState {
         x >= left && x <= left + w && y >= top && y <= top + h
     }
 
+    fn effective_dock_insets(&self) -> (f32, f32, f32, f32) {
+        if self.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        {
+            let wa = crate::ui::desktop_variants::compute_variant_work_area(
+                self.variants.active_variant_id(),
+                self.viewport.width,
+                self.viewport.height,
+                SHELL_BAND_H,
+            );
+            return (wa.top_inset, wa.bottom_inset, 0.0, 0.0);
+        }
+        match self.config.dock_position.as_str() {
+            "top" => (SHELL_BAND_H, 0.0, 0.0, 0.0),
+            "left" => (0.0, 0.0, SHELL_SIDE_W, 0.0),
+            "right" => (0.0, 0.0, 0.0, SHELL_SIDE_W),
+            _ => (0.0, SHELL_BAND_H, 0.0, 0.0),
+        }
+    }
+
+    fn set_dock_position(&mut self, pos: &str) {
+        if !matches!(pos, "bottom" | "top" | "left" | "right") {
+            return;
+        }
+        // Selecting an explicit 4-edge single bar exits split-bar trial/variant back to single bar.
+        if self.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        {
+            self.start_builtin_variant_trial(
+                crate::ui::desktop_variants::BUILTIN_SAFE_VARIANT_ID,
+            );
+            let _ = self.variants.confirm_trial();
+        }
+        if self.config.dock_position != pos {
+            self.config.dock_position = pos.to_string();
+            let _ = crate::ui::desktop_config::save(&self.config);
+            self.config_mtime = crate::ui::desktop_config::config_mtime();
+        }
+        self.sync_variant_layout();
+        if let Some(conn) = self.shell.as_mut() {
+            conn.last_proj_fp = None;
+        }
+        self.sync_shell_projection(false);
+    }
+
     fn sync_variant_layout(&mut self) {
-        let wa = crate::ui::desktop_variants::compute_variant_work_area(
-            self.variants.active_variant_id(),
-            self.viewport.width,
-            self.viewport.height,
-            SHELL_BAND_H,
-        );
-        self.grid.sync_variant_insets(
+        let (bar_top, bar_bottom, bar_left, bar_right) = self.effective_dock_insets();
+        self.grid.sync_dock_insets(
             self.viewport,
             self.scale,
-            wa.top_inset,
-            wa.bottom_inset,
+            bar_top,
+            bar_bottom,
+            bar_left,
+            bar_right,
             self.ws.current,
             &self.config.wallpaper_path,
         );
@@ -3121,7 +3228,14 @@ impl DesktopHostState {
         } else {
             String::new()
         };
-        let fp = format!("{running_csv}|{grid_fp}|{bg}");
+        let dock_position = if self.variants.active_variant_id()
+            == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID
+        {
+            "split".to_string()
+        } else {
+            self.config.dock_position.clone()
+        };
+        let fp = format!("{running_csv}|{grid_fp}|{bg}|{dock_position}");
         DesktopSurfaceSnapshot {
             icons,
             cells,
@@ -3132,6 +3246,7 @@ impl DesktopHostState {
             label_dark: wallpaper_luma_dark(wallpaper).unwrap_or(self.config.dark_theme),
             hidden,
             running_csv,
+            dock_position,
             events: Vec::new(),
             fp,
         }
@@ -3656,6 +3771,9 @@ impl DesktopHostState {
                 DesktopBusCmd::VariantSafeMode => {
                     self.enter_variant_safe_mode("bus_safe_mode");
                 }
+                DesktopBusCmd::SetDockPosition(pos) => {
+                    self.set_dock_position(&pos);
+                }
                 DesktopBusCmd::WallpaperPick
                 | DesktopBusCmd::DesktopIconDragStart(_)
                 | DesktopBusCmd::DesktopIconDropAt(_)
@@ -3857,7 +3975,7 @@ impl DesktopHostState {
             })
             .collect::<Vec<_>>();
         let fp = format!(
-            "{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
+            "{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}",
             identities,
             self.ws.current,
             self.ws.count,
@@ -3880,7 +3998,8 @@ impl DesktopHostState {
             self.tray.revision,
             self.tray.panel_open || self.tray.clock_popover_open,
             self.variants.revision,
-            self.variants.trial_remaining_secs()
+            self.variants.trial_remaining_secs(),
+            self.config.dock_position
         );
         let workspaces = self.ws.entries();
         if self.trace_ux
@@ -3966,6 +4085,7 @@ impl DesktopHostState {
                 variant_id: self.variants.active_variant_id().to_string(),
                 variant_trial_secs: self.variants.trial_remaining_secs(),
                 variant_safe_mode: self.variants.state.safe_mode,
+                dock_position: self.config.dock_position.clone(),
                 fp,
             };
             let mut buf = Vec::new();
@@ -4863,71 +4983,81 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
     if state.tray.panel_open || state.tray.clock_popover_open {
         let dark = state.config.dark_theme;
         let bg = if dark {
-            iced::Color::from_rgba(0.10, 0.13, 0.21, 0.96)
+            iced::Color::from_rgba8(14, 23, 33, 0.90)
         } else {
-            iced::Color::from_rgba(0.98, 0.99, 1.0, 0.97)
+            iced::Color::from_rgba8(248, 250, 252, 0.96)
         };
         let fg = if dark {
-            iced::Color::from_rgb8(241, 245, 249)
+            iced::Color::from_rgb8(244, 248, 252)
         } else {
             iced::Color::from_rgb8(15, 23, 42)
         };
         let sub = if dark {
-            iced::Color::from_rgb8(148, 163, 184)
+            iced::Color::from_rgb8(156, 182, 194)
         } else {
             iced::Color::from_rgb8(71, 85, 105)
         };
-        let accent = iced::Color::from_rgb8(59, 130, 246);
-        let card_w = 348.0_f32.min((state.viewport.width - 24.0).max(240.0));
+        let accent = iced::Color::from_rgb8(129, 140, 248);
+        let emerald = iced::Color::from_rgb8(52, 211, 153);
+        let tile_bg = if dark {
+            iced::Color::from_rgba8(255, 255, 255, 0.07)
+        } else {
+            iced::Color::from_rgba8(15, 23, 42, 0.06)
+        };
+        let tile_active_indigo = iced::Color::from_rgba8(129, 140, 248, 0.28);
+        let tile_active_emerald = iced::Color::from_rgba8(16, 185, 129, 0.26);
+        let card_w = 360.0_f32.min((state.viewport.width - 24.0).max(260.0));
 
-        let mut body = iced::widget::Column::new().spacing(8);
+        let mut body = iced::widget::Column::new().spacing(10);
         if state.tray.clock_popover_open {
             let now = chrono::Local::now();
             body = body.push(
                 iced::widget::row![
-                    iced::widget::text(format!("时钟与日历 · {}", now.format("%Y-%m-%d %H:%M")))
-                        .size(14)
+                    iced::widget::text(format!("{}", now.format("%H:%M")))
+                        .size(26)
                         .color(fg),
+                    iced::widget::column![
+                        iced::widget::text(format!("{}", now.format("%Y年%m月%d日")))
+                            .size(12)
+                            .color(fg),
+                        iced::widget::text(format!("{} · {} 条未读提醒", now.format("%Z"), state.notifications.unread_count()))
+                            .size(11)
+                            .color(sub),
+                    ]
+                    .spacing(2),
                     iced::widget::Space::new().width(Length::Fill),
-                    iced::widget::button(iced::widget::text("关闭").size(12))
+                    iced::widget::button(iced::widget::text("关闭").size(11))
                         .on_press(DesktopHostMsg::TrayDismiss),
                 ]
+                .spacing(10)
                 .align_y(iced::Alignment::Center),
-            );
-            body = body.push(
-                iced::widget::text(format!(
-                    "时区: {} · 提醒: {} 条未读",
-                    now.format("%Z (%:z)"),
-                    state.notifications.unread_count()
-                ))
-                .size(12)
-                .color(sub),
-            );
-            body = body.push(
-                iced::widget::text(
-                    "日历 / 提醒入口已挂载（Esc 或外点可关闭并恢复窗口焦点）",
-                )
-                .size(12)
-                .color(sub),
             );
         } else {
             let mode_label = match state.tray.session_mode {
-                crate::ui::desktop_tray::SessionMode::HostEmbeddedLinux => "宿主内 Linux 会话",
-                crate::ui::desktop_tray::SessionMode::HostEmbeddedWindows => "宿主内 Windows 会话",
-                crate::ui::desktop_tray::SessionMode::CosmicClient => "COSMIC 客户端模式",
-                crate::ui::desktop_tray::SessionMode::AunixStandalone => "Aunix 独立桌面会话",
+                crate::ui::desktop_tray::SessionMode::HostEmbeddedLinux => "Linux 宿主会话",
+                crate::ui::desktop_tray::SessionMode::HostEmbeddedWindows => "Windows 宿主会话",
+                crate::ui::desktop_tray::SessionMode::CosmicClient => "COSMIC 客户端",
+                crate::ui::desktop_tray::SessionMode::AunixStandalone => "Aunix 独立会话",
             };
+            let mode_pill = container(iced::widget::text(mode_label).size(10).color(sub))
+                .padding(iced::Padding { top: 2.0, bottom: 2.0, left: 8.0, right: 8.0 })
+                .style(move |_| container::Style {
+                    background: Some(tile_bg.into()),
+                    border: iced::Border { radius: 999.0.into(), ..Default::default() },
+                    ..Default::default()
+                });
             body = body.push(
                 iced::widget::row![
-                    iced::widget::text(format!("控制中心 · {mode_label}"))
-                        .size(14)
-                        .color(fg),
+                    iced::widget::text("控制中心").size(14).color(fg),
+                    mode_pill,
                     iced::widget::Space::new().width(Length::Fill),
-                    iced::widget::button(iced::widget::text("关闭").size(12))
+                    iced::widget::button(iced::widget::text("关闭").size(11))
                         .on_press(DesktopHostMsg::TrayDismiss),
                 ]
+                .spacing(8)
                 .align_y(iced::Alignment::Center),
             );
+
             let audio_ctrl = state
                 .tray
                 .capabilities
@@ -4938,63 +5068,292 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 .capabilities
                 .get("input_source")
                 .is_some_and(|c| c.ownership == crate::ui::desktop_tray::CapabilityOwnership::Controllable);
-            body = body.push(
-                iced::widget::row![
-                    iced::widget::button(
-                        iced::widget::text(if input_ctrl {
-                            format!("输入源: {}", state.tray.ime.scheme.short_label())
-                        } else {
-                            format!("输入源: {} (只读)", state.tray.ime.scheme.short_label())
-                        })
-                        .size(12),
-                    )
-                    .on_press(DesktopHostMsg::TrayInputCycle),
-                    iced::widget::button(
-                        iced::widget::text(if !audio_ctrl {
-                            format!("音频: {}% (只读)", state.tray.audio.volume_pct)
-                        } else if state.tray.audio.muted {
-                            "取消静音".to_string()
-                        } else {
-                            format!("静音 ({}%)", state.tray.audio.volume_pct)
-                        })
-                        .size(12),
-                    )
-                    .on_press(DesktopHostMsg::TrayToggleMute),
-                    iced::widget::button(iced::widget::text("系统设置").size(12))
-                        .on_press(DesktopHostMsg::TrayOpenSettings("os-config".into())),
+            let net_sub = state
+                .tray
+                .network
+                .active_ssid
+                .clone()
+                .unwrap_or_else(|| format!("{:?}", state.tray.network.state));
+            let vpn_on = state.tray.network.vpn_active;
+            let net_owner = state
+                .tray
+                .capabilities
+                .get("network")
+                .map(|c| c.ownership.label_zh())
+                .unwrap_or("只读");
+
+            let tile_btn_style = move |fill: iced::Color, border_col: iced::Color, text_col: iced::Color| {
+                move |_theme: &iced::Theme, status: iced::widget::button::Status| {
+                    let hovered = matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed);
+                    let bg_col = if hovered {
+                        iced::Color {
+                            a: (fill.a + 0.12).min(0.95),
+                            ..fill
+                        }
+                    } else {
+                        fill
+                    };
+                    iced::widget::button::Style {
+                        background: Some(iced::Background::Color(bg_col)),
+                        text_color: text_col,
+                        border: iced::Border {
+                            color: border_col,
+                            width: 1.0,
+                            radius: 12.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }
+            };
+            let pill_btn_style = move |active: bool| {
+                let fill = if active {
+                    iced::Color::from_rgba8(129, 140, 248, 0.34)
+                } else {
+                    tile_bg
+                };
+                let bcol = if active {
+                    iced::Color::from_rgba8(129, 140, 248, 0.65)
+                } else {
+                    iced::Color::from_rgba8(255, 255, 255, 0.12)
+                };
+                tile_btn_style(fill, bcol, fg)
+            };
+
+            // Reference B: 2x2 Visual Quick-Toggle Tiles (Wi-Fi / Proxy-VPN / Input / Audio)
+            let wifi_tile = iced::widget::button(
+                iced::widget::column![
+                    iced::widget::text("📶  网络 / Wi-Fi").size(12).color(fg),
+                    iced::widget::text(format!("{net_sub} · {net_owner}")).size(10).color(iced::Color::from_rgb8(199, 210, 254)),
                 ]
-                .spacing(6),
+                .spacing(2),
+            )
+            .padding(iced::Padding { top: 8.0, bottom: 8.0, left: 10.0, right: 10.0 })
+            .width(Length::FillPortion(1))
+            .style(tile_btn_style(
+                tile_active_indigo,
+                iced::Color::from_rgba8(129, 140, 248, 0.50),
+                fg,
+            ))
+            .on_press(DesktopHostMsg::TrayOpenSettings("os-config:network".into()));
+
+            let vpn_tile = iced::widget::button(
+                iced::widget::column![
+                    iced::widget::text("🛡  代理 / VPN").size(12).color(fg),
+                    iced::widget::text(if vpn_on { "已开启 · 实时" } else { "直连 · 宿主机" })
+                        .size(10)
+                        .color(if vpn_on { emerald } else { sub }),
+                ]
+                .spacing(2),
+            )
+            .padding(iced::Padding { top: 8.0, bottom: 8.0, left: 10.0, right: 10.0 })
+            .width(Length::FillPortion(1))
+            .style(tile_btn_style(
+                if vpn_on { tile_active_emerald } else { tile_bg },
+                if vpn_on {
+                    iced::Color::from_rgba8(52, 211, 153, 0.50)
+                } else {
+                    iced::Color::from_rgba8(255, 255, 255, 0.12)
+                },
+                fg,
+            ))
+            .on_press(DesktopHostMsg::TrayOpenSettings("os-config:network".into()));
+
+            let input_tile = iced::widget::button(
+                iced::widget::column![
+                    iced::widget::text(format!("⌨  输入源 · {}", state.tray.ime.scheme.short_label()))
+                        .size(12)
+                        .color(fg),
+                    iced::widget::text(if input_ctrl { "点击切换" } else { "宿主托管 (只读)" })
+                        .size(10)
+                        .color(sub),
+                ]
+                .spacing(2),
+            )
+            .padding(iced::Padding { top: 8.0, bottom: 8.0, left: 10.0, right: 10.0 })
+            .width(Length::FillPortion(1))
+            .style(tile_btn_style(
+                tile_bg,
+                iced::Color::from_rgba8(255, 255, 255, 0.12),
+                fg,
+            ))
+            .on_press(DesktopHostMsg::TrayInputCycle);
+
+            let audio_tile = iced::widget::button(
+                iced::widget::column![
+                    iced::widget::text(if state.tray.audio.muted {
+                        "🔇  已静音".to_string()
+                    } else {
+                        format!("🔊  音量 {}%", state.tray.audio.volume_pct)
+                    })
+                    .size(12)
+                    .color(fg),
+                    iced::widget::text(if audio_ctrl { "点击静音切换" } else { "PipeWire (只读)" })
+                        .size(10)
+                        .color(sub),
+                ]
+                .spacing(2),
+            )
+            .padding(iced::Padding { top: 8.0, bottom: 8.0, left: 10.0, right: 10.0 })
+            .width(Length::FillPortion(1))
+            .style(tile_btn_style(
+                tile_bg,
+                iced::Color::from_rgba8(255, 255, 255, 0.12),
+                fg,
+            ))
+            .on_press(DesktopHostMsg::TrayToggleMute);
+
+            body = body.push(
+                iced::widget::row![wifi_tile, vpn_tile].spacing(8).width(Length::Fill),
             );
-            // PLAN-123 (UX-07): Checked built-in Auto desktop layout variant switcher inside Control Center.
+            body = body.push(
+                iced::widget::row![input_tile, audio_tile].spacing(8).width(Length::Fill),
+            );
+
+            // Visual Volume Progress Strip (Reference B)
+            let vol_pct = if state.tray.audio.muted { 0 } else { state.tray.audio.volume_pct.min(100) } as u16;
+            let vol_rem = 100u16.saturating_sub(vol_pct);
+            let mut vol_track = iced::widget::Row::new().width(Length::Fill).height(Length::Fixed(6.0));
+            if vol_pct > 0 {
+                vol_track = vol_track.push(
+                    container(iced::widget::Space::new())
+                        .width(Length::FillPortion(vol_pct))
+                        .height(Length::Fixed(6.0))
+                        .style(move |_| container::Style {
+                            background: Some(accent.into()),
+                            border: iced::Border { radius: 999.0.into(), ..Default::default() },
+                            ..Default::default()
+                        }),
+                );
+            }
+            if vol_rem > 0 {
+                vol_track = vol_track.push(iced::widget::Space::new().width(Length::FillPortion(vol_rem)));
+            }
+            body = body.push(
+                container(
+                    iced::widget::column![
+                        iced::widget::row![
+                            iced::widget::text("音频输出").size(11).color(sub),
+                            iced::widget::Space::new().width(Length::Fill),
+                            iced::widget::text(format!("{}%", state.tray.audio.volume_pct)).size(11).color(fg),
+                        ],
+                        container(vol_track)
+                            .width(Length::Fill)
+                            .height(Length::Fixed(6.0))
+                            .style(move |_| container::Style {
+                                background: Some(iced::Color::from_rgba8(255, 255, 255, 0.12).into()),
+                                border: iced::Border { radius: 999.0.into(), ..Default::default() },
+                                ..Default::default()
+                            }),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(tile_bg.into()),
+                    border: iced::Border {
+                        color: iced::Color::from_rgba8(255, 255, 255, 0.08),
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            );
+
+            // 4-Edge Flush Taskbar Position Quick Switcher (⬇ 底部 | ⬆ 顶部 | ⬅ 左侧 | ➡ 右侧)
             let is_split = state.variants.active_variant_id()
                 == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID;
+            let cur_edge = if is_split {
+                ""
+            } else {
+                state.config.dock_position.as_str()
+            };
+            let edge_btn = |label: &'static str, edge: &'static str| {
+                let active = cur_edge == edge;
+                iced::widget::button(
+                    iced::widget::text(label)
+                        .size(11)
+                        .color(fg)
+                        .align_x(iced::alignment::Horizontal::Center),
+                )
+                .width(Length::FillPortion(1))
+                .padding(iced::Padding {
+                    top: 6.0,
+                    bottom: 6.0,
+                    left: 4.0,
+                    right: 4.0,
+                })
+                .style(pill_btn_style(active))
+                .on_press(DesktopHostMsg::SetDockPosition(edge.into()))
+            };
+            body = body.push(
+                container(
+                    iced::widget::column![
+                        iced::widget::row![
+                            iced::widget::text("任务栏停靠位置 · 贴边全宽").size(11).color(sub),
+                            iced::widget::Space::new().width(Length::Fill),
+                            iced::widget::text(match cur_edge {
+                                "top" => "顶部",
+                                "left" => "左侧",
+                                "right" => "右侧",
+                                "bottom" => "底部",
+                                _ => "分栏模式",
+                            })
+                            .size(10)
+                            .color(accent),
+                        ],
+                        iced::widget::row![
+                            edge_btn("⬇ 底部", "bottom"),
+                            edge_btn("⬆ 顶部", "top"),
+                            edge_btn("⬅ 左侧", "left"),
+                            edge_btn("➡ 右侧", "right"),
+                        ]
+                        .spacing(5)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(6),
+                )
+                .padding(9)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(tile_bg.into()),
+                    border: iced::Border {
+                        color: iced::Color::from_rgba8(255, 255, 255, 0.08),
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            );
+
+            // PLAN-123 (UX-07): Checked built-in Auto desktop layout variant switcher + Settings.
             body = body.push(
                 iced::widget::row![
-                    iced::widget::text("桌面变体:").size(11).color(sub),
                     iced::widget::button(
-                        iced::widget::text(if !is_split {
-                            "● 默认底栏"
-                        } else {
-                            "默认底栏"
-                        })
-                        .size(11),
+                        iced::widget::text(if !is_split { "● 默认底栏" } else { "默认底栏" }).size(11).color(fg),
                     )
+                    .padding(iced::Padding { top: 5.0, bottom: 5.0, left: 9.0, right: 9.0 })
+                    .style(pill_btn_style(!is_split))
                     .on_press(DesktopHostMsg::VariantStartTrial(
                         crate::ui::desktop_variants::BUILTIN_SAFE_VARIANT_ID.into(),
                     )),
                     iced::widget::button(
-                        iced::widget::text(if is_split {
-                            "● 顶栏+底坞"
-                        } else {
-                            "顶栏+底坞"
-                        })
-                        .size(11),
+                        iced::widget::text(if is_split { "● 顶栏+底坞" } else { "顶栏+底坞" }).size(11).color(fg),
                     )
+                    .padding(iced::Padding { top: 5.0, bottom: 5.0, left: 9.0, right: 9.0 })
+                    .style(pill_btn_style(is_split))
                     .on_press(DesktopHostMsg::VariantStartTrial(
                         crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID.into(),
                     )),
-                    iced::widget::button(iced::widget::text("变体工坊").size(11))
+                    iced::widget::button(iced::widget::text("变体工坊").size(11).color(fg))
+                        .padding(iced::Padding { top: 5.0, bottom: 5.0, left: 9.0, right: 9.0 })
+                        .style(pill_btn_style(false))
                         .on_press(DesktopHostMsg::VariantStudioToggle),
+                    iced::widget::Space::new().width(Length::Fill),
+                    iced::widget::button(iced::widget::text("⚙ 设置").size(11).color(fg))
+                        .padding(iced::Padding { top: 5.0, bottom: 5.0, left: 9.0, right: 9.0 })
+                        .style(pill_btn_style(false))
+                        .on_press(DesktopHostMsg::TrayOpenSettings("os-config".into())),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -5007,8 +5366,8 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                                 "● 正在采集 {}: {} ({})",
                                 consumer.kind, consumer.label, consumer.app_id
                             ))
-                            .size(12)
-                            .color(iced::Color::from_rgb8(239, 68, 68)),
+                            .size(11)
+                            .color(iced::Color::from_rgb8(248, 113, 113)),
                             iced::widget::Space::new().width(Length::Fill),
                             iced::widget::button(iced::widget::text("停止").size(11))
                                 .on_press(DesktopHostMsg::TrayPrivacyStop(consumer.kind.clone())),
@@ -5022,7 +5381,7 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                 body = body.push(
                     iced::widget::row![
                         iced::widget::text(format!("显示变更确认 ({secs}s 后自动回退)"))
-                            .size(12)
+                            .size(11)
                             .color(accent),
                         iced::widget::Space::new().width(Length::Fill),
                         iced::widget::button(iced::widget::text("保留").size(11))
@@ -5034,55 +5393,106 @@ fn view_desktop<'a>(state: &'a DesktopHostState) -> Element<'a, DesktopHostMsg> 
                     .align_y(iced::Alignment::Center),
                 );
             }
-            for (idx, cap) in state.tray.capabilities.values().enumerate() {
-                let selected = idx == state.tray.selected_section;
-                let line = format!(
-                    "{}{} [{}] — {}",
-                    if selected { "▸ " } else { "  " },
-                    cap.title,
-                    cap.ownership.label_zh(),
-                    cap.reason
-                );
+            // Concise single-line active capability footer (replaces old 7-line debug log wall).
+            if let Some(cap) = state.tray.capabilities.values().nth(state.tray.selected_section) {
                 body = body.push(
-                    iced::widget::text(line)
-                        .size(11)
-                        .color(if selected { accent } else { sub }),
+                    iced::widget::text(format!(
+                        "{} [{}] · {}",
+                        cap.title,
+                        cap.ownership.label_zh(),
+                        cap.reason
+                    ))
+                    .size(10)
+                    .color(sub),
                 );
             }
             if let Some(ref notice) = state.tray.last_status_notice {
-                body = body.push(iced::widget::text(notice.clone()).size(11).color(accent));
+                body = body.push(iced::widget::text(notice.clone()).size(10).color(accent));
             }
         }
         let tray_card = container(body)
             .width(Length::Fixed(card_w))
-            .padding(12)
+            .padding(14)
             .style(move |_| container::Style {
                 background: Some(iced::Background::Color(bg)),
                 border: iced::Border {
-                    color: iced::Color::from_rgba(0.45, 0.55, 0.75, 0.55),
+                    color: iced::Color::from_rgba8(255, 255, 255, 0.16),
                     width: 1.0,
-                    radius: 12.0.into(),
+                    radius: 16.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: iced::Color::from_rgba8(0, 0, 0, 0.45),
+                    offset: iced::Vector::new(0.0, 12.0),
+                    blur_radius: 28.0,
                 },
                 ..Default::default()
             });
         let split_top_anchor = state.variants.active_variant_id()
             == crate::ui::desktop_variants::BUILTIN_SPLIT_VARIANT_ID;
+        let dock_pos = if split_top_anchor {
+            "split"
+        } else {
+            state.config.dock_position.as_str()
+        };
+        let (align_x, align_y, pad) = match dock_pos {
+            "split" => (
+                iced::alignment::Horizontal::Right,
+                iced::alignment::Vertical::Top,
+                iced::Padding {
+                    top: 72.0,
+                    right: 12.0,
+                    bottom: 72.0,
+                    left: 8.0,
+                },
+            ),
+            "top" => (
+                iced::alignment::Horizontal::Right,
+                iced::alignment::Vertical::Top,
+                iced::Padding {
+                    top: 64.0,
+                    right: 12.0,
+                    bottom: 12.0,
+                    left: 8.0,
+                },
+            ),
+            "left" => (
+                iced::alignment::Horizontal::Left,
+                iced::alignment::Vertical::Bottom,
+                iced::Padding {
+                    top: 8.0,
+                    right: 12.0,
+                    bottom: 12.0,
+                    left: 72.0,
+                },
+            ),
+            "right" => (
+                iced::alignment::Horizontal::Right,
+                iced::alignment::Vertical::Bottom,
+                iced::Padding {
+                    top: 8.0,
+                    right: 72.0,
+                    bottom: 12.0,
+                    left: 8.0,
+                },
+            ),
+            _ => (
+                iced::alignment::Horizontal::Right,
+                iced::alignment::Vertical::Bottom,
+                iced::Padding {
+                    top: 8.0,
+                    right: 12.0,
+                    bottom: 64.0,
+                    left: 8.0,
+                },
+            ),
+        };
         layers.push(
             container(tray_card)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Right)
-                .align_y(if split_top_anchor {
-                    iced::alignment::Vertical::Top
-                } else {
-                    iced::alignment::Vertical::Bottom
-                })
-                .padding(iced::Padding {
-                    top: if split_top_anchor { 72.0 } else { 8.0 },
-                    right: 12.0,
-                    bottom: if split_top_anchor { 72.0 } else { 80.0 },
-                    left: 8.0,
-                })
+                .align_x(align_x)
+                .align_y(align_y)
+                .padding(pad)
                 .into(),
         );
     }

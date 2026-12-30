@@ -147,8 +147,12 @@ pub(crate) struct NodeStyle {
     pub(crate) font_italic: bool,
     /// 子项居中（items-center/justify-center/mx-auto/text-center）。
     pub(crate) center_children: bool,
+    /// 自身在父宽内居中（justify-center/mx-auto/self-center，不含仅对齐子项的 items-center）。
+    pub(crate) self_center: bool,
     /// `flex-col-reverse`：主块自底向上（render_frame 根臂贴底消费）。
     pub(crate) col_reverse: bool,
+    /// `flex-row-reverse`：主块贴右缘（render_frame 根臂贴右消费）。
+    pub(crate) row_reverse: bool,
     pub(crate) justify_between: bool,
     /// 文本水平居中（text-center）。
     pub(crate) text_center: bool,

@@ -264,11 +264,13 @@ impl DesktopGridState {
         ws_id: usize,
         wallpaper: &str,
     ) {
-        self.sync_variant_insets(
+        self.sync_dock_insets(
             viewport,
             scale,
             self.insets.bar_top,
-            self.insets.bar_bottom.max(SHELL_BAND_H),
+            self.insets.bar_bottom,
+            self.insets.bar_left,
+            self.insets.bar_right,
             ws_id,
             wallpaper,
         );
@@ -283,12 +285,37 @@ impl DesktopGridState {
         ws_id: usize,
         wallpaper: &str,
     ) {
+        self.sync_dock_insets(
+            viewport,
+            scale,
+            bar_top,
+            bar_bottom,
+            0.0,
+            0.0,
+            ws_id,
+            wallpaper,
+        );
+    }
+
+    pub(super) fn sync_dock_insets(
+        &mut self,
+        viewport: Size,
+        scale: f32,
+        bar_top: f32,
+        bar_bottom: f32,
+        bar_left: f32,
+        bar_right: f32,
+        ws_id: usize,
+        wallpaper: &str,
+    ) {
         self.scale = scale;
         self.active_ws = ws_id;
         self.active_wallpaper = wallpaper.to_string();
         let insets = GridInsets {
             bar_top,
             bar_bottom,
+            bar_left,
+            bar_right,
             ..Default::default()
         };
         self.insets = insets;
@@ -1423,7 +1450,9 @@ fn seed_default_doc(
     let key = LayoutKey::new(user, 1, &profile, &config.wallpaper_path);
     doc.ensure_sheet(&key, None);
     let encoded = key.encode();
-    let rows = metrics.rows.max(1);
+    // Keep at most 7 icons per column on initial seed so bottom icons always
+    // retain generous clearance above the 56px taskbar (never clipped).
+    let rows = metrics.rows.min(7).max(1);
     let mut ids: Vec<String> = crate::ui::desktop_config::DEFAULT_DESKTOP_ICONS
         .iter()
         .map(|s| (*s).to_string())

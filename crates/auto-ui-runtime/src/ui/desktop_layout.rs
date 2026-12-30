@@ -2366,12 +2366,14 @@ pub fn preview_legacy_migration(input: &LegacyInputs) -> MigrationPreview {
             free_icons.push(app_id.clone());
         }
 
-        // Remaining icons fill column-major (col 0 top-to-bottom, then col 1, ...).
+        // Remaining icons fill column-major with bottom taskbar clearance
+        // (cap at `rows - 2` on tall viewports >= 8 rows so bottom icons are never clipped).
+        let icon_rows = if rows >= 8 { rows - 2 } else { rows.max(1) };
         for app_id in free_icons {
             let mut k = 0usize;
             loop {
-                let c = k / rows;
-                let r = k % rows;
+                let c = k / icon_rows;
+                let r = k % icon_rows;
                 if !occupied.contains(&(c, r)) {
                     occupied.insert((c, r));
                     placements.push(Placement {
