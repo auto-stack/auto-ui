@@ -208,6 +208,11 @@ def resolve_themes(source, root):
         imports.extend(names)
     pac = next((d / "pac.at" for d in source.parents if (d / "pac.at").is_file()), None)
     data = pac.read_bytes() if pac else None
+    return resolve_theme_imports(pac, data, imports)
+
+
+def resolve_theme_imports(pac, data, imports):
+    """Validate a resolved set of theme names against the same pac.at bytes."""
     directory = _dependency(pac, data) if pac else None
     if imports and directory is None:
         raise ValueError("use themes.themes requires a pac.at theme dependency")
