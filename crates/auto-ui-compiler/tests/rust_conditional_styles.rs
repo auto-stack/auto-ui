@@ -202,3 +202,62 @@ widget Labels {
     assert!(text.contains("__at_idx(&(table)"), "{text}");
     assert!(!text.contains("as i64) as i32"), "{text}");
 }
+
+#[test]
+fn explicit_string_conversion_reads_json_members_before_scalar_projection() {
+    let code = generate(
+        r#"
+widget Session {
+    model {
+        var tabs List = []
+        var output str = ""
+        var path str = ""
+        var serial int = 0
+    }
+    msg { Save(int) }
+    view { text .output }
+    on {
+        .Save(i) -> {
+            .output = "{\"cline\":" + .tabs[i].cline.str() + ",\"ccol\":" + .tabs[i].ccol.str() + ",\"loaded\":" + .tabs[i].loaded.to_str() + "}"
+            .path = .tabs[i].path.str()
+            .path = .path + .serial.str()
+        }
+    }
+}
+"#,
+    );
+    let arm = code
+        .split("SessionMsg::Save(i) =>")
+        .nth(1)
+        .expect("Save arm");
+    for name in ["cline", "ccol", "loaded", "path"] {
+        let raw = format!(r#"__at_str(&(__at_idx(&(self.tabs), (i) as i64)["{name}"]))"#);
+        assert!(arm.contains(&raw), "expected {raw} in {arm}");
+    }
+    assert!(arm.contains("(self.serial).to_string()"), "{arm}");
+    assert!(!arm.contains(".as_str().unwrap_or_default()"), "{arm}");
+}
+
+#[test]
+fn loop_class_ids_convert_dynamic_numbers_without_losing_the_suffix() {
+    let src = r#"
+fn graph_depth_items() List {
+    return [{ id: 1, label: "1 跳" }, { id: 2, label: "2 跳" }]
+}
+widget Graph {
+    computed { depth_rows => graph_depth_items() }
+    view {
+        row {
+            for d in .depth_rows {
+                button (text: d.label, class: "jade-graph-hop-" + d.id.str()) {}
+            }
+        }
+    }
+}
+"#;
+    let mut generator = RustGenerator::new();
+    generator.register_bare_fn_sigs_from_source(src, true);
+    let code = generate_with(src, generator);
+    assert!(code.contains(r#"__at_str(&(d["id"]))"#), "{code}");
+    assert!(code.contains("jade-graph-hop-"), "{code}");
+}
