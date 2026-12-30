@@ -1,4 +1,4 @@
-"""Project generated AGE declarations onto AutoUI frames using AAV results."""
+"""Check fixed AGE views for the shared desktop component representation."""
 
 
 def _put(table, key, value, at):
@@ -59,7 +59,7 @@ def _component(root):
 
 
 class ViewProgram:
-    """A fixed view tree. The VM owns model values, handlers and text expressions."""
+    """A fixed view tree. Language tools own model values, handlers and text expressions."""
 
     def __init__(self, root):
         component, self._themes = _component(root)
@@ -189,6 +189,14 @@ class ViewProgram:
         if children and "children" not in out:
             raise children[0].error(f"unexpected child of {out['kind']}")
         return out
+
+    def blueprint(self):
+        """Keep binding and text indices identical across the VM and native targets."""
+        return dict(name=self.name, view=self._tree, handlers=[*self._handlers, *self.inline],
+                    text_count=self._text_count, bindings=self._bindings,
+                    design=dict(theme=self._theme_field, mode=self._mode_field,
+                                dark_when=[self._modes[v] == "dark" for v in (False, True)]
+                                if self._mode_field else [False, False]))
 
     def frame(self, seq: int, state: dict, texts: list[str]) -> dict:
         if (not isinstance(texts, list) or len(texts) != self._text_count

@@ -4,10 +4,12 @@ import asyncio
 from contextlib import asynccontextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
 
 from aace_view import ViewProgram
+from aace_ui_package import resolve_themes
 
 
 UI = Path(__file__).resolve().parents[1]
@@ -52,11 +54,11 @@ class Peer:
 
 
 @asynccontextmanager
-async def process(name, args, work):
+async def process(name, args, work, env=None):
     with (work / f"{name}.stdout").open("wb", buffering=0) as log, \
             (work / f"{name}.stderr").open("wb") as err:
         proc = await asyncio.create_subprocess_exec(
-            *args, cwd=work, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            *args, cwd=work, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=err, limit=1024 * 1024)
         try:
             yield Peer(name, proc, log)
@@ -139,15 +141,18 @@ async def next_frame(vm, program, fields, trace, seq, event=None):
     return frame
 
 
-async def display(opts, vm, program, fields, trace, frame):
+async def display(opts, vm, program, fields, trace, frame, desktop):
     work = opts.out
-    title = "AACE · AV · " + program.name
+    title = desktop.get("title", program.name)
+    env = os.environ.copy()
+    if "window" in desktop:
+        env.setdefault("AUTO_VM_WINDOW", desktop["window"])
     receipt = work / "window.json"
     args = [opts.host, "--live", "--title", title, "--evidence", receipt,
             "--hold-ms", str(opts.hold_ms)]
     events = []
     allowed = set(buttons(frame["view"])) | set(frame["bindings"].values())
-    async with process("host", args, work) as host:
+    async with process("host", args, work, env) as host:
         pid = host.proc.pid
         save(work / "launched.json", dict(title=title, pid=pid, host_sha256=digest(opts.host),
                                          argv=list(map(str, args))))
@@ -192,6 +197,7 @@ async def run(opts, evidence):
         raise ValueError(f"missing language adapter in {scripts}")
     sys.path.insert(0, str(scripts))
     from aace_ui import read_tree
+    from aace_ui_hir import component_hir
 
     source = opts.source.read_bytes()
     args = [opts.aav, opts.source.as_posix(), "--live"]
@@ -203,8 +209,12 @@ async def run(opts, evidence):
         (work / "generated-ast.txt").write_bytes(report.encode("utf-8"))
         root = read_tree(source, report)
         program = ViewProgram(root)
-        fields = {n.one(role="field").text(): n.one(role="ty").text()
-                  for n in root.walk() if n.kind == "age-model-field"}
+        package = resolve_themes(opts.source, root)
+        hir = component_hir(root, program.blueprint(), package)
+        save(work / "themes.json", package)
+        save(work / "component.json", hir)
+        evidence.update(component_sha256=digest(work / "component.json"))
+        fields = {key: field["type"] for key, field in hir["fields"].items()}
         if source != opts.source.read_bytes():
             raise ValueError("source changed during parsing")
         save(work / "source.json", dict(evidence, component=program.name, inline=program.inline,
@@ -216,7 +226,7 @@ async def run(opts, evidence):
             save(work / "view.json", frame)
             if not opts.no_window:
                 limit = opts.hold_ms / 1000 + 10 if opts.hold_ms else None
-                frame, events = await timed(display(opts, vm, program, fields, trace, frame),
+                frame, events = await timed(display(opts, vm, program, fields, trace, frame, hir["desktop"]),
                                             limit, "window shutdown")
         await timed(vm.finish(), REPLY_TIMEOUT, "AAV shutdown")
     if source != opts.source.read_bytes():
