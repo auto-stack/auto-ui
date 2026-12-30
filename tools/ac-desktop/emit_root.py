@@ -34,32 +34,67 @@ def host_binding(receipt):
     return f"unsafe {{\n                crate::{service}::bind(context.0)?;\n            }}"
 
 
-def record_members(elem, key, scalar):
+def member_tree(fields, encode, group, *, paths=True):
+    """Turn declaration-ordered leaf paths into typed record nodes.
+
+    The wire and the state text tail are both positional. Reopening a
+    previously closed group would change the order while reassembling it.
+    """
+    check(isinstance(fields, list) and 0 < len(fields) <= 65536, "invalid record fields")
+    root = {}
+    for field in fields:
+        path = field["name"]
+        check(isinstance(path, str), "invalid record path")
+        parts = path.split(".")
+        check(len(parts) <= (64 if paths else 1), f"unsupported record path {path}")
+        row = root
+        for part in parts[:-1]:
+            name(part)
+            if part in row:
+                check(isinstance(row[part], dict) and next(reversed(row)) == part,
+                      f"conflicting or reordered record path {path}")
+            row = row.setdefault(part, {})
+        key = name(parts[-1])
+        check(key not in row, f"duplicate record path {path}")
+        row[key] = encode(field)
+
+    def emit(node):
+        members = []
+        for key, value in node.items():
+            ty = group(emit(value)) if isinstance(value, dict) else value
+            members.append(f'("{key}",{ty})')
+        return ",".join(members)
+
+    return emit(root)
+
+
+def record_members(elem, key, scalar, *, paths=False):
     extent = elem["record_size"]
     check(type(extent) is int and 0 < extent <= 1 << 20, f"invalid aggregate size {key}")
-    layout, keys = [], set()
-    for field in elem["fields"]:
-        member = name(field["name"])
-        check(member not in keys, f"duplicate {member}")
-        keys.add(member)
+    end = 0
+
+    def encode(field):
+        nonlocal end
+        member = field["name"]
+        offset, width = field["offset"], field["width"]
+        check(type(offset) is int and type(width) is int and end <= offset,
+              f"invalid AC member offset {member}")
         if field["kind"] == "str" and field["type"] == "str":
-            field_kind = "Member::Text"
-        else:
-            offset = field["offset"]
-            check(field["kind"] == "scalar" and field["type"] in ("int", "bool", "float", "i64")
-                  and field["width"] == scalar[field["type"]][1]
-                  and type(offset) is int and 0 <= offset <= extent - field["width"],
-                  f"unsupported AC member {member}")
-            field_kind = f'Member::{scalar[field["type"]][0]}({offset})'
-        layout.append(f'("{member}",{field_kind})')
-    check(layout, f"empty record {key}")
-    return ",".join(layout)
+            # The pointer and length occupy twelve fixed bytes. Never use
+            # those bytes as a scalar or dereference them from this host.
+            end = offset + 12
+            check(width == 0 and end <= extent, f"invalid AC string slot {member}")
+            return "Member::Text"
+        end = offset + width
+        check(field["kind"] == "scalar" and field["type"] in ("int", "bool", "float", "i64")
+              and width == scalar[field["type"]][1] and end <= extent,
+              f"unsupported AC member {member}")
+        return f'Member::{scalar[field["type"]][0]}({offset})'
+
+    return member_tree(elem["fields"], encode, lambda s: f"Member::Nested(&[{s}])", paths=paths)
 
 
 def wire_schema(fields, leaf=False):
-    check(isinstance(fields, list) and fields, "empty record payload")
-    members, keys = [], set()
-
     def atom(kind, ty, width):
         variant = {("scalar", "int", 4): "Int", ("scalar", "i64", 8): "Wide",
                    ("scalar", "bool", 4): "Bool", ("scalar", "float", 4): "Float",
@@ -67,21 +102,20 @@ def wire_schema(fields, leaf=False):
         check(variant and type(width) is int, "unsupported record payload member")
         return "Wire::" + variant
 
-    for field in fields:
-        key = name(field["name"])
-        check(key not in keys, f"duplicate payload member {key}")
-        keys.add(key)
+    def encode(field):
         if field["kind"] == "list":
             check(not leaf, "nested list in record payload")
             if field["elem_kind"] == "record":
                 member = wire_schema(field["elem_fields"], True)
             else:
                 member = atom(field["elem_kind"], field["elem_type"], field["elem_width"])
-            member = f"Wire::List(&{member})"
-        else:
-            member = atom(field["kind"], field["type"], field["width"])
-        members.append(f'("{key}",{member})')
-    return 'Wire::Struct(&[' + ','.join(members) + '])'
+            return f"Wire::List(&{member})"
+        return atom(field["kind"], field["type"], field["width"])
+
+    def group(s):
+        return f"Wire::Struct(&[{s}])"
+
+    return group(member_tree(fields, encode, group, paths=not leaf))
 
 
 def generate(receipt, *, required_events=None):
@@ -123,7 +157,7 @@ def generate(receipt, *, required_events=None):
                   and reader == f"acmod.record.{m[1]}.v1", f"invalid record cell {key}")
             # The raw cell may contain pointers. Read the serialized export.
             decl[-1] = f'#[link_name="{reader}"] fn field{i}(ptr:i64,out:i64,cap:i32,status:i64)->i32;'
-            layout = record_members(rec, key, scalar)
+            layout = record_members(rec, key, scalar, paths=True)
             descriptor = f'Kind::Record({extent},&[{layout}])'
         elif ty in scalar:
             variant, width = scalar[ty]
