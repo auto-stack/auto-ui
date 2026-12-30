@@ -84,7 +84,16 @@ def collect(root, out, number, package):
                 ast={k: v["ast"] for k, v in ast["modules"].items()},
                 units=[u["source_sha256"] for u in code["units"]], events=history,
                 snapshots={k: hashes(desk / (k + ".txt")) for k in images})
-    detail = dict(build=build, screenshots=images, elapsed_ms=report["elapsed_ms"])
+    if number == "010":
+        frames = {}
+        for name in ("draft", "receipt"):
+            frame = read(desk / "client" / (name + ".json"))
+            check(frame["pid"] == report["pid"] and len(frame["line_pixels"]) == 2
+                  and min(frame["line_pixels"]) > 30, "missing client text")
+            frames[name] = hashes(desk / "client" / (name + ".png"))
+        same["client_frames"] = frames
+    detail = dict(build=build, screenshots=images, client_frames=same.get("client_frames", {}),
+                  elapsed_ms=report["elapsed_ms"])
     return same, detail
 
 

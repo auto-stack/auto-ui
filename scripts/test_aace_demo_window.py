@@ -75,6 +75,49 @@ class DemoWindow(Window):
             log = (self.out / "process.log").read_bytes()
             check(message.encode() in log, f"missing feedback for {event}")
 
+    def editor_frame(self, name):
+        """Check both lines on the actual dark contact form, including after Submit.
+
+        Iced offscreen screenshots can lose editor glyphs while the presented
+        frame still contains them. Keep both captures. The test uses the default
+        1280 x 800 layout at the monitor's scale and targets only this HWND.
+        """
+        import numpy as np
+        from PIL import Image
+        from aace_perf_window import Client
+
+        hwnd = self.api.window(self.process.pid)
+        check(hwnd and self.api.owns(hwnd, self.process.pid), "missing demo window")
+        width, height = self.api.size(hwnd)
+        check(abs(width / height - 1.6) < 0.01, "contact test requires default desktop size")
+        if not self.client:
+            self.client = Client(self.graphics, hwnd, (width, height))
+        while True:
+            self.remaining()
+            self.client.read()
+            frame = self.client.image
+            if frame is not None:
+                # Two separate line boxes inside the editor, away from borders.
+                counts = [int(np.count_nonzero(frame[
+                    round(y0 * height / 800):round(y1 * height / 800),
+                    round(685 * width / 1280):round(795 * width / 1280), 1] > 128))
+                    for y0, y1 in ((365, 388), (388, 420))]
+                # Do not reuse the draft frame for the submission. The receipt
+                # contains a green confirmation line below the editor.
+                box = frame[round(479*height/800):round(515*height/800),
+                            round(693*width/1280):round(1010*width/1280)]
+                receipt = np.count_nonzero((box[:, :, 1] > 150) & (box[:, :, 2] < 110)) > 30
+                if min(counts) > 30 and receipt == (name == "receipt"):
+                    break
+            time.sleep(0.02)
+        check(self.api.owns(hwnd, self.process.pid), "lost demo window")
+        folder = self.out / "client"
+        folder.mkdir(exist_ok=True)
+        Image.frombytes("RGB", (width, height), frame.tobytes(),
+                        "raw", "BGRX").save(folder / (name + ".png"), compress_level=1)
+        write_json(folder / (name + ".json"),
+                   dict(pid=self.process.pid, width=width, height=height, line_pixels=counts))
+
     def close_window(self):
         """Request a normal close only on the visible window of this test PID."""
         import win32con
@@ -103,6 +146,7 @@ class DemoWindow(Window):
         self.out.mkdir(parents=True)
         env = dict(os.environ, AUTOUI_MCP_PORT=str(self.port), AUTOUI_AACE_TRACE=str(self.trace),
                    AUTO_VM_STORAGE_FILE=str(self.out / "profile.json"))
+        env.pop("AUTO_VM_WINDOW", None)
         with (self.out / "process.log").open("wb") as log:
             self.process = subprocess.Popen([self.exe], cwd=self.out, env=env, stdout=log,
                                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -239,8 +283,13 @@ def contact(ui):
     ui.enter("you@example.com", "email", "demo@example.invalid", email="demo@example.invalid")
     note = "Desktop test\n第二行"
     ui.enter("How can we help?", "message", note, message=note)
-    ui.button("Send Message", "Submit", submitted=True)
-    ui.capture("receipt", "Thank you! Your message has been sent.")
+    # Exercise a rendered editor update independently from the subsequent
+    # submission. A state snapshot alone cannot verify the multiline repaint.
+    ui.capture("draft", note)
+    ui.editor_frame("draft")
+    ui.button("Send Message", "Submit", submitted=True, message=note)
+    ui.capture("receipt", note, "Thank you! Your message has been sent.")
+    ui.editor_frame("receipt")
 
 
 DEMOS = {
@@ -261,7 +310,25 @@ def main():
     exe = args.exe.resolve(strict=True)
     out = args.out.resolve()
     digest = sha256(exe.read_bytes()).hexdigest()
-    report = DemoWindow(exe, out, args.timeout).run(DEMOS[args.demo])
+    if args.demo == "010":
+        # One WinRT apartment, device and capture session for this entire window.
+        import ctypes
+        from aace_perf_window import Graphics, Win32
+        api = Win32()
+        old = api.dpi_context(ctypes.c_void_p(-4))
+        graphics = Graphics()
+        ui = DemoWindow(exe, out, args.timeout)
+        ui.api, ui.graphics, ui.client = api, graphics, None
+        try:
+            report = ui.run(DEMOS[args.demo])
+        finally:
+            if ui.client:
+                ui.client.close()
+            graphics.close()
+            if old:
+                api.dpi_context(old)
+    else:
+        report = DemoWindow(exe, out, args.timeout).run(DEMOS[args.demo])
     report.update(executable=str(exe), sha256=digest, demo=args.demo)
     write_json(out / "report.json", report)
     print(args.demo, report["elapsed_ms"], report.get("error", "OK"), flush=True)
