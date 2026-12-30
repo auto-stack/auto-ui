@@ -24,6 +24,15 @@ class DemoFrontend(unittest.TestCase):
         self.assertNotIn(b"p64_eval_expr", _desktop_code(package))
         self.assertEqual(package, resolve_app(directory))
 
+    def test_calculator(self):
+        self.project("011")
+
+    def test_clock(self):
+        self.project("012")
+
+    def test_mutable_records(self):
+        self.project("014")
+
     def test_original_packages(self):
         for number in DEMOS:
             with self.subTest(number=number):

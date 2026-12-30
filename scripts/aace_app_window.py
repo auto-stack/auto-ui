@@ -15,20 +15,26 @@ def _write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _product_calc(package):
+    declarations = {d["name"] for m in package["modules"].values() for d in m["declarations"]}
+    return package["name"] == "calculator" and {
+        "p64_eval_expr", "eval_err_msg_lang", "append_op"
+    }.issubset(declarations)
+
+
 def package_id(package):
     """Use one safe name for the executable and its private desktop state."""
     name = package["name"]
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name):
         raise ValueError(f"invalid desktop package name {name!r}")
-    return "auto-calc" if name == "calculator" else "auto-" + name.removeprefix("auto-")
+    if name == "calculator" and ("modules" not in package or _product_calc(package)):
+        return "auto-calc"
+    return "auto-" + name.removeprefix("auto-")
 
 
 def _desktop_code(package):
     # Standalone projects and offline performance probes copy main.rs.
-    declarations = {d["name"] for m in package["modules"].values() for d in m["declarations"]}
-    calc = package["name"] == "calculator" and {
-        "p64_eval_expr", "eval_err_msg_lang", "append_op"
-    }.issubset(declarations)
+    calc = _product_calc(package)
     base = Path(__file__).with_suffix(".rs")
     checks = base.with_name("aace_calc_checks.rs" if calc else "aace_window_checks.rs")
     return base.read_bytes() + b"\n" + checks.read_bytes()
@@ -83,7 +89,11 @@ def build(out: Path, project: Path, source: str, runtime_rs: str, target: Path,
     if source.replace("\r\n", "\n") != Path(package["entry"]).read_text(encoding="utf-8"):
         raise ValueError("widget source does not match the selected package")
     name = package_id(package)
-    component, inventory = emit(source, package)
+    if package.get("store"):
+        from aace_store_compile import emit_store
+        component, inventory = emit_store(source, package)
+    else:
+        component, inventory = emit(source, package)
     desktop = package["themes"]["desktop"]
     # Empty means the normal desktop size. Only explicit "fit" uses a compact card.
     app = f'''

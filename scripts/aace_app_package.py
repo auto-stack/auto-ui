@@ -85,11 +85,15 @@ def _module(path):
             if tokens[i].text == ".":
                 take(".")
                 target += "." + take("identifier").text
-            take(":")
-            symbols = [name()]
-            while tokens[i].text == ",":
-                take(",")
+            symbols = []
+            if tokens[i].text == ":":
+                take(":")
                 symbols.append(name())
+                while tokens[i].text == ",":
+                    take(",")
+                    symbols.append(name())
+            elif "." in target:
+                raise ValueError(f"{path}:{start}: expected named dependency import")
             imports.setdefault(target, []).extend(symbols)
             ranges.append(dict(module=target, start=start, end=tokens[i - 1].end))
         else:
@@ -103,6 +107,12 @@ def _module(path):
             if kind == "fn" or tokens[i].text == "(":
                 take("(")
             if kind == "fn" and tokens[i].text != "{":
+                if tokens[i].text == "?":
+                    take("?")
+                while tokens[i].text == "[":
+                    shape = take("[")
+                    if data[shape.start:shape.end].strip() != b"[]":
+                        raise ValueError(f"{path}:{shape.start}: expected [] return type")
                 take("identifier")
             if kind == "style":
                 take("=")
@@ -190,7 +200,16 @@ def _resolve(modules, entry, deps):
                 module["dependencies"].append(target)
             if origin is None:
                 raise ValueError(f"{module['path']}: missing module {target}")
-            missing = sorted(set(names) - set(origin["exports"]))
+            available = set(origin["exports"])
+            # Pre-export UI packages use explicit named imports from siblings
+            # with no public declarations. Never grant these across packages or
+            # expose unlisted helpers in a module with an explicit interface.
+            if "." not in target and not available and names:
+                available = {d["name"] for d in origin["declarations"]
+                             if d["kind"] in ("fn", "type", "widget", "node")}
+                if set(names) <= available:
+                    module.setdefault("legacy_imports", {})[target] = names.copy()
+            missing = sorted(set(names) - available)
             if missing:
                 private = [d["name"] for d in origin["declarations"] if d["name"] in missing]
                 reason = f" (private: {private})" if private else ""
@@ -226,6 +245,9 @@ def resolve_app(source):
         root = entry.parent.parent.parent
         if entry.parent != root / "src/front" or entry.suffix != ".at":
             raise ValueError(f"expected src/front/*.at, got {source}")
+    from aace_store_package import is_store, resolve_store
+    if is_store(root):
+        return resolve_store(root, entry)
     pac = root / "pac.at"
     data = pac.read_bytes()
     doc = _blocks(data)

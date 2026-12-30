@@ -142,10 +142,13 @@ class DemoWindow(Window):
         check(code == 0, f"unexpected window exit {code}")
         return code
 
+    def check_events(self):
+        check(len(self.trace.read_bytes().splitlines()) == len(self.steps), "unexpected event")
+
     def run(self, scenario):
         self.out.mkdir(parents=True)
         env = dict(os.environ, AUTOUI_MCP_PORT=str(self.port), AUTOUI_AACE_TRACE=str(self.trace),
-                   AUTO_VM_STORAGE_FILE=str(self.out / "profile.json"))
+                   AUTO_VM_STORAGE_FILE=str(getattr(self, "profile", self.out / "profile.json")))
         env.pop("AUTO_VM_WINDOW", None)
         with (self.out / "process.log").open("wb") as log:
             self.process = subprocess.Popen([self.exe], cwd=self.out, env=env, stdout=log,
@@ -154,7 +157,7 @@ class DemoWindow(Window):
         try:
             scenario(self)
             self.remaining()
-            check(len(self.trace.read_bytes().splitlines()) == len(self.steps), "unexpected event")
+            self.check_events()
             report["exit_code"] = self.close_window()
             report["passed"] = True
         except Exception as exc:

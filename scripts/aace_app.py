@@ -12,7 +12,7 @@ from aace_app_package import resolve_app
 LANG = Path(__file__).resolve().parents[2] / "auto-lang"
 sys.path.insert(0, str(LANG / "scripts"))
 from aace_ui import digest, read_tree, require, write_json
-from aace_app_ir import Program
+from aace_app_records import desktop_program
 from aace_app_codegen import compile_app
 
 
@@ -43,7 +43,7 @@ def analyze(package, frontend, folder, jobs):
     write_json(folder / "index.json", dict(frontend=digest(frontend), modules=dict(zip(order, stats))))
     entry = package["entry_module"]
     parsed = dict(zip(order, trees))
-    program = Program(parsed, entry, {k: v["imports"] for k, v in modules.items()})
+    program = desktop_program(parsed, entry, {k: v["imports"] for k, v in modules.items()})
     verify_widget(parsed[entry], package, program)
     return program
 
@@ -53,14 +53,14 @@ def verify_widget(root, package, program):
     import json
     from collections import Counter
     from aace_app_view import emit, TYPES
-    from aace_app_ir import role, parts
+    from aace_app_ir import role, parts, message_types
 
     _, view = emit(root.source.decode("utf8"), package)
     nodes = list(root.walk())
     find = lambda kind: [t for t in nodes if t.kind == kind]
     controls = Counter(t.text().split()[0] for t in nodes if t.kind in (
         "age-view-element", "age-view-compound-element", "age-view-if", "age-text-props",
-        "age-text-bare", "age-view-for"))
+        "age-text-bare", "age-text-item", "age-view-for"))
     fields, records = {}, {}
     for field in find("age-model-field"):
         name = role(field, "field")
@@ -70,12 +70,14 @@ def verify_widget(root, package, program):
                  for x in parts(record, "age-view-data-field")}
                 for record in field.walk() if record.kind == "age-view-data-record"
             ]
+            if name in program.fields:
+                fields[name] = "Vec<serde_json::Value>"
         else:
             fields[name] = TYPES[role(field, "ty")]
     expected = {
         "fields": fields,
         "records": records,
-        "messages": {role(t, "name"): [TYPES[role(x, "payload")] for x in parts(t, "age-msg-payload")]
+        "messages": {role(t, "name"): [TYPES[t0] for t0 in message_types(t)]
                      for t in find("age-msg-variant")},
         "keys": {json.loads(role(t, "key")): role(t, "handler") for t in find("age-bind-key")},
         "styles": {role(t, "name"): role(t, "value") for t in find("style-item")},
@@ -86,6 +88,10 @@ def verify_widget(root, package, program):
     synthetic = {f.name: ["String"] if f.input_field else []
                  for f in program.functions if f.handler and not f.initializer
                  and f.name not in expected["messages"]}
+    inferred = {k: [TYPES[ty] for ty in types] for k, types in program.inferred_messages.items()}
+    require(inferred == view.get("inferred_messages", {}), "inferred handler mismatch")
+    for name in inferred:
+        synthetic.pop(name, None)
     if program.no_action:
         synthetic["__NoAction"] = []
     expected["synthetic"] = synthetic
@@ -109,9 +115,14 @@ def main():
     start = time.perf_counter()
     package = resolve_app(a.source)
     write_json(a.out / "package.json", package)
-    p = analyze(package, a.frontend, a.out / "ast", a.jobs)
-    analyzed = time.perf_counter()
-    rust, lib = compile_app(p, a.backend, a.sdk, a.out / "code", a.vm_src, a.jobs)
+    if package.get("store"):
+        from aace_store_compile import compile_store
+        analyzed = time.perf_counter()
+        rust, lib = compile_store(package, a.frontend, a.out, a.backend, a.sdk, a.vm_src, a.jobs)
+    else:
+        p = analyze(package, a.frontend, a.out / "ast", a.jobs)
+        analyzed = time.perf_counter()
+        rust, lib = compile_app(p, a.backend, a.sdk, a.out / "code", a.vm_src, a.jobs)
     generated = time.perf_counter()
     source = Path(package["entry"]).read_bytes().decode("utf8")
     require(package == resolve_app(a.source), "package changed during compilation")
