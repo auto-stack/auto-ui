@@ -1,6 +1,8 @@
 """Windows integration tests. Supply the same four tool paths as aace_hello.py."""
 import argparse
 import json
+import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -85,6 +87,47 @@ class Hello(unittest.TestCase):
         self.invoke('fn label(n int) str {\n'
                     '    if n == 42 { return "ok | 42" }\n    return "wrong"\n}\n'
                     'node Demo { view { text label(6 * 7) {} } }', "ok | 42")
+
+    def test_separate_aav_event_dispatch(self):
+        # This sibling fixture is an event program. Exercise the SDK directly
+        # and keep this check separate from the static projection/window.
+        from aace_hello import parse_component
+
+        source = MIN / "app-a2r.at"
+        tree = parse_component(source, CONFIG.profiles, self.case)
+        rows = list(tree.walk())
+        field, = [i for i, n in enumerate(rows) if n.kind == "age-model-field"]
+        handler, = [i for i, n in enumerate(rows) if n.kind == "age-on-member"]
+        self.assertEqual(rows[field].one(role="field").text(), "count")
+        # Single-cell fixture. core_globals.at::global_definition uses the
+        # source row and initializer_mode() = 3. AAV takes the name, not index.
+        init = 3 * len(rows) + 3 * field + 2
+        report = self.case / "events.txt"
+        env = dict(os.environ, AAC1047_PROJECT=self.case.as_posix(), AAC1047_PACKAGE="app",
+                   AAC1047_INVENTORY="author", AAC1047_TYPED="1", AAC1047_HIR="events",
+                   AAC1047_OUTPUT=report.as_posix(), AAC1047_SYS_TARGET="Windows",
+                   AAC1047_STEPS="200000000", A2X_RT_BUDGET="2199023255552",
+                   AAC1450_COMPONENT="HelloA2r", AAC1450_INSTANCE="hello-0")
+        tools = CONFIG.sdk / "bin"
+        subprocess.run([tools / "aac1053-compile.exe"], cwd=self.case, env=env,
+                       capture_output=True, check=True, timeout=4)
+        s = report.read_text(encoding="utf-8")
+        self.assertIn(f"EVENT-HANDLER\tHelloA2r\tInc\t{handler}\t", s)
+        self.assertIn("G|global count#0 int mut", s)
+        blob = re.search(r"^ABC\|([0-9a-f]+)$", s, re.M)
+        self.assertIsNotNone(blob)
+        abc = self.case / "counter.abc"
+        abc.write_bytes(bytes.fromhex(blob[1]))
+        self.assertIn(f"HIR|MIR aac.base-mir/1 {abc.stat().st_size}\n|-1|-1", s)
+        events = (f"init=d{init};cells=0;ev=0:d{handler};ev=0:d{handler};ev=1:d{handler};"
+                  f"ev=0:d{handler}:12;ev=2:d{handler};ev=1:bogus")
+        p = subprocess.run([tools / "aav.exe", "age-dispatch", abc, "2", events],
+                           cwd=self.case, capture_output=True, check=True, timeout=4)
+        (self.case / "dispatch.txt").write_bytes(p.stdout)
+        out = dict(line.split("=", 1) for line in p.stdout.decode().splitlines())
+        for key, expected in {"STATUS": "OK", "DISPATCHED": "3", "REJECTED": "3",
+                              "INST_0": "i32:2", "INST_1": "i32:1", "LIVE_ALLOCS": "0"}.items():
+            self.assertEqual(out[key], expected, key)
 
     def test_missing_sdk(self):
         self.invoke(MIN / "app.at", reject="AAC/AAV rejected", missing=True)
