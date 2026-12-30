@@ -1,0 +1,135 @@
+"""Index the original Store samples before compiling their handlers."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from aace_app_package import resolve_app
+from aace_store_package import Reader, lex
+
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples/ui"
+
+
+class StoreIndex(unittest.TestCase):
+    def package(self, directory):
+        result = resolve_app(EXAMPLES / directory)
+        self.assertEqual(json.loads(json.dumps(result)), result)
+        self.assertEqual(set(result["modules"]), set(result["order"]))
+        self.assertEqual(result["order"][-1], "app")
+        for module in result["modules"].values():
+            raw = Path(module["path"]).read_bytes()
+            self.assertEqual(module["sha256"], sha256(raw).hexdigest())
+            for item in module["declarations"]:
+                self.assertIn(item["name"].encode(), raw[item["start"]:item["end"]])
+        return result
+
+    def test_calendar_compiles_only_bound_widget_and_helpers(self):
+        index = self.package("016-calendar")
+        self.assertEqual(set(index["modules"]), {"app", "calendar_store", "date_picker", "date_util"})
+        dep = index["dependencies"]["date_picker"]["modules"]
+        self.assertIn("date_range_picker", dep)
+        for key in ("date_picker", "date_util"):
+            self.assertEqual(index["modules"][key]["sha256"], dep[key]["sha256"])
+        funcs = index["modules"]["date_util"]["declarations"]
+        result = next(f["result"] for f in funcs if f["name"] == "weekday_header")
+        self.assertEqual(result, "[]str")
+        self.assertEqual(index["endpoints"], [])
+
+    def test_chat_stream_signature_and_endpoint(self):
+        index = self.package("017-chat")
+        headers = {f["name"]: f for f in index["modules"]["back.api"]["declarations"]}
+        self.assertEqual(headers["ChatEvent"]["kind"], "tag")
+        self.assertEqual(headers["stream"]["result"], "Stream<ChatEvent>")
+        self.assertIn(dict(method="GET", path="/api/stream", function="stream"), index["endpoints"])
+
+    def test_reader_routes_share_store_and_resolve_legacy_sibling(self):
+        index = self.package("018-book-reader")
+        self.assertEqual(index["routes"], {
+            "/": "pages.bookshelf", "/book/:id": "pages.book_detail",
+            "/book/:id/chapter/:ch": "pages.reading", "/settings": "pages.settings",
+        })
+        page = index["modules"]["pages.reading"]
+        self.assertEqual(page["imports"]["store"], ["BooksStore"])
+        self.assertEqual(index["store"]["module"], "book_store")
+        self.assertEqual(page["legacy_imports"], {"fmt": ["pct"]})
+        self.assertIn(dict(method="PUT", path="/api/books/:id/progress", function="update_progress"),
+                      index["endpoints"])
+        self.assertFalse(any(k.startswith("components.") for k in index["modules"]))
+
+    def test_video_routes_bind_native_api(self):
+        index = self.package("019-video-app")
+        self.assertEqual(index["routes"], {"/": "pages.home", "/watch/:id": "pages.watch"})
+        self.assertIn("toggle_like", index["modules"]["pages.watch"]["imports"]["back.api"])
+
+    def test_bad_collection_signature(self):
+        for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
+            with self.subTest(ty=ty), self.assertRaises(ValueError):
+                Reader(lex(ty.encode())).typename()
+
+
+class StoreFixtures(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory(dir=os.environ.get("AUTO_PLAN_ARTIFACTS"))
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.front = self.root / "src/front"
+        (self.front / "pages").mkdir(parents=True)
+        (self.root / "pac.at").write_bytes(b'name: "demo"\nversion: "1"\n')
+        (self.front / "session.at").write_bytes(b'store Session {}')
+        self.page = self.front / "pages/index.at"
+        self.page.write_bytes(b'use store: Session\nwidget index {}')
+        self.routes('"/" -> use index')
+
+    def routes(self, rules):
+        (self.front / "app.at").write_text(
+            'use session: Session\nwidget App { routes { ' + rules + ' } }', encoding="utf8")
+
+    def test_only_reachable_page_changes_package_identity(self):
+        baseline = resolve_app(self.root)
+        (self.front / "pages/spare.at").write_bytes(b'widget spare {}')
+        second = resolve_app(self.root)
+        self.assertEqual(second["unreferenced"], ["pages.spare"])
+        self.assertEqual(baseline["package_sha256"], second["package_sha256"])
+        self.page.write_bytes(b'widget index { view { text "changed" } }')
+        self.assertNotEqual(baseline["package_sha256"], resolve_app(self.root)["package_sha256"])
+
+    def test_unknown_route_wrong_widget_or_store(self):
+        self.routes('"/" -> use missing')
+        with self.assertRaisesRegex(ValueError, "unresolved route module"):
+            resolve_app(self.root)
+        self.routes('"/" -> use index')
+        self.page.write_bytes(b'widget Other {}')
+        with self.assertRaisesRegex(ValueError, "missing page widget"):
+            resolve_app(self.root)
+        self.page.write_bytes(b'use store: Other\nwidget index {}')
+        with self.assertRaisesRegex(ValueError, "does not export"):
+            resolve_app(self.root)
+
+    def test_invalid_or_ambiguous_routes(self):
+        for rules in ('"/:id" -> use index "/:name" -> use index',
+                      '"/:id/:id" -> use index', '"relative" -> use index', '"//" -> use index'):
+            with self.subTest(rules=rules), self.assertRaises(ValueError):
+                self.routes('"/" -> use index ' + rules)
+                resolve_app(self.root)
+
+    def test_legacy_import_respects_public_interface(self):
+        self.page.write_bytes(b'use fmt: pct\nwidget index {}')
+        (self.front / "fmt.at").write_bytes(b'fn pct() {}\npub fn other() {}')
+        with self.assertRaisesRegex(ValueError, "does not export"):
+            resolve_app(self.root)
+
+    def test_duplicate_service_endpoints(self):
+        back = self.root / "src/back"
+        back.mkdir()
+        header = b'#[api(method = "GET", path = "/demo")]\n'
+        (back / "api.at").write_bytes(header + b'pub fn a() {}\n' + header + b'pub fn b() {}\n')
+        with self.assertRaisesRegex(ValueError, "duplicate endpoint"):
+            resolve_app(self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,8 +17,13 @@ class Layout:
         self.inputs = set()
         self.scope = {}
         self.depth = 0
+        self.button_content = 0
+        self.inline_font = None
         self.used = set()
         self.styles = {}
+        self.focus_inputs = {}
+        self.pages = {}
+        self.media_pages = set()
         for (mod, name), tokens in p.recipes.items():
             check(len(tokens) == 1 and tokens[0].text.startswith('"'), f"invalid style {name}")
             self.styles[mod, name] = tokens[0].text
@@ -43,6 +48,8 @@ class Layout:
             return 'json!(' + quote(node[1]) + ')'
         if kind == 'id':
             return self.scope[node[1]]
+        if kind == "model" and node[1] in self.scope:
+            return self.scope[node[1]]
         if kind == "model" and (self.module,node[1]) in self.p.computed:
             r = Reader(self.p.computed[self.module,node[1]])
             result = self.expr(self.read(r))
@@ -65,6 +72,17 @@ class Layout:
         if kind == "call" and node[1][0] == "member" and node[1][2] == "len" and not node[2]:
             sequence = self.expr(node[1][1]).removesuffix(".clone()")
             return f'V::from(size(&({sequence})).unwrap())'
+        if kind == "call" and node[1][0] == "member" and node[1][2] == "to_string" and not node[2]:
+            return f'V::String({self.string(node[1][1])})'
+        if kind == "call" and node[1][0] == "id":
+            name = node[1][1]
+            imports = self.p.package["modules"][self.module]["imports"]
+            owner = next((m for m, names in imports.items() if name in names), self.module)
+            fn = self.p.names[owner, name]
+            check(fn.result and not fn.handler and len(fn.params) == len(node[2]),
+                  f"invalid view query {name}")
+            args = ", ".join(self.expr(v) for v in node[2])
+            return f'self.query_{fn.symbol}(vec![{args}])'
         if kind == "format":
             fragments = re.split(r'\$\{([^}]+)\}',node[1])
             parts = []
@@ -109,9 +127,12 @@ class Layout:
             yes = self.read(r)
             r.take('}')
             r.take('else')
-            r.take('{')
-            no = self.read(r)
-            r.take('}')
+            if r.peek() == "if":
+                no = self.read(r)
+            else:
+                r.take('{')
+                no = self.read(r)
+                r.take('}')
             return ("choice", test, yes, no)
         return expression(r, self.p.types)
 
@@ -122,6 +143,17 @@ class Layout:
             return quote(value[1])
         if value[0] == "choice":
             return f'if {self.test(value[1])} {{ {self.style(value[2])} }} else {{ {self.style(value[3])} }}'
+        if value[0] == "styles":
+            return f'&format!("{{}} {{}}", {self.style(value[1])}, {self.style(value[2])})'
+        if value[0] == "list":
+            check(value[1], "empty style list")
+            return '&[' + ", ".join(self.style(x) for x in value[1]) + '].join(" ")'
+        if value[0] == "binary" and value[1] == "+" and value[3] == ("lit", "%"):
+            prefix = value[2]
+            if prefix[:3] == ("binary", "+", ("lit", "width:")):
+                return f'&format!("w-[{{}}%]", {self.string(prefix[3])})'
+        if value[0] in ("member", "model", "format", "call", "binary"):
+            return "&" + self.string(value)
         raise ValueError(f"unsupported style {value}")
 
     def props(self, r, props):
@@ -130,17 +162,47 @@ class Layout:
             while r.accept("."):
                 name += "." + r.name()
             r.take(":")
-            check(name not in props, f"duplicate attribute {name}")
-            props[name] = self.read(r)
+            check(name not in props or name == "style", f"duplicate attribute {name}")
+            if name == "oninput" and r.peek() == "(" and r.peek(1) == ")":
+                r.block("(")
+                r.take("=>")
+                props[name] = ("lambda", r.block())
+            elif name in props:
+                props[name] = ("styles", props[name], self.read(r))
+            else:
+                props[name] = self.read(r)
             r.accept(",")
 
-    def group(self, tokens, kind, style):
+    def group(self, tokens, kind, style, modifiers=""):
         self.depth += 1
         name = f"row{self.depth}"
+        # Content buttons render their own row of labels. Their inline text
+        # does not inherit the row's font size from the native button.
+        previous = self.inline_font
+        self.inline_font = None
+        if self.button_content and kind == "row" and style.startswith('"'):
+            self.inline_font = next((c for c in json.loads(style).split() if self.font_size(c)), None)
         children = self.children(Reader(tokens), name)
+        self.inline_font = previous
         self.depth -= 1
-        return (f'{{let mut {name} = View::{kind}().style({style});\n'
-                f'{children}\n{name}.build()}}')
+        # A style token alone does not create an Iced scroll viewport.
+        # Keep the row's intrinsic width inside a horizontal scrollable.
+        horizontal = kind == 'row' and style.startswith('"') and 'overflow-x-auto' in json.loads(style).split()
+        if horizontal:
+            style = quote(" ".join(c for c in json.loads(style).split()
+                                   if c not in ('w-full', 'overflow-x-auto')))
+        group = (f'{{let mut {name} = View::{kind}(){modifiers}.style({style});\n'
+                 f'{children}\n{name}.build()}}')
+        if horizontal:
+            return (f'View::scrollable({group})'
+                    '.axes(auto_ui_runtime::ui::scroll::ScrollAxes::X).style("w-full h-auto").build()')
+        if "overflow-y-auto" in style or "overflow-auto" in style:
+            return group + ".with_overflow_scroll()"
+        return group
+
+    @staticmethod
+    def font_size(cls):
+        return re.fullmatch(r"text-(?:xs|sm|base|lg|\d*xl|\[[\d.]+(?:px|rem)\])", cls)
 
     def conditional(self, r, parent):
         test = self.test(self.read(r))
@@ -160,6 +222,8 @@ class Layout:
                 if r.accept("key"):
                     r.take(":")
                     check(r.take() == key, "expected row key")
+                    while r.accept("."):
+                        r.name()
                 previous = dict(self.scope)
                 self.scope[key] = f'{key}.clone()'
                 body = self.children(Reader(r.block()), parent)
@@ -183,7 +247,29 @@ class Layout:
 
     def node(self, r):
         kind = r.name()
+        if kind == "grid" and r.accept("-"):
+            r.take("item")
+            self.controls["grid-item"] += 1
+            content = Reader(r.block())
+            result = self.node(content)
+            check(not content.peek(), "grid-item expects one child")
+            # The grid track owns the available width, not the intrinsic
+            # width of its child. Keep fixed-width buttons centered in it.
+            return f'View::row().style("w-full justify-center").child({result}).build()'
         self.controls[kind] += 1
+        if kind == "outlet":
+            check(self.module == self.p.entry and self.p.routes and not self.pages,
+                  "an outlet requires a single routed shell")
+            cases = []
+            for _, module in self.p.routes:
+                if module in self.pages:
+                    continue
+                method = "page_" + module.replace(".", "_")
+                page = self.inline(module, self.p.views[module, ""], {})
+                self.pages[module] = f'fn {method}(&self) -> View<AppMsg> {{ {page} }}'
+                cases.append(f'Some(({quote(module)}, _)) => self.{method}(),')
+            return ('match resolve_route(&self.route) {' + "\n".join(cases)
+                    + '_ => View::Empty }')
         props = {}
         if r.peek() == "(":
             args = Reader(r.block("("))
@@ -192,7 +278,8 @@ class Layout:
         if kind in self.p.widgets:
             mod = self.p.widgets[kind]
             if mod not in self.p.props:
-                check(props.keys() == self.p.callbacks[mod].keys(), f"unexpected widget arguments {kind}")
+                args = {k for k in props if self.p.name(mod,k) not in self.p.input_fields}
+                check(args == self.p.callbacks[mod].keys(), f"unexpected widget arguments {kind}")
             if r.peek() == "{":
                 check(not r.block(), f"unexpected children of {kind}")
             return self.inline(mod, self.p.views[mod,""], {})
@@ -204,13 +291,42 @@ class Layout:
             return self.inline(mod, tokens, scope)
 
         label = None
-        if kind in ('text','h1') or (kind == 'button' and r.peek() != '{'):
-            label = self.read(r)
+        if kind in ('text','h1','h2') or (kind == 'button' and r.peek() != '{' and not props):
+            # In 'button "OK" (onclick: .Submit)' the argument list belongs
+            # to the element, not the quoted label.
+            if r.peek().startswith('"') and r.peek(1) == '(':
+                label = ("lit", json.loads(r.take()))
+                args = Reader(r.block("("))
+                self.props(args, props)
+                check(not args.peek(), f"unparsed attributes on {kind}")
+            else:
+                label = self.read(r)
         children = Reader(r.block() if r.peek() == '{' else [])
         self.props(children, props)
         nodes = children.tokens[children.at:]
         style = self.style(props.pop('style', props.pop('class', ('lit', ''))))
-        if kind in ('row','col','sidebar_provider','sidebar_content','sidebar_group',
+        if kind == "link" or (kind == "sidebar_menu_button" and "to" in props):
+            path = props.pop("to")
+            check(path[0] == "lit" and path[1] in dict(self.p.routes), "unknown route link")
+            exact = props.pop("exact", ("lit", False))
+            check(exact[0] == "lit" and type(exact[1]) is bool, "invalid exact link")
+            is_current = f"self.route == {quote(path[1])}" if exact[1] else (
+                f"self.route == {quote(path[1])} || self.route.starts_with({quote(path[1] + '/')})")
+            action = f'AppMsg::__Navigate({self.string(path)})'
+            content = self.group(nodes, 'row', '"w-full gap-2 items-center"')
+            check(not props, f"unexpected link properties {props.keys()}")
+            base = "w-full px-3 py-2 rounded-md" if kind != "link" else "w-auto"
+            return ('label_button(View::Button { label:String::new(), '
+                    + f'onclick:{action}, disabled:false, content:Some(Box::new({content})), '
+                    + f'style:Style::parse(&format!("{base} {{}} {{}}", {style}, '
+                    + f'if {is_current} {{"bg-accent"}} else {{"bg-transparent"}})).ok(), '
+                    + 'on_right_click:None, keyboard:None })')
+        if kind == "grid":
+            cols, gap = props.pop("cols"), props.pop("gap", ("lit", 0))
+            check(cols[0] == gap[0] == "lit" and type(cols[1]) is int and cols[1] > 0
+                  and type(gap[1]) is int and gap[1] >= 0, "invalid grid size")
+            out = self.group(nodes, 'grid', style, f'.cols({cols[1]}).spacing({gap[1]})')
+        elif kind in ('row','col','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
                        sidebar_content="w-full flex-1 overflow-y-auto",
@@ -218,12 +334,32 @@ class Layout:
                        sidebar_group="w-full gap-1", sidebar_menu="w-full gap-1")
             if kind in cls:
                 style = f'&format!("{{}} {cls[kind]}",{style})'
-            out = self.group(nodes, 'row' if kind == 'row' else 'col', style)
+            if kind == "sidebar_provider" and style.startswith('"'):
+                # An auto-width column stretches inside its parent in CSS.
+                # Iced shrinks it to zero if its only child is a fill-width menu.
+                style = re.sub(r'(?<=[\s"])w-auto(?=[\s"])', 'w-full', style)
+            container = 'row' if kind == 'row' else 'col'
+            if 'onclick' in props:
+                action = self.action(props.pop('onclick'))
+                self.button_content += 1
+                content = self.group(nodes, container, '"w-full"')
+                self.button_content -= 1
+                out = ('label_button(View::Button { label:String::new(), '
+                       + f'onclick:{action}, disabled:false, content:Some(Box::new({content})), '
+                       + f'style:Style::parse({style}).ok(), on_right_click:None, keyboard:None' + '})')
+            else:
+                out = self.group(nodes, container, style)
         elif kind in ("input", "textarea"):
-            field = self.field(props.pop("value"))
+            binding = props.pop("value")
+            field = self.field(binding)
             self.inputs.add(field)
             placeholder = self.string(props.pop("placeholder", ("lit", "")))
-            callback = self.action(props.pop("oninput"), True)
+            target = props.pop("oninput")
+            implicit = getattr(self.p, "inline_inputs", {}).get((self.module, binding[-1]))
+            callback = f'AppMsg::{implicit}' if implicit else self.action(target, True)
+            if "id" in props:
+                props.pop("id")
+                self.focus_inputs[callback.split("::")[-1].removeprefix(self.module + "_")] = placeholder
             out = f'View::{kind}({placeholder}).value(text(&self.model["{field}"])).on_text({callback})'
             if kind == 'textarea':
                 out += f'.controlled("{field}".into())'
@@ -250,23 +386,73 @@ class Layout:
             out = ('View::Checkbox {' + f'is_checked:{checked}, label:String::new(), '
                    + f'on_toggle:Some({action}), style:Style::parse({style}).ok()' + '}')
             check(not nodes, "unexpected checkbox children")
+        elif kind == "progress":
+            value = self.expr(props.pop("value"))
+            maximum = self.expr(props.pop("max", ("lit", 100)))
+            check(not nodes, "progress expects no children")
+            out = ('View::progress_bar_styled('
+                   + f'(integer(&({value})).unwrap() as f32) / '
+                   + f'integer(&({maximum})).unwrap().max(1) as f32, {style})')
+        elif kind == "video":
+            check(not nodes and self.module in dict(self.p.routes).values(), "expected routed video")
+            self.media_pages.add(self.module)
+            media = self.string(props.pop("src"))
+            controls = self.test(props.pop("controls", ("lit", False)))
+            out = ('{ let src = crate::aace_video_src(' + media + '); View::Video { label:src.clone(), src, '
+                   'paused:true, position:None, seek_revision:None, tracking:None, volume:100, '
+                   'muted:false, rate:1.0, on_time_update:None, on_loaded_metadata:None, '
+                   'on_play_state:None, on_ended:None, on_media_error:None, media_key:None, '
+                   + f'style:Style::parse({style}).ok(), controls:{controls}' + ' } }')
         elif kind == 'icon':
             icon = self.string(props.pop("name"))
             size = self.string(props.pop("size", ("lit",16)))
             out = f'store_icon({icon}, {size}, {style})'
             check(not nodes, "unexpected icon children")
-        elif kind in ("text","h1") and "onclick" not in props:
-            out = f'crate::display_text({self.string(label)}, {style})'
+        elif kind in ("text","h1","h2") and "onclick" not in props:
+            # Native selectable text draws glyphs only. Keep the selection
+            # surface, but paint its background and padding on a content box.
+            classes = json.loads(style).split() if style.startswith('"') else []
+            if self.inline_font and style.startswith('"') and not any(map(self.font_size, classes)):
+                classes.append(self.inline_font)
+                style = quote(" ".join(classes))
+            if any(c.startswith("bg-") for c in classes):
+                box = ("bg-", "rounded", "shadow", "border", "p-", "px-", "py-",
+                       "pt-", "pb-", "pl-", "pr-", "m-", "mx-", "my-", "mt-",
+                       "mb-", "ml-", "mr-", "w-", "h-", "max-w-", "min-w-")
+                outer = quote(" ".join(["w-auto"] + [c for c in classes if c.startswith(box)]))
+                inner = quote(" ".join(c for c in classes if not c.startswith(box)))
+                text = f'crate::display_text({self.string(label)}, {inner})'
+                out = f'View::row().style({outer}).child({text}).build()'
+            else:
+                out = f'crate::display_text({self.string(label)}, {style})'
             check(not nodes, "unexpected text children")
         elif kind in ("text","button","sidebar_menu_button"):
-            action = self.action(props.pop('onclick'))
+            if 'onclick' in props:
+                action = self.action(props.pop('onclick'))
+            else:
+                check(self.p.routes, "no handler for button")
+                action = 'AppMsg::__NoAction'
+            if 'variant' in props:
+                check(props.pop("variant") == ('lit', 'ghost'), "unknown button variant")
+                style = f'&format!("bg-transparent {{}}", {style})'
             if 'active' in props:
                 active = self.test(props.pop('active'))
                 if kind == "sidebar_menu_button":
                     style = f'&format!("w-full px-2 {{}}",{style})'
                 style = f'&format!("{{}} {{}}",{style}, if {active} {{"bg-accent"}} else {{"bg-transparent"}})'
-            disabled = self.test(props.pop("disabled")) if 'disabled' in props else 'false'
+            disabled = self.test(props.pop("disabled")) if 'disabled' in props else (
+                'true' if action == "AppMsg::__NoAction" else 'false')
             label = label or props.pop("text",props.pop("title",("lit","")))
+            keyboard = 'None'
+            focus = props.pop('id', None)
+            bindings = []
+            for key in list(props):
+                if key.startswith("onkeydown.") and key.endswith(".self.prevent"):
+                    bindings.append(f'({quote(key.split(".")[1])}.into(), {self.action(props.pop(key))})')
+            if focus:
+                keyboard = ('Some(auto_ui_runtime::ui::view::ButtonKeyboard {'
+                            f'focus_key:{self.string(focus)}, bindings:vec![{",".join(bindings)}]' + '})')
+            check(not bindings or focus, "scoped button bindings require an id")
             if "icon" in props:
                 content = f'Some(Box::new(store_icon({self.string(props.pop("icon"))}, "14".into(), "")))'
             elif nodes:
@@ -276,7 +462,7 @@ class Layout:
             else:
                 content = 'None'
             out = ('View::Button {' + f'label:{self.string(label)}, onclick:{action}, disabled:{disabled}, '
-                   + f'content:{content}, style:Style::parse({style}).ok(), on_right_click:None, keyboard:None' + '}')
+                   + f'content:{content}, style:Style::parse({style}).ok(), on_right_click:None, keyboard:{keyboard}' + '}')
             if content != 'None':
                 out = 'label_button(' + out + ')'
         else:
@@ -307,16 +493,21 @@ class Layout:
         check(not design.peek() and p.fields[dark][0] == "bool", "invalid design")
         variants, routes = [], []
         for name, types in p.messages.items():
-            check(len(types) <= 1, f"expected one or zero arguments for {name}")
             if not types:
                 variants.append(name)
                 route = f"self.on(AppMsg::{name});"
-            else:
+            elif len(types) == 1:
                 ty = TYPES.get(types[0],"V")
                 variants.append(f"{name}({ty})")
                 arg = "Some(s.to_string())" if ty == "String" else f"serde_json::from_str::<{ty}>(s).ok()"
                 route = (f'let Some(v) = arg.and_then(|s| {arg}) else {{ return false; }}; '
                          f'self.on(AppMsg::{name}(v));')
+            else:
+                ty = ",".join(TYPES.get(t, "V") for t in types)
+                variants.append(f"{name}({ty})")
+                args = ",".join(f'v.{i}' for i in range(len(types)))
+                route = (f'let Some(v) = arg.and_then(|s| serde_json::from_str::<({ty})>(s).ok()) '
+                         f'else {{ return false; }}; self.on(AppMsg::{name}({args}));')
             routes.append(f'"{name}" => {{ {route} true }},')
         named = "\n".join(f"pub fn view_{k}(&self) -> View<AppMsg> {{ {v} }}" for k,v in projections.items())
         fields = {k:t for k,(t,i) in p.fields.items() if not p.defaults[k][0].startswith("back.")}
@@ -326,13 +517,54 @@ class Layout:
                          theme=family, theme_field=dynamic, dark_field=dark, sensitive_fields=[])
         tick = ''
         timers = [f for f in p.functions if f.handler and f.local_name == "Tick"]
-        if timers:
+        if getattr(p, "timers", None):
+            ((module, msg), period), = p.timers.items()
+            check(not timers and p.messages[p.name(module, msg)] == [] and int(period) > 0,
+                  "invalid timer")
+            tick = (f'fn tick_msg(&self) -> Option<Self::Msg> {{ Some(AppMsg::{p.name(module, msg)}) }}\n'
+                    f'fn tick_interval_ms(&self) -> Option<u32> {{ Some({int(period)}) }}')
+        elif timers:
             timer, = timers
             interval = p.name(timer.module, "interval")
             tick = f'''fn tick_msg(&self) -> Option<Self::Msg> {{ Some(AppMsg::{timer.name}) }}
                 fn tick_interval_ms(&self) -> Option<u32> {{
                     u32::try_from(integer(&self.model["{interval}"])?).ok().filter(|v| *v != 0)
                 }}'''
+        state, defaults, skip = '', '', ''
+        if getattr(p, "routes", []):
+            check(self.pages and "/" in dict(p.routes), "missing routing outlet or root page")
+            variants += ["__Navigate(String)", "__NoAction"]
+            named += "\n" + "\n".join(self.pages.values())
+            state += '#[serde(skip)] route: String,\n'
+            defaults += ', route: "/".to_owned()'
+            skip = 'if matches!(msg, AppMsg::__NoAction) { return; }'
+            inventory["routes"] = dict(p.routes)
+            inventory["media_pages"] = sorted(self.media_pages)
+            if self.media_pages:
+                check(not tick, "multiple tick subscriptions on media route")
+                mask = " | ".join(f"Some(({quote(name)}, _))" for name in sorted(self.media_pages))
+                tick = f'''fn tick_msg(&self) -> Option<Self::Msg> {{ Some(AppMsg::__NoAction) }}
+                fn tick_interval_ms(&self) -> Option<u32> {{
+                    matches!(resolve_route(&self.route), {mask}).then_some(33)
+                }}'''
+        if any("ui.focus(" in "".join(t.text for t in f.tokens) for f in p.functions):
+            state += '#[serde(skip)] focus: Option<String>,\n'
+            defaults += ', focus: None'
+            input_ids = [f'{quote(event)} => format!("auto_input_{{}}_0_false", {value}),'
+                         for event, value in self.focus_inputs.items()]
+            tick += '''
+    fn take_focus_request(&mut self) -> Option<auto_ui_runtime::ui::component::FocusRequest> {
+        let key = self.focus.take()?;
+        let id = match key.as_str() {
+            ''' + "\n".join(input_ids) + '''
+            key => key.strip_prefix("[id='")?.strip_suffix("']")?.to_owned(),
+        };
+        Some(auto_ui_runtime::ui::component::FocusRequest::new(id, Default::default(), 0))
+    }'''
+        if state:
+            state = "\n    " + state
+        if skip:
+            skip = "\n        " + skip
         app = f'''
 use auto_ui_runtime::ui::{{Component, View, style::Style}};
 pub const SENSITIVE_FIELDS: &[&str] = &[];
@@ -348,7 +580,7 @@ pub struct App {{
     #[serde(skip)]
     db: V,
     #[serde(skip)]
-    temporary: bool,
+    temporary: bool,{state}
 }}
 
 fn store_icon(name: String, size:String, style:&str) -> View<AppMsg> {{
@@ -380,7 +612,7 @@ fn label_button(mut button: View<AppMsg>) -> View<AppMsg> {{
 impl App {{
     pub const THEME:&'static str = {quote(family)};
     pub fn new() -> Self {{
-        let mut app = Self{{ model: json!({{}}), db: json!({{}}), temporary: false }};
+        let mut app = Self{{ model: json!({{}}), db: json!({{}}), temporary: false{defaults} }};
         assert!(app.initialize(), "Store initialization failed, local database left unchanged");
         app.on(AppMsg::Init);
         app
@@ -396,7 +628,7 @@ impl Component for App {{
     type Msg = AppMsg;
     {tick}
     fn on(&mut self, msg: Self::Msg) {{
-        use auto_ui_runtime::ui::style::theme;
+        use auto_ui_runtime::ui::style::theme;{skip}
         let event = crate::tracing().then(|| msg.clone());
         if !self.handle(msg) {{
             crate::calculation_limit(self);

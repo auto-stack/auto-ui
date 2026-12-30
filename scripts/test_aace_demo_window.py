@@ -133,7 +133,12 @@ class DemoWindow(Window):
                 handles.append(hwnd)
             return True
 
-        win32gui.EnumWindows(owned, None)
+        # Model Init may arrive before the first visible frame on a restored
+        # profile. Keep the same scenario deadline and still require one HWND.
+        while not handles and self.process.poll() is None:
+            win32gui.EnumWindows(owned, None)
+            if not handles:
+                time.sleep(min(0.02, self.remaining()))
         check(len(handles) == 1, f"expected one visible window, found {len(handles)}")
         window, = handles
         check(win32process.GetWindowThreadProcessId(window)[1] == self.process.pid, "window changed")
@@ -145,10 +150,14 @@ class DemoWindow(Window):
     def check_events(self):
         check(len(self.trace.read_bytes().splitlines()) == len(self.steps), "unexpected event")
 
+    def extra_env(self):
+        return {}
+
     def run(self, scenario):
         self.out.mkdir(parents=True)
         env = dict(os.environ, AUTOUI_MCP_PORT=str(self.port), AUTOUI_AACE_TRACE=str(self.trace),
                    AUTO_VM_STORAGE_FILE=str(getattr(self, "profile", self.out / "profile.json")))
+        env.update(self.extra_env())
         env.pop("AUTO_VM_WINDOW", None)
         with (self.out / "process.log").open("wb") as log:
             self.process = subprocess.Popen([self.exe], cwd=self.out, env=env, stdout=log,

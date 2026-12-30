@@ -32,19 +32,22 @@ def package_id(package):
     return "auto-" + name.removeprefix("auto-")
 
 
-def _desktop_code(package):
+def _desktop_code(package, *, video=False):
     # Standalone projects and offline performance probes copy main.rs.
     calc = _product_calc(package)
     base = Path(__file__).with_suffix(".rs")
     checks = base.with_name("aace_calc_checks.rs" if calc else "aace_window_checks.rs")
-    return base.read_bytes() + b"\n" + checks.read_bytes()
+    code = base.read_bytes() + b"\n" + checks.read_bytes()
+    if video:
+        code += b"\n" + base.with_name("aace_video_probe.rs").read_bytes()
+    return code
 
 
-def _project(folder, package, target, obj, release):
+def _project(folder, package, target, obj, release, *, video=False):
     """Share the existing offline runtime dependencies and theme compiler."""
     name = "aace-app-" + sha256(str(folder).encode()).hexdigest()[:16]
     host = aace_link.UI.parent / "auto-lang/crates/auto-host-runtime"
-    manifest = aace_link.manifest(name, retained_grid=True) + f'''
+    manifest = aace_link.manifest(name, retained_grid=True, video=video) + f'''
 [dependencies.auto-host-runtime]
 path = {quote(host.as_posix())}
 
@@ -72,7 +75,7 @@ version = "3"
     (folder / "Cargo.toml").write_text(manifest, encoding="utf-8")
     shutil.copyfile(aace_link.UI / "Cargo.lock", folder / "Cargo.lock")
     shutil.copyfile(aace_link.TEMPLATES / "palette.rs", folder / "src/palette.rs")
-    (folder / "src/main.rs").write_bytes(_desktop_code(package))
+    (folder / "src/main.rs").write_bytes(_desktop_code(package, video=video))
     aace_link._palettes(folder, Path(package["themes"]["path"]), target, release)
     return aace_link._build(folder, name, target, release, folder, "build-")
 
@@ -111,7 +114,8 @@ pub const WINDOW: &str = {quote(desktop.get("window", ""))};
     src.mkdir(parents=True, exist_ok=False)
     (src / "app.rs").write_bytes((runtime_rs + "\n" + app).encode("utf-8"))
     _write_json(out / "view.json", inventory)
-    exe = _project(folder, package, target.resolve(), obj, release)
+    exe = _project(folder, package, target.resolve(), obj, release,
+                   video=bool(inventory["controls"].get("video")))
     if package["package_sha256"] != resolve_app(project)["package_sha256"]:
         raise ValueError("desktop inputs changed during build")
     result = out / "bin" / (name + exe.suffix)

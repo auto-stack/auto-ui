@@ -11,8 +11,13 @@ UI = Path(__file__).resolve().parents[1]
 TEMPLATES = UI / "crates/auto-ui-runtime/examples/aace_hello_window"
 
 
-def manifest(name, *, retained_grid=False):
-    options = ', features = ["aace-retained-grid"]' if retained_grid else ""
+def manifest(name, *, retained_grid=False, video=False):
+    features = []
+    if retained_grid:
+        features.append("aace-retained-grid")
+    if video:
+        features.append("mpv-widget")
+    options = f", features = {json.dumps(features)}" if features else ""
     crates = json.dumps((UI / "crates").as_posix(), ensure_ascii=False)[1:-1]
     return f'''[workspace]
 resolver = "2"

@@ -23,6 +23,23 @@ def canonical(data):
             metadata.append(dict(kind="api", method=match[1].decode(), path=match[2].decode(),
                                  function=items[i+4].text, offset=item.start))
             changes.append((item.start, attr.end, b" " * len(raw)))
+        elif item.text == "tag" and i + 2 < len(items):
+            # AGE already checks the same variant grammar in a message block.
+            # Keep the original tag and payload types for actual Store lowering.
+            name, body = items[i+1:i+3]
+            if body.text != "{":
+                raise ValueError("expected event union variants")
+            start = items[i-1].start if i and items[i-1].text == "pub" else item.start
+            changes.extend([(start, item.end, b"widget"),
+                            (body.start, body.start, b"{ msg "), (body.end, body.end, b"}")])
+            metadata.append(dict(kind="event-union", name=name.text, offset=item.start))
+        elif item.text == "fn" and i + 3 < len(items):
+            name, args, body = items[i+1:i+4]
+            if args.text == "(" and body.text == "{" and re.fullmatch(
+                    rb"\{\s*return\s*;?\s*\}", data[body.start:body.end]):
+                # A unit function containing only a bare return is an empty body.
+                changes.append((body.start, body.end, b"{}"))
+                metadata.append(dict(kind="empty-return", name=name.text, offset=item.start))
         elif item.text == "type" and i + 3 < len(items) and items[i+2].text == "=":
             body = items[i+3]
             if body.text != "{":

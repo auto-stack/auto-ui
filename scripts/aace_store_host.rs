@@ -10,6 +10,11 @@ struct Arena {
     more: [i32; 8],
     steps: usize,
     failed: bool,
+    focus: Option<String>,
+    route: String,
+    navigate: Option<String>,
+    writes: Vec<(String, String)>,
+    checkpoints: Vec<(Vec<V>, Vec<i32>, Option<String>, Option<String>, usize)>,
 }
 
 thread_local! {
@@ -137,6 +142,49 @@ impl Arena {
                                   ((b>>48)&0x3fff)|0x8000, b&0xffffffffffff))
             }
             36 => return Some(serde_json::from_str::<V>(self.get(x)?.as_str()?).is_ok() as i32),
+            37 => return Some(0),
+            38 => {
+                self.focus = Some(self.get(x)?.as_str()?.to_owned());
+                return Some(0);
+            }
+            39 => V::String(text(self.get(x)?)),
+            40 => {
+                self.checkpoints.push((self.items.clone(), self.slots.clone(),
+                                       self.navigate.clone(), self.focus.clone(), self.writes.len()));
+                return Some(0);
+            }
+            42 => V::String(self.get(x)?.as_str()?.trim().to_owned()),
+            43 => {
+                let value = self.get(x)?;
+                if let Some(s) = value.as_str() {
+                    V::from(s.parse::<i32>().ok()?)
+                } else if let Some(n) = integer(value) {
+                    V::from(n)
+                } else {
+                    let n = value.as_f64()?.trunc();
+                    if n < i32::MIN as f64 || n > i32::MAX as f64 { return None; }
+                    V::from(n as i32)
+                }
+            }
+            44 => {
+                let path = self.get(x)?.as_str()?;
+                if !path.starts_with('/') || path.starts_with("//") { return None; }
+                self.navigate = Some(path.to_owned());
+                return Some(0);
+            }
+            45 => V::from(self.route_param(self.get(x)?.as_str()?)?.parse::<i32>().ok()?),
+            46 => {
+                let key = self.get(x)?.as_str()?;
+                let value = self.writes.iter().rev().find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone()).unwrap_or_else(|| storage_get(key));
+                V::String(value)
+            }
+            47 => {
+                let key = self.get(x)?.as_str()?.to_owned();
+                let value = self.get(y)?.as_str()?.to_owned();
+                self.writes.push((key, value));
+                return Some(0);
+            }
             50 => {
                 *self.more.get_mut(x as usize)? = y;
                 return Some(0);
@@ -149,6 +197,22 @@ impl Arena {
 
     fn checked(&mut self, op: i32, x: i32, y: i32, z: i32) -> i32 {
         self.steps += 1;
+        if op == 41 && self.steps <= 1_000_000 {
+            if let Some((items, slots, navigate, focus, mark)) = self.checkpoints.pop() {
+                if self.failed {
+                    self.items = items;
+                    self.slots = slots;
+                    self.navigate = navigate;
+                    self.focus = focus;
+                    self.writes.truncate(mark);
+                    self.failed = false;
+                    return 1;
+                }
+                return 0;
+            }
+            self.failed = true;
+            return 1;
+        }
         if !self.failed && self.steps <= 1_000_000 {
             if let Some(result) = self.apply(op, x, y, z) {
                 return result;
@@ -169,7 +233,7 @@ impl Arena {
 
     fn snapshot(&mut self) -> Option<(V,V)> {
         let mut out = [json!({}), json!({})];
-        if self.failed { return None; }
+        if self.failed || !self.checkpoints.is_empty() { return None; }
         for (i, &(key, database)) in FIELDS.iter().enumerate() {
             let h = self.slots[i];
             out[database as usize][key] = self.get(h)?.clone();
@@ -182,7 +246,12 @@ impl Arena {
 
 fn enter(f: impl FnOnce()) -> Option<(V,V)> {
     f();
-    heap(|a| std::mem::take(a).snapshot())
+    let mut arena = heap(std::mem::take);
+    let state = arena.snapshot()?;
+    for (key, value) in arena.writes {
+        storage_set(&key, &value);
+    }
+    Some(state)
 }
 
 fn arg(value: V) -> i32 {

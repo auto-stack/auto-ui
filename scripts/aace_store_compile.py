@@ -1,6 +1,7 @@
 """Compile Store widget packages and link their local service implementation."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import re
 from pathlib import Path
 
 from aace_store_ir import Program
@@ -75,6 +76,7 @@ def _service(p, name, callback, call):
 
 
 def bindings(p, groups, backend):
+    from aace_store_dispatch import query_methods, route_code
     def quote(value):
         return json.dumps(value, ensure_ascii=False)
     lines = [Path(__file__).with_name("aace_store_host.rs").read_text(encoding="utf8")]
@@ -83,8 +85,15 @@ def bindings(p, groups, backend):
     fields, validators = [], []
 
     def valid(ty, var):
+        if ty.startswith("?"):
+            return f'(({var}).is_null() || ({valid(ty[1:], var)}))'
+        if ty == "Object":
+            return f'({var}).is_object()'
         if ty == "List":
             return f'({var}).is_array()'
+        if length := re.fullmatch(r"\[(\d+)\](.+)", ty):
+            size, element = length.groups()
+            return f'({var}).as_array().is_some_and(|a| a.len() == {int(size)} && a.iter().all(|v| {valid(element, "v")}))'
         if ty.startswith("[]"):
             return f'({var}).as_array().is_some_and(|a| a.iter().all(|v| {valid(ty[2:], "v")}))'
         if ty in p.types:
@@ -124,6 +133,16 @@ def bindings(p, groups, backend):
             invoke = call(fn, [f"arg(json!({k}))" for k in variables])
             routes.append(f"AppMsg::{fn.name}{pattern} => {invoke},")
     lines.append("_ => unreachable!(),\n}\n}")
+    support, begin, navigate, commit = route_code(p, call)
+    lines.append(support)
+    if getattr(p, "routes", []):
+        routes.append("AppMsg::__NoAction => 0,")
+        routes.append("AppMsg::__Navigate(url) => { heap(|a| a.navigate = Some(url)); 0 },")
+    end = ""
+    if any("ui.focus(" in "".join(t.text for t in f.tokens) for f in p.functions):
+        begin += "\nlet mut next_focus = None;"
+        end = "next_focus = heap(|a| a.focus.take());"
+        commit += "\nif next_focus.is_some() { self.focus = next_focus; }"
     complete = "\n".join(_service(p, *s, call) for s in p.services.items())
     if "inputs" in p.initial:
         complete += "\n" + call(p.initial["inputs"], []) + ";"
@@ -135,6 +154,7 @@ def bindings(p, groups, backend):
     lines.append(f'''
 const DATABASE_KEY: &str = concat!("aace.store.v1.", {quote(p.package["name"])});
 impl App {{
+    {query_methods(p, call)}
     fn initialize(&mut self) -> bool {{
         let saved = storage_get(DATABASE_KEY);
         heap(|a| a.load(&self.model, &self.db));
@@ -160,13 +180,17 @@ impl App {{
 
     fn handle(&mut self, msg: AppMsg) -> bool {{
         heap(|a| a.load(&self.model, &self.db));
+        {begin}
         let _initial = matches!(msg, AppMsg::Init);
         let Some((model, db)) = enter(|| {{
             match msg {{
                 {chr(10).join(routes)}
             }};
+            {navigate}
             {complete}
+            {end}
         }}) else {{ return false; }};
+        {commit}
         if !self.temporary && self.db != db {{ storage_set(DATABASE_KEY, &db.to_string()); }}
         self.model = model;
         self.db = db;
