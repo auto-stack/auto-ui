@@ -4,7 +4,7 @@ status: executing
 feature_name: desktop-ac-roots
 author: [Codex]
 created_at: 2026-12-28
-updated_at: 2026-12-29
+updated_at: 2026-12-30
 plan_revision: 1
 current_step: 1
 total_steps: 3
@@ -142,6 +142,18 @@ V-03 在 local/desktop-ac-roots 分支本地验证。Calendar、Edit 和 Jade �
 主测各取 12 次中位数。上轮 AC、本轮 AC、A2R 依次为 Calendar 周月导航六步 12.98 / 13.07 / 14.48 ms，Edit 标签切换百次 43.70 / 42.85 / 37.65 ms，Jade 查找开关百次 47.90 / 47.00 / 61.98 ms，阅读切换百次 70.18 / 68.98 / 79.22 ms。Edit 另行配对 36 组，46.60 / 46.45 / 40.73 ms，未确认整段稳定提速。正式包共 42 次启动。默认 AC 为 42.71、48.14、53.23 MiB，额外紧凑版为 42.08、47.29、52.15 MiB，分别只做一次额外窗口检查，另做 Calendar 自检。应用主构建后补了未解析字段诊断，重放三款界面逐字节相同。[正式版校验和](D:/autostack/plan-artifacts/desktop-ac-roots/dispatch/windows-x64/SHA256SUMS.txt) · [紧凑版校验和](D:/autostack/plan-artifacts/desktop-ac-roots/dispatch/compact/windows-x64/SHA256SUMS.txt)
 
 嵌套记录缺少 record_entry 时无法在宿主完整读取，通用异步调度和浏览器专属操作仍未覆盖，Jade Windows 自动草稿仍见 err:path。仅本地 Windows x64 验证，未合并、未上传。
+
+### 2026-12-30 嵌套记录、宿主与 Edit 会话验证
+
+本轮位于 D:/autostack/.wt/desktop-ac-roots 下的 local/desktop-ac-roots 分支。
+
+T-01 继续。基线 2a9724d86，33a2fea07、5237bd62a 共享状态投影代码，使用字段表统一解码，1,867 条服务请求结果不变。[体积对照](D:/autostack/plan-artifacts/desktop-ac-roots/session/size/README.md) 3a5e841af 对接语言侧 b6fc02af45，读写 int、bool 和 Str 叶字段，验证状态与参数嵌套记录。[实链回归](D:/autostack/plan-artifacts/desktop-ac-roots/session/records/README.md)
+
+58e9dc074 修复显式 str()、to_str() 对动态 JSON 数字与布尔字段的处理。[原式复验](D:/autostack/plan-artifacts/desktop-ac-roots/session/field-conversion/README.md) b3813ed43 将窗口关闭请求交给根组件，未接收时关闭请求窗口。5f41609d6 支持宿主显式启用 --async-services，对接三个真实服务对象。现有应用仍走同步调用。通用异步 UI 事件、任意嵌套列表和浏览器专属操作仍未覆盖。[队列与实链](D:/autostack/plan-artifacts/desktop-ac-roots/session/async/README.md)
+
+实测编译使用 finalbuild.py 和 matched 目录的本地 A2R 工具，编译期间存在并发负载。双方应用源文件逐一核验 16、12、58 份。Calendar、Jade 输入不变。Edit 在独立工作树修改 app.at 和 editor_store.at。运行工具 69 项回归、两批同源交互探针、42 次实窗、Calendar 自检与三次紧凑版开窗检查。上轮 AC、本轮 AC 和本轮 A2R 的交互中位数依次为 Calendar 周月导航六步 13.60 / 13.56 / 15.01，Edit 标签切换百次 55.99 / 20.48 / 24.15，Jade 查找开关百次 46.04 / 47.84 / 62.72，Jade 阅读切换百次 70.38 / 71.28 / 84.03 ms。Edit 含最后一次 Tick 整段用时 20.99 / 24.51 ms。
+
+Jade 盘符路径在两种实现都触发草稿 err:path，用斜杠根路径打开同一实际文件后均保存成功。手动保存及重开验证通过。[路径对照](D:/autostack/plan-artifacts/desktop-ac-roots/session/latest/jade-paths/results.json) · [命令、构建和完整结果](D:/autostack/plan-artifacts/desktop-ac-roots/session/验证报告.md) · [交付物校验](D:/autostack/plan-artifacts/desktop-ac-roots/session/latest/windows-x64/SHA256SUMS.txt)。仅在本机验证，未合并、未上传。
 
 ## 10. 待澄清事项
 正式编号待 Spark 分配。未授权上传或主线合入。
