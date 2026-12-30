@@ -1,5 +1,9 @@
 # auto-ui设计索引
 
+## AC 与 A2R 桌面应用移交 AACE（2026-12-30 提案）
+
+[实现边界与宿主契约](autoui/m3-linux-runtime-and-delivery.md#desktop-parity) · [后续优化与验收路线](autoui/desktop-release-roadmap.md) · [语言仓双轨路线](../../../auto-lang/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#desktop-parity)
+
 ## M6 B6 · Spark（2026-12-26 草案）
 
 [三类宿主的会话、许可与交付边界](autoui/m3-linux-runtime-and-delivery.md#m6-ui) · [UI-294～296 排期](../plans/README.md#m6-ui)

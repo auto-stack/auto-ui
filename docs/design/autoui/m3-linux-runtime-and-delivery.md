@@ -157,6 +157,8 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 | M9、M10 | 用带约束组件和受控生成验证诊断与失效。生成代码仍走共享检查 | 在两个 AMD64 系统各核运行时选用的目标资源，检查未误用 ARM64 缓存 |
 | M11、M12、M13 | 依次重放挂起后关窗、工作线程通知 UI、宿主失联及重连。核对象释放和资源回收 | Windows 核本机消息与线程亲和，Aunix 核 Wayland 事件与进程恢复。原 RQ 协议按实际接入范围复验 |
 
+桌面 Release 的后续工作见[静态宿主与实现替换](#desktop-parity)和[界面侧路线](desktop-release-roadmap.md)。
+
 ### M4 三案的开工与交付
 
 2026-12-24 · Spark [UI 计划簿](../../plans/README.md#m4-ui)中 3/3 已归档。UI-290 已复审合回 UI 主线（`9e8b5db7`），UI-291 已复审合回（实现 `e5e897d2`），生产默认 RACE。
@@ -210,3 +212,18 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
   - [UI-300](../../plans/archive/300-aace-u2-live-aav-desktop-projection.md)（[报告](../../reports/plan-300.md) · [复审](../../reviews/plan-300.md)）：完成 `AaceAavEngine` 视图文本插值、`mount()` 原子回滚与 `module.global.get` 序对齐；将 `ace_node_desktop.rs` 全部 6 处 `av_call` 在 `AaceAav` 轨直连进程内 `ui980` 宿主钩子（零 `install_ui980_lane()`、零 RACE），落地 `NodeDesktopBridge::load_aace_aav` 与 `run_vm.rs` 实时桌面窗接线，冻结 SDK 下实测开窗 → 5 次真实点击 → 实时文本叶刷新 → 关闭全程 `race_invocations == 0`、`LIVE_ALLOCS == 0`。
 - **Wave 2（候选）**：承接 `PLAN-157` 缺口审计台账中的 UI 侧阻塞，补齐 `auto-ui-compiler` 在 AACE 前端下的完整 `widget` 代码生成与 `shell-pack`（5 壳面）AA2R 生成通道，并通过 `auto-calc`、`auto-clock`、`auto-os-config` 真窗双轨对齐。
 - **Wave 3–4（候选）**：补齐 **AAC**（`auto` × `ac`）桌面车道与 L3 复杂首发应用/示例集；在三平台同版复验与恢复演练全部通过后，协同切换默认并物理清理 RACE 与旧桥接。
+
+<a id="desktop-parity"></a>
+
+### 双轨期间的桌面静态宿主与实现替换
+
+2026-12-30 · **设计提案**。遵循 [Design 78 §5.1](../../../../auto-lang/docs/design/78-v06-aace-and-product-architecture.md#desktop-parity) 的实现与编译路径划分。新增语言能力先交给 AACE 或可由两边实际调用的公共层。界面生成器和平台宿主可继续用 Rust。每个生成步骤须列清谁做语言判断、谁生成控件、谁执行应用事件。
+
+**已有接点。** [UI-296 组件会话](../../../crates/auto-ui-tools/src/m6_component_session.rs)在 `M6_AACE_UI=1` 下关联 `M5PS/1`、`M4CE/1` 与作者文件，交 [受检事件适配](../../../crates/auto-ui-compiler/src/ui_gen/checked_events.rs)生成无头候选。复用其身份核对、拒绝迟到结果及保留上个有效版本的规则。[UI-295 会话](../../../crates/age-ace-session/src/m6_session.rs)已经验证获许可的 ABC 执行。现有 [AC 模块](../../../crates/auto-ui-runtime/src/ui/ace_ac_guest.rs)和 [A2R 模块](../../../crates/auto-ui-runtime/src/ui/ace_a2r_guest.rs)可以贡献实例隔离用例。三类证据均须在完整静态 Release 上另验。
+
+**建议的接口边界。**
+
+1. **语义输入。** 由选定的实现提供同一代源码、入口、事件参数、类型、调用目标、所有权及服务签名。AutoUI 将其与模板、控件、路由和生命周期声明按来源关联。已有事件报告未提供的字段先登记缺口。禁止根据生成的 Rust 文本反推语言语义，禁止在 AACE 缺字段时隐式调用 RACE 重新检查。
+2. **两路生成。** AC 整合 AAC 生成的对象、静态根描述、服务和 Rust 窗口。A2R 整合 AA2R 生成的应用代码、离线依赖与同一套控件。将本地 `ac-surface` 和 `linked_store.py` 已验证的投影视作回归输入，逐个替换依赖字符串匹配的修补。UI 专属表达式按受检结构生成。通用表达式的规则由语言仓持有。先用最小程序定位丢失发生在受检数据、表达式生成还是宿主消费。
+3. **状态和事件。** 以根实例、挂载位置、业务键和代次辨别目标。状态发布、局部快照和失败回滚保持一致。可借用当前视图需要的字段，不得把借用带过写入、重挂载、挂起或线程边界。跨线程只传拥有的数据，UI 线程核对目标、票据和版本后提交。关窗先给目标根保存或拒绝关闭的机会。未处理时只关请求窗口。
+4. **共享的证据。** 界面布局、宿主 I/O、消息类型复用、运行库和应用修复均要在两种实现下核对实际调用和可观察结果。保留清晰的跨仓输入清单和首个失败位置。若一项只在单边可用，按[桌面路线](desktop-release-roadmap.md)保留未验项，避免把局部通过泛化为产品齐平。
