@@ -233,6 +233,7 @@ impl App {
 """
     if front is not None:
         pre, children, helpers = "", front["children"], front["helpers"]
+        children = share_child_messages(children, doc["widgets"])
     else:
         pre, children, helpers, snapshot = split_legacy(host, store)
         schemas[store]["snapshot"] = snapshot
@@ -276,6 +277,72 @@ impl App {
     source = pre + component + "\n" + children + "".join(models) + helpers
     if any(f"impl Component for {kind}" in source for kind in aliases.values()):
         raise ValueError("residual Rust Store logic")
+    return compact_snapshots(source)
+
+
+def share_child_messages(children, widgets):
+    # Each distinct Msg instantiates the entire View<Msg> mapping machinery.
+    # For compiler-generated, identical single-action children the payload
+    # carries no identity: the parent's distinct enum variants select the
+    # target and each child's own on() still handles the action.
+    first = {}
+
+    def alias(match):
+        widget, action = match.groups()
+        if (widget == "App" or widgets.get(widget, {}).get("messages") != {action: []}
+                or f"impl Component for {widget} {{\n    type Msg = {widget}Msg;" not in children):
+            return match.group()
+        name = first.setdefault(action, widget)
+        if name == widget:
+            return match.group()
+        return f'pub use {name}Msg as {widget}Msg;'
+
+    return re.sub(r'^#\[derive\(Clone, Debug, PartialEq\)\]\n'
+                  r'pub enum (\w+)Msg \{\n    (\w+),\n\}$', alias, children, flags=re.M)
+
+
+# Snapshot readers are generated for every component, even large Stores with
+# hundreds of scalar fields. Outline the repeated allocation, insertion and
+# prefixing paths. Match only the compiler's direct reads inside these methods.
+_SNAPSHOT_VALUE = "auto_ui_runtime::ui::auto_val::Value"
+_SNAPSHOT_MAP = f"std::collections::HashMap<String, {_SNAPSHOT_VALUE}>"
+_SNAPSHOT = re.compile(
+    r"^    fn state_snapshot\(&self\) -> " + re.escape(_SNAPSHOT_MAP) + r" \{\n.*?^    \}",
+    re.M | re.S)
+_SCALAR_READ = re.compile(
+    r'^        m\.insert\("(\w+)"\.to_string\(\), ' + _SNAPSHOT_VALUE +
+    r'::(str|Int|Bool|Float)\((&?self\.\w+(?: as f64)?)\)\);$', re.M)
+_CHILD_READ = re.compile(
+    r'^        for \(k, v\) in (self\.\w+\.state_snapshot\(\)) '
+    r'\{ m\.insert\(format!\("\{\}\.\{\}", "(\w+)", k\), v\); \}$', re.M)
+
+
+def compact_snapshots(source):
+    used = set()
+
+    def scalar(match):
+        name, kind, expr = match.groups()
+        used.add(kind)
+        return f'        __ac_snapshot_{kind.lower()}(&mut m, "{name}", {expr});'
+
+    def child(match):
+        expr, name = match.groups()
+        used.add("child")
+        return f'        __ac_snapshot_child(&mut m, "{name}", {expr});'
+
+    def snapshot(match):
+        return _CHILD_READ.sub(child, _SCALAR_READ.sub(scalar, match.group()))
+
+    source = _SNAPSHOT.sub(snapshot, source)
+    for kind, ty in (("str", "&str"), ("Int", "i32"), ("Bool", "bool"),
+                     ("Float", "f64"), ("child", _SNAPSHOT_MAP)):
+        if kind not in used:
+            continue
+        body = ('for (k, v) in value { m.insert(format!("{}.{}", name, k), v); }'
+                if kind == "child" else
+                f'm.insert(name.to_string(), {_SNAPSHOT_VALUE}::{kind}(value));')
+        source += (f'\n#[inline(never)]\nfn __ac_snapshot_{kind.lower()}('
+                   f'm: &mut {_SNAPSHOT_MAP}, name: &str, value: {ty}) {{ {body} }}\n')
     return source
 
 

@@ -3,10 +3,51 @@ from pathlib import Path
 import unittest
 
 from child_store import child_bridge
-from linked_store import assemble, checked_handlers, navigation_metadata, projection, timer_metadata
+from linked_store import (assemble, checked_handlers, compact_snapshots, navigation_metadata,
+                          projection, share_child_messages, timer_metadata)
 
 
 class Children(unittest.TestCase):
+    def test_only_generated_single_action_siblings_share_view_payloads(self):
+        def child(name, action):
+            return (f"#[derive(Clone, Debug, PartialEq)]\npub enum {name}Msg {{\n    {action},\n}}\n"
+                    f"impl Component for {name} {{\n    type Msg = {name}Msg;\n}}\n")
+
+        widgets = {name: {"messages": {"Close": []}} for name in ("App", "A", "B", "Multi")}
+        widgets["C"] = {"messages": {"Close": ["String"]}}
+        widgets["D"] = {"messages": {"Open": []}}
+        children = "".join(child(n, "Close") for n in ("App", "A", "B", "C", "Unknown"))
+        children += child("D", "Open") + child("Multi", "Close,\n    Open")
+        children += "pub enum ParentMsg {\n    A(AMsg),\n    B(BMsg),\n}\n"
+        self.assertEqual(share_child_messages(children, widgets), children.replace(
+            "#[derive(Clone, Debug, PartialEq)]\npub enum BMsg {\n    Close,\n}",
+            "pub use AMsg as BMsg;"))
+
+    def test_snapshot_helpers_keep_keys_types_and_child_aliases(self):
+        value = "auto_ui_runtime::ui::auto_val::Value"
+        read = f'        m.insert("title".to_string(), {value}::str(&self.caption));'
+        custom = f'        m.insert("total".to_string(), {value}::Int(self.sum()));'
+        method = f'''    fn state_snapshot(&self) -> std::collections::HashMap<String, {value}> {{
+        let mut m = std::collections::HashMap::new();
+{read}
+        m.insert("active".to_string(), {value}::Bool(self.enabled));
+        m.insert("ratio".to_string(), {value}::Float(self.ratio as f64));
+{custom}
+        for (k, v) in self.panel.state_snapshot() {{ m.insert(format!("{{}}.{{}}", "alias", k), v); }}
+        m
+    }}
+'''
+        code = compact_snapshots(method * 2 + read)
+        self.assertEqual(code.count("fn __ac_snapshot_str("), 1)
+        self.assertEqual(code.count('__ac_snapshot_str(&mut m, "title", &self.caption);'), 2)
+        self.assertIn('__ac_snapshot_float(&mut m, "ratio", self.ratio as f64);', code)
+        self.assertIn('__ac_snapshot_bool(&mut m, "active", self.enabled);', code)
+        self.assertIn('__ac_snapshot_child(&mut m, "alias", self.panel.state_snapshot());', code)
+        self.assertNotIn("fn __ac_snapshot_int(", code)
+        self.assertEqual(code.count(custom), 2)
+        self.assertEqual(code.count(read), 1)
+        self.assertEqual(compact_snapshots(code), code)
+
     def test_absent_initialization_and_duplicates_are_errors(self):
         msg = dict(msg="Init", kind="handler")
         with self.assertRaisesRegex(ValueError, "Init"):
