@@ -5,6 +5,7 @@ Build each demo with aace_app.py in BUILDS/<number>/<backend>. Run with
 have completed. Each process gets its own storage and a fresh output directory.
 """
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -145,7 +146,6 @@ def collect(root, out, number, package):
                                  if k != "date_picker_instance_token"} for row in actions]
         elif number == "017":
             import re
-            from hashlib import sha256
             same["chat"] = [{k: v for k, v in row["state"].items()
                              if k != "clock_secs"} for row in actions]
             for name in images:
@@ -182,11 +182,18 @@ def collect(root, out, number, package):
     if number in RESTART or number in RESTORE:
         detail["reopen_ms"] = again["elapsed_ms"]
     if number == "019":
-        from aace_video_probe import verify_video
+        from aace_video_probe import CLIP, verify_video
         info = verify_video(desk)
         check(read(desk / "playback.json") == info, "player trace changed")
         detail["playback"] = info
         same["fixture"] = info["fixture_sha256"]
+        # Each isolated window has its own absolute media path. Require
+        # exactly that source, then compare the complete tree by clip digest.
+        watch = (desk / "watch.txt").read_text(encoding="utf8")
+        source = f'[Video] {(desk / CLIP).resolve().as_posix()}'
+        check("watch" in images and watch.count(source + '"') == 1, "wrong video source")
+        stable = watch.replace(source + '"', '[Video] ' + same["fixture"] + '"')
+        same["snapshots"]["watch"] = sha256(stable.encode()).hexdigest()
     return same, detail
 
 
