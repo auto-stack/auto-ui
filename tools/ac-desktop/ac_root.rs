@@ -13,6 +13,7 @@ enum Member {
     Float(usize),
     Boolean(usize),
     Text,
+    List,
     Nested(Members),
 }
 type Members = &'static [(&'static str, Member)];
@@ -25,6 +26,7 @@ enum Element {
     Text,
     Json,
     Object,
+    Record(usize, Members),
 }
 enum Kind {
     Integer,
@@ -32,6 +34,7 @@ enum Kind {
     Float,
     Boolean,
     Text,
+    Optional(Elem, Element),
     List(Elem, Element),
     Rows(Elem, usize, Members),
     Record(usize, Members),
@@ -416,6 +419,14 @@ fn read(ptr: i64, field: Field, kind: &Kind) -> Result<Value> {
         Kind::Float => float_word(&bytes)?,
         Kind::Boolean => (word(&bytes)? != 0).into(),
         Kind::Text => String::from_utf8(bytes).map_err(|e| e.to_string())?.into(),
+        Kind::Optional(element, item) => match word(&bytes)? {
+            0 => Value::Null,
+            1 => {
+                let image = copy(|out, cap, status| unsafe { element(ptr, 0, out, cap, status) })?;
+                list_item(image, item)?
+            }
+            _ => return Err("invalid AC optional count".into()),
+        },
         Kind::Rows(element, ..) | Kind::List(element, _) => {
             let count = word(&bytes)?;
             if !(0..=1_000_000).contains(&count) {
@@ -452,6 +463,7 @@ fn list_item(image: Vec<u8>, item: Element) -> Result<Value> {
         Element::Text => String::from_utf8(image)
             .map(Value::String)
             .map_err(|e| e.to_string()),
+        Element::Record(extent, members) => record(&image, extent, members),
         Element::Json | Element::Object => {
             let item_value: Value = serde_json::from_slice(&image).map_err(|e| e.to_string())?;
             if matches!(item, Element::Object) && !item_value.is_object() {
@@ -485,13 +497,20 @@ fn record_object(fixed: &[u8], tail: &mut &[u8], members: Members) -> Result<Val
                 (word(fixed.get(at..).ok_or("invalid boolean offset")?)? != 0).into()
             }
             Member::Nested(fields) => record_object(fixed, tail, fields)?,
-            Member::Text => {
+            Member::Text | Member::List => {
                 let n = usize::try_from(word(tail)?).map_err(|_| "negative field length")?;
-                *tail = &tail[4..];
-                let text = std::str::from_utf8(tail.get(..n).ok_or("truncated string")?)
-                    .map_err(|e| e.to_string())?;
-                *tail = &tail[n..];
-                Value::String(text.to_owned())
+                let field = tail.get(4..4 + n).ok_or("truncated record field")?;
+                *tail = &tail[4 + n..];
+                if matches!(member, Member::List) {
+                    let items: Vec<Value> = serde_json::from_slice(field)
+                        .map_err(|e| format!("invalid nested list {name}: {e}"))?;
+                    if items.len() > 1_000_000 {
+                        return Err("invalid nested list length".into());
+                    }
+                    Value::Array(items)
+                } else {
+                    Value::String(std::str::from_utf8(field).map_err(|e| e.to_string())?.to_owned())
+                }
             }
         };
         row.insert(name.to_owned(), value);
