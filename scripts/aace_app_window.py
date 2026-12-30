@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import shutil
 
 import aace_link
@@ -12,6 +13,25 @@ from aace_app_view import emit, quote
 
 def _write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def package_id(package):
+    """Use one safe name for the executable and its private desktop state."""
+    name = package["name"]
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name):
+        raise ValueError(f"invalid desktop package name {name!r}")
+    return "auto-calc" if name == "calculator" else "auto-" + name.removeprefix("auto-")
+
+
+def _desktop_code(package):
+    # Standalone projects and offline performance probes copy main.rs.
+    declarations = {d["name"] for m in package["modules"].values() for d in m["declarations"]}
+    calc = package["name"] == "calculator" and {
+        "p64_eval_expr", "eval_err_msg_lang", "append_op"
+    }.issubset(declarations)
+    base = Path(__file__).with_suffix(".rs")
+    checks = base.with_name("aace_calc_checks.rs" if calc else "aace_window_checks.rs")
+    return base.read_bytes() + b"\n" + checks.read_bytes()
 
 
 def _project(folder, package, target, obj, release):
@@ -46,7 +66,7 @@ version = "3"
     (folder / "Cargo.toml").write_text(manifest, encoding="utf-8")
     shutil.copyfile(aace_link.UI / "Cargo.lock", folder / "Cargo.lock")
     shutil.copyfile(aace_link.TEMPLATES / "palette.rs", folder / "src/palette.rs")
-    shutil.copyfile(Path(__file__).with_suffix(".rs"), folder / "src/main.rs")
+    (folder / "src/main.rs").write_bytes(_desktop_code(package))
     aace_link._palettes(folder, Path(package["themes"]["path"]), target, release)
     return aace_link._build(folder, name, target, release, folder, "build-")
 
@@ -62,14 +82,17 @@ def build(out: Path, project: Path, source: str, runtime_rs: str, target: Path,
     package = resolve_app(project)
     if source.replace("\r\n", "\n") != Path(package["entry"]).read_text(encoding="utf-8"):
         raise ValueError("widget source does not match the selected package")
+    name = package_id(package)
     component, inventory = emit(source, package)
     desktop = package["themes"]["desktop"]
+    # Empty means the normal desktop size. Only explicit "fit" uses a compact card.
     app = f'''
 #[allow(unused_imports)]
 use crate::{{storage_get, storage_set, clipboard_get, clipboard_set}};
+pub const PACKAGE_ID: &str = {quote(name)};
 pub const TITLE: &str = {quote(desktop.get("title", package["name"]))};
 pub const VERSION: &str = {quote(package["version"])};
-pub const WINDOW: &str = {quote(desktop.get("window", "fit"))};
+pub const WINDOW: &str = {quote(desktop.get("window", ""))};
 {component}
 '''
     out = out.resolve()
@@ -81,7 +104,7 @@ pub const WINDOW: &str = {quote(desktop.get("window", "fit"))};
     exe = _project(folder, package, target.resolve(), obj, release)
     if package["package_sha256"] != resolve_app(project)["package_sha256"]:
         raise ValueError("desktop inputs changed during build")
-    result = out / "bin" / ("auto-calc" + exe.suffix)
+    result = out / "bin" / (name + exe.suffix)
     result.parent.mkdir(exist_ok=True)
     shutil.copy2(exe, result)
     _write_json(out / "window-build.json", {

@@ -3973,12 +3973,14 @@ impl<M: Clone + Debug> ViewTextareaBuilder<M> {
         self
     }
 
-    pub(crate) fn controlled(mut self, id: String) -> Self {
+    /// Keep the editor state associated with this stable, per-widget identity.
+    pub fn controlled(mut self, id: String) -> Self {
         self.editor_id = Some(id);
         self
     }
 
-    pub(crate) fn on_text(mut self, callback: impl Fn(String) -> M + Send + Sync + 'static) -> Self {
+    /// Build a typed message from the full edited value, including newlines.
+    pub fn on_text(mut self, callback: impl Fn(String) -> M + Send + Sync + 'static) -> Self {
         self.on_text = Some(TextInputCallback::new(callback));
         self
     }

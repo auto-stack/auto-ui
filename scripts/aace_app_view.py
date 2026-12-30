@@ -12,14 +12,21 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
 
-TYPES = {"int": "i32", "str": "String", "Str": "String", "bool": "bool", "float": "f64"}
+TYPES = {"int": "i32", "str": "String", "Str": "String", "bool": "bool", "float": "f64", "double": "f64"}
 IDENT = r"[a-zA-Z_]\w*"
 STRING = r'"(?:[^"\\]|\\.)*"'
-LEX = re.compile(rf'\s+|//[^\n]*|f?{STRING}|grid-item|\b{IDENT}|\d+|->|=>|!=|==|>=|<=|&&|\|\||[=/:!.{{}}(),+<>-]')
+LEX = re.compile(rf'\s+|//[^\n]*|f?{STRING}|`[^`]*`|grid-item|\b{IDENT}|\d+(?:\.\d+)?|->|=>|!=|==|>=|<=|&&|\|\||[=/:!.{{}}(),+<>*\[\]-]')
+TEXT = ('text', 'h1', 'h2', 'h3', 'span', 'a')
 ALLOWED = {
-    'text': {'style'}, 'button': {'style', 'onclick'},
-    'input': {'style', 'oninput', 'placeholder'}, 'row': {'style'}, 'col': {'style'},
+    **{name: {'style', 'selectable'} for name in TEXT},
+    'button': {'style', 'onclick', 'variant', 'size'}, 'image': {'style'},
+    'progress': {'style'}, 'avatar': {'style'},
+    'input': {'style', 'oninput', 'placeholder', 'type', 'value'},
+    'textarea': {'style', 'oninput', 'placeholder', 'value'},
+    'row': {'style'}, 'col': {'style'},
     'grid': {'style', 'gap', 'cols'}, 'grid-item': set(),
 }
 
@@ -39,11 +46,18 @@ def tokens(text):
         pos = hit.end()
 
 
-def section(src, name):
-    block = re.search(r'(?ms)^    ' + name + r'\s*\{(.*?)^    \}', src)
-    if not block:
+def section(src, name, optional=False):
+    start = re.search(r'(?m)^    ' + name + r'\s*\{', src)
+    if not start:
+        if optional:
+            return ""
         raise ValueError('missing widget section '+name)
-    return block[1]
+    depth = 1
+    for token in re.finditer(rf'//[^\n]*|f?{STRING}|`[^`]*`|[{{}}]', src[start.end():]):
+        depth += (token[0] == '{') - (token[0] == '}')
+        if not depth:
+            return src[start.end():start.end()+token.start()]
+    raise ValueError('unterminated widget section '+name)
 
 
 def insert(mapping, key, value):
@@ -79,12 +93,23 @@ class Reader:
             raise ValueError('expected identifier, got '+token)
         return token
 
+    def callback(self):
+        # The language front end checks and lowers bodies. Bind only their messages.
+        for token in ('(', ')', '=>', '{'):
+            self.take(token)
+        depth = 1
+        while depth:
+            token = self.take()
+            depth += (token == '{') - (token == '}')
+
 
 def literal(value, ty):
     if ty == 'String' and re.fullmatch(STRING, value):
         return value+'.to_string()'
     if (ty == 'bool' and value in ('true', 'false')) or (ty == 'i32' and re.fullmatch('-?[0-9]+', value)):
         return value
+    if ty == 'f64' and re.fullmatch(r'-?\d+(?:\.\d+)?', value):
+        return value + '_f64'
     raise ValueError(f'invalid {ty} literal {value}')
 
 
@@ -166,7 +191,7 @@ class Computed(Reader):
 
 def computed(src, fields, functions):
     getters = {}
-    for line in section(src, "computed").splitlines():
+    for line in section(src, "computed", optional=True).splitlines():
         r = Computed(line, fields, getters, functions)
         if not r.peek():
             continue
@@ -178,6 +203,32 @@ def computed(src, fields, functions):
     return getters
 
 
+def records_literal(r):
+    """Immutable table of records with string columns, checked before emission."""
+    r.take('[')
+    rows = []
+    while not r.accept(']'):
+        r.take('{')
+        record = {}
+        while not r.accept('}'):
+            key = r.name()
+            r.take(':')
+            value = r.take()
+            if not re.fullmatch(STRING, value):
+                raise ValueError("expected a string column")
+            insert(record, key, json.loads(value))
+            if r.peek() != '}':
+                r.take(',')
+        if not record or (rows and rows[0].keys() != record.keys()):
+            raise ValueError("inconsistent record fields")
+        rows.append(record)
+        if r.peek() != ']':
+            r.take(',')
+    if not rows:
+        raise ValueError("empty record array needs an explicit type")
+    return rows
+
+
 @dataclass
 class Schema:
     messages: dict
@@ -186,11 +237,13 @@ class Schema:
     getters: dict
     keys: dict
     styles: dict
+    records: dict
 
     @classmethod
     def parse(cls, src, functions):
         messages, fields, defaults, keys, styles = {}, {}, {}, {}, {}
-        r = Reader(section(src, 'msg'))
+        records = {}
+        r = Reader(section(src, 'msg', optional=True))
         while r.peek():
             name = r.name()
             args = []
@@ -203,12 +256,18 @@ class Schema:
         r = Reader(section(src, 'model'))
         while r.peek():
             r.take('var')
-            name, ty = r.name(), TYPES[r.name()]
+            name = r.name()
+            if name in records or name in fields:
+                raise ValueError('duplicate model field '+name)
+            if r.accept('='):
+                insert(records, name, records_literal(r))
+                continue
+            ty = TYPES[r.name()]
             r.take('=')
             val = ('-' if r.accept('-') else '') + r.take()
             insert(fields, name, ty)
             defaults[name] = literal(val, ty)
-        r = Reader(section(src, 'bind'))
+        r = Reader(section(src, 'bind', optional=True))
         while r.peek():
             key = json.loads(r.take())
             r.take('->')
@@ -217,11 +276,11 @@ class Schema:
             if messages.get(msg) != []:
                 raise ValueError('invalid key route '+msg)
             insert(keys, key, msg)
-        for name, value in re.findall(r'(?m)^style\s+(\w+)\s*=\s*('+STRING+')', src):
+        for name, value in re.findall(r'(?m)^style\s+(\w+)\s*=\s*('+STRING+r'|\w+(?:\([^)\n]*\))?)', src):
             insert(styles, name, value)
-        if messages.get('Init') != []:
-            raise ValueError('a desktop widget needs an Init event')
-        return cls(messages, fields, defaults, computed(src, fields, functions), keys, styles)
+        if messages.get('Init', []) != []:
+            raise ValueError('Init cannot take an argument')
+        return cls(messages, fields, defaults, computed(src, fields, functions), keys, styles, records)
 
 
 class Layout(Reader):
@@ -231,6 +290,17 @@ class Layout(Reader):
         self.schema = schema
         self.counts = Counter()
         self.inputs = set()
+        self.inline_inputs = {}
+        self.synthetic = {}
+        self.clicks = 0
+        self.sensitive = {}
+        self.loop = None
+
+    def new_message(self, name, args):
+        if name in self.schema.messages:
+            raise ValueError('reserved message '+name)
+        insert(self.synthetic, name, args)
+        return 'AppMsg::'+name
 
     def ref(self, name):
         if name in self.schema.fields:
@@ -243,6 +313,15 @@ class Layout(Reader):
         if self.accept('.'):
             return 'format!("{}", '+self.ref(self.name())+')'
         text = self.take()
+        if self.loop and text == self.loop[1]:
+            self.take('.')
+            key = self.name()
+            cols = list(self.schema.records[self.loop[2]][0])
+            if key not in cols:
+                raise ValueError('unknown record field '+key)
+            return f'row_item.{cols.index(key)}'
+        if text.startswith('`'):
+            text = 'f'+quote(text[1:-1])
         if re.fullmatch(STRING, text):
             return text
         if not text.startswith('f"'):
@@ -265,11 +344,17 @@ class Layout(Reader):
         # Preserve authored grouping. This subset shares Rust operator precedence.
         parts = []
         while self.peek() != '{':
-            if self.accept('.'):
+            if self.loop and self.accept(self.loop[0]):
+                parts.append('row_index')
+            elif self.loop and self.peek() == '.' and self.items[self.at+1] == self.loop[2]:
+                for token in ('.', self.loop[2], '.', 'len', '(', ')'):
+                    self.take(token)
+                parts.append(str(len(self.schema.records[self.loop[2]]))+'_usize')
+            elif self.accept('.'):
                 parts.append(self.ref(self.name()))
             else:
                 op = self.take()
-                if op not in ('(', ')', '!', '&&', '||', '==', '!=', '>=', '<=', '>', '<') \
+                if op not in ('(', ')', '!', '&&', '||', '==', '!=', '>=', '<=', '>', '<', '-') \
                         and not re.fullmatch(STRING+r'|\d+', op):
                     raise ValueError('unsupported view condition '+op)
                 parts.append(op)
@@ -294,6 +379,14 @@ class Layout(Reader):
         return self.schema.styles[name]
 
     def action(self, change):
+        if self.peek() == '(':
+            self.callback()
+            if change:
+                # The field may be declared after the callback in a property block.
+                return None
+            name = '__Click'+str(self.clicks)
+            self.clicks += 1
+            return self.new_message(name, [])
         self.take('.')
         name = self.name()
         if name not in self.schema.messages:
@@ -323,6 +416,67 @@ class Layout(Reader):
         ctor = 'row().style("gap-1")' if parent == 'row' else 'col()'
         return 'View::'+ctor+''.join('.child('+n+')' for n in nodes)+'.build()'
 
+    def table(self, parent):
+        """Append rows to the actual parent builder; no intermediate layout node."""
+        if self.loop or parent not in ('col', 'row'):
+            raise ValueError('record iteration requires a row or column')
+        self.take('for')
+        self.counts['for'] += 1
+        index = self.name()
+        self.take(',')
+        var = self.name()
+        self.take('in')
+        self.take('.')
+        field = self.name()
+        if field not in self.schema.records or var == index:
+            raise ValueError('invalid record iteration')
+        self.loop = index, var, field
+        body = self.branch(parent)
+        self.loop = None
+        records = self.schema.records[field]
+        rows = ','.join('('+','.join(quote(r[k]) for k in records[0])+',)' for r in records)
+        return (f'for (row_index, row_item) in [{rows}].iter().enumerate() {{ '
+                f'builder = builder.child({body}); }}')
+
+    def input(self, kind, props, label, style):
+        field = props.get('value')
+        action = props.get('oninput')
+        if field is not None:
+            ty = self.schema.fields.get(field)
+            if ty not in ('String', 'f64'):
+                raise ValueError('invalid input field '+field)
+            if action is None:
+                name = '__Input_'+field
+                action = self.new_message(name, ['String'])
+                insert(self.inline_inputs, field, name)
+                self.inputs.add(name)
+            if ty == 'f64':
+                label = f'self.__number_text("{field}", self.{field})'
+            else:
+                label = f'self.{field}.clone()'
+        if not label or not action:
+            raise ValueError('input needs a value and a binding or string callback')
+        if props.get('type', '"text"') not in ('"password"', '"text"'):
+            raise ValueError('unsupported input type')
+        password = props.get('type') == '"password"'
+        if password:
+            if self.schema.fields.get(field) != 'String':
+                raise ValueError('password requires a string field binding')
+            self.sensitive[field] = action.removeprefix('AppMsg::')
+        placeholder = props.get("placeholder", '""')
+        extra = '.password()' if password else ''
+        if kind == 'textarea':
+            if password:
+                raise ValueError("password requires single-line input")
+            extra = f'.controlled("{field}".into())'
+        widget = f'View::{kind}({placeholder}).value({label}){extra}.on_text({action})'
+        if kind == 'textarea' and not style:
+            # The stock Iced editor paints a light surface independently of
+            # AutoUI. Let the active palette own both the text and its box.
+            widget += '.height(80).style("text-foreground placeholder-muted-foreground")'
+            return f'View::container({widget}.build()).style("w-full p-2 rounded-lg border border-border").build()'
+        return f'View::{kind}({placeholder}).value({label}){extra}{style}.on_text({action}).build()'
+
     def node(self, parent):
         kind = self.take()
         self.counts[kind] += 1
@@ -331,13 +485,42 @@ class Layout(Reader):
             yes = self.branch(parent)
             no = self.branch(parent) if self.accept('else') else 'View::Empty'
             return f'if {cond} {{ {yes} }} else {{ {no} }}'
+        if kind in ('spacer', 'divider'):
+            classes = 'flex-1' if kind == 'spacer' else 'w-full h-1 bg-gray-200'
+            return f'View::container(View::Empty).style("{classes}").build()'
         if kind not in ALLOWED:
             raise ValueError('unsupported widget '+kind)
-        label = self.label() if kind in ('text', 'button', 'input') else None
-        if kind == 'text' and self.peek() != '{':
+        children, props, label = [], {}, None
+        if kind == 'progress':
+            for token in ('(', 'value', ':', '.'):
+                self.take(token)
+            field = self.name()
+            if self.schema.fields.get(field) not in ('i32', 'f64'):
+                raise ValueError('progress needs a numeric field')
+            for token in (',', 'max', ':'):
+                self.take(token)
+            maximum = self.take()
+            if not maximum.isdigit() or int(maximum) < 1:
+                raise ValueError('progress needs a positive max')
+            self.take(')')
+            label = f'self.{field} as f32 / {maximum}_f32'
+        elif kind == 'image':
+            self.take('(')
+            self.take('src')
+            self.take(':')
+            label = self.label()
+            self.take(')')
+        elif kind in ('input', 'textarea') and self.accept('('):
+            self.take('value')
+            self.take(':')
+            self.take('.')
+            props['value'] = self.name()
+            self.take(')')
+        elif kind in TEXT or kind == 'button' or (kind == 'input' and self.peek() != '{'):
+            label = self.label()
+        if kind in TEXT and self.peek() != '{':
             return f'View::text({label})'
         self.take('{')
-        children, props = [], {}
         while not self.accept('}'):
             if self.peek() in ALLOWED[kind]:
                 name = self.take()
@@ -346,17 +529,26 @@ class Layout(Reader):
                     value = self.style()
                 elif name in ('onclick', 'oninput'):
                     value = self.action(name == 'oninput')
+                elif name == 'value':
+                    if label is not None:
+                        raise ValueError('duplicate input value')
+                    self.take('.')
+                    value = self.name()
+                elif name == 'selectable':
+                    value = literal(self.take(), 'bool')
                 elif name in ('cols', 'gap'):
                     value = str(int(self.take()))
                 else:
                     value = quote(json.loads(self.take()))
                 insert(props, name, value)
                 self.accept(',')
-            elif label is None:
+            elif self.peek() == 'for':
+                children.append(self.table(kind))
+            elif kind in ('col', 'row', 'grid', 'grid-item'):
                 children.append(self.node(kind))
             else:
                 raise ValueError('unknown '+kind+' property '+self.peek())
-        required = {'button': {'onclick'}, 'grid': {'cols'}, 'input': {'oninput'}}
+        required = {'grid': {'cols'}}
         missing = required.get(kind, set()) - props.keys()
         if missing:
             raise ValueError(f'missing {kind} properties {sorted(missing)}')
@@ -365,15 +557,46 @@ class Layout(Reader):
                 raise ValueError('grid-item requires exactly one child')
             return children[0]
         style = f'.style({props["style"]})' if 'style' in props else ''
-        if kind == 'text':
-            if 'style' not in props:
-                return f'View::text({label})'
-            return f'crate::display_text({label}, {props["style"]})'
+        if kind in TEXT:
+            classes = props.get("style")
+            box = []
+            # Iced text applies typography but does not paint its own box.
+            # Split literal badge recipes so padding is applied only once.
+            if classes and classes.startswith('"'):
+                tokens = json.loads(classes).split()
+                if any(t.startswith("bg-") for t in tokens):
+                    box = [t for t in tokens if re.match(
+                        r"^(?:bg-|border|rounded|shadow|[pm][trblxy]?-)", t)]
+                    classes = quote(" ".join(t for t in tokens if t not in box))
+            text = (f'crate::display_text({label}, {classes})' if classes else f'View::text({label})')
+            if 'selectable' in props:
+                text += f'.with_selectable({props["selectable"]})'
+            if box:
+                return f'View::container({text}).style({quote(" ".join(box))}).build()'
+            return text
+        if kind == 'image':
+            return f'View::image_styled({label}, {props["style"]})' if style else f'View::image({label})'
+        if kind == 'progress':
+            return (f'View::progress_bar_styled({label}, {props["style"]})' if style
+                    else f'View::progress_bar({label})')
+        if kind == 'avatar':
+            return f'View::container(View::Empty){style}.build()'
         if kind == 'button':
+            if 'variant' in props or 'size' in props:
+                variant, size = props.get('variant', '""'), props.get('size', '""')
+                defaults = f'auto_ui_runtime::ui::style::base_defaults::button_default({variant}, {size})'
+                classes = props.get('style', '""')
+                style = f'.style(&format!("{{}} {{}}", {defaults}, {classes}))'
+            if 'onclick' not in props:
+                if '__NoAction' not in self.synthetic:
+                    self.new_message('__NoAction', [])
+                props['onclick'] = 'AppMsg::__NoAction'
             return f'View::button({label}){style}.on_click(|_| {props["onclick"]}).build()'
-        if kind == 'input':
-            placeholder = props.get("placeholder", '""')
-            return f'View::input({placeholder}).value({label}){style}.on_text({props["oninput"]}).build()'
+        if kind in ('input', 'textarea'):
+            return self.input(kind, props, label, style)
+        if any(n.startswith('for ') for n in children):
+            body = ''.join(n if n.startswith('for ') else f'builder = builder.child({n});' for n in children)
+            return f'{{ let mut builder = View::{kind}(){style}; {body} builder.build().with_overflow_scroll() }}'
         content = ''.join('.child('+n+')' for n in children)
         if kind == 'grid':
             return f'View::grid().cols({props["cols"]}).spacing({props.get("gap", 0)}){content}{style}.build()'
@@ -383,16 +606,66 @@ class Layout(Reader):
         widget = self.node(None)
         if self.peek():
             raise ValueError('multiple roots are unsupported')
-        # Keep the authored root width and conditional style intact even when
-        # a panel needs more vertical space than the native window can give.
+        # Fit windows measure the authored root directly. A Fill wrapper would
+        # prevent them from shrinking to their content.
+        if not self.counts['grid']:
+            return widget
         return (f'View::center(View::scrollable({widget}).build())'
                 '.style("w-full h-full bg-muted").build()')
 
 
-def component(schema, view, family, dark):
+def number_editor(layout):
+    """Keep unfinished edits in the control. Only finite numbers reach the model."""
+    bindings = {field: msg for field, msg in layout.inline_inputs.items()
+                if layout.schema.fields[field] == 'f64'}
+    if not bindings:
+        return '', '', '', ''
+    fields = '#[serde(skip)]\n    __editing: Option<(&\'static str, String)>,'
+    defaults = '__editing: None,'
+    methods = '''fn __number_text(&self, field: &str, number: f64) -> String {
+        match &self.__editing {
+            Some((name, text)) if *name == field => text.clone(),
+            _ => number.to_string(),
+        }
+    }'''
+    arms = '\n'.join(f'AppMsg::{msg}(s) => Some(("{field}", s.clone())),'
+                     for field, msg in bindings.items())
+    before = f'''self.__editing = match &msg {{
+            {arms}
+            _ => None,
+        }};
+        if let Some((_, text)) = &self.__editing {{
+            if !text.parse::<f64>().is_ok_and(f64::is_finite) {{
+                if crate::tracing() {{ crate::record_event(&msg, self); }}
+                return;
+            }}
+        }}'''
+    return fields, defaults, methods, before
+
+
+def design_method(schema, dynamic, dark):
+    accent = ('theme::set_accent_name(&self.accent_color);'
+              if schema.fields.get('accent_color') == 'String' else '')
+    if dynamic:
+        apply = f'''if theme::theme_name() != self.{dynamic} || theme::dark_mode() != self.{dark} {{
+            if let Some(tree) = theme::lookup_theme_tree(&self.{dynamic}) {{
+                let _ = theme::publish_design_candidate(
+                    Some(theme::ThemeCandidate::Tree(tree)), Some(self.{dark}));
+            }}
+        }}'''
+    else:
+        apply = f'theme::set_dark_mode(self.{dark});'
+    return f'''fn __apply_design(&self) {{
+        use auto_ui_runtime::ui::style::theme;
+        {apply}
+        {accent}
+    }}'''
+
+
+def component(schema, layout, view, family, dynamic, dark):
     """Bind typed input, key and click events to the supplied application."""
     variants, routes, snap = [], [], []
-    for name, args in schema.messages.items():
+    for name, args in (schema.messages | layout.synthetic).items():
         enum = 'AppMsg::'+name
         variants.append(name+('('+', '.join(args)+')' if args else '')+',')
         if args == ['String']:
@@ -405,11 +678,17 @@ def component(schema, view, family, dark):
             step = f'self.on({enum});'
         routes.append(f'"{name}" => {{ {step} true }},')
     for field, ty in schema.fields.items():
+        if field in layout.sensitive:
+            continue
         case = {'String': 'str', 'i32': 'Int', 'bool': 'Bool', 'f64': 'Float'}[ty]
         value = f'self.{field}' + ('.as_str()' if ty == 'String' else '')
         snap.append(f'm.insert("{field}".to_string(), Value::{case}({value}));')
     fields = '\n'.join(f'pub {k}: {ty},' for k, ty in schema.fields.items())
-    defaults = '\n'.join(f'{k}: {v},' for k, v in schema.defaults.items())
+    static = not schema.messages and not (layout.synthetic.keys() - {'__NoAction'})
+    defaults = '\n'.join(f'{k}: {"Default::default()" if static else v},' for k, v in schema.defaults.items())
+    editor, initial, number, before = number_editor(layout)
+    init = ('app.on(AppMsg::Init);' if 'Init' in schema.messages else
+            'app.__apply_design();\n        if crate::tracing() { crate::record_initial(&app); }')
     key_map = '\n'.join(f'({quote(k)}.to_owned(), ".{msg}".to_owned()),' for k, msg in schema.keys.items())
     keys = '\n'.join(f'{quote(k)} => Some(AppMsg::{msg}),' for k, msg in schema.keys.items())
     # A single bit-grid view can refer to the same projection dozens of times.
@@ -421,7 +700,10 @@ def component(schema, view, family, dark):
         for name, (code, ty) in schema.getters.items())
     return f'''
 use auto_ui_runtime::ui::{{Component, View}};
+pub const SENSITIVE_FIELDS: &[&str] = &{quote(list(layout.sensitive))};
+pub const SENSITIVE_MESSAGES: &[&str] = &{quote(list(layout.sensitive.values()))};
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[allow(non_camel_case_types)]
 pub enum AppMsg {{
     {chr(10).join(variants)}
 }}
@@ -433,6 +715,7 @@ struct ComputedValues {{
 pub struct App {{
     #[serde(skip)]
     projections: ComputedValues,
+    {editor}
     {fields}
 }}
 impl App {{
@@ -440,14 +723,18 @@ impl App {{
     pub fn __new_uninit() -> Self {{
         Self {{
             projections: ComputedValues::default(),
+            {initial}
             {defaults}
         }}
     }}
     pub fn new() -> Self {{
         let mut app = Self::__new_uninit();
-        app.on(AppMsg::Init);
+        {'assert!(app.__init_fields());' if static else ''}
+        {init}
         app
     }}
+    {number}
+    {design_method(schema, dynamic, dark)}
     {getters}
 }}
 impl Default for App {{
@@ -456,12 +743,13 @@ impl Default for App {{
 impl Component for App {{
     type Msg = AppMsg;
     fn on(&mut self, msg: Self::Msg) {{
+        {before}
         let event = crate::tracing().then(|| msg.clone());
         if !self.handle(msg) {{
             crate::calculation_limit(self);
         }}
         self.projections = ComputedValues::default();
-        auto_ui_runtime::ui::style::theme::set_dark_mode(self.{dark});
+        self.__apply_design();
         if let Some(event) = event {{
             crate::record_event(&event, self);
         }}
@@ -501,7 +789,7 @@ def signatures(package):
     imports = modules[package["entry_module"]]["imports"]
     result = {}
     for module, names in imports.items():
-        if module == "themes.themes":
+        if module in ("themes.themes", "stylekit.styles"):
             continue
         for item in modules[module]["declarations"]:
             name = item["name"]
@@ -515,12 +803,76 @@ def signatures(package):
     return result
 
 
+def resolve_styles(styles, package):
+    """Expand imported recipes from their checked source, retaining named defaults."""
+    imports = package["modules"][package["entry_module"]]["imports"]
+    recipes = {}
+    if "stylekit.styles" in imports:
+        module = package["dependencies"]["stylekit"]["modules"]["styles"]
+        data = Path(module["path"]).read_bytes()
+        if sha256(data).hexdigest() != module["sha256"]:
+            raise ValueError("style dependency changed during compilation")
+        for item in module["declarations"]:
+            if (item["kind"] != "style" or not item["public"]
+                    or item["name"] not in imports["stylekit.styles"]):
+                continue
+            r = Reader(data[item["start"]:item["end"]].decode("utf-8"))
+            for word in ("pub", "style", item["name"]):
+                r.take(word)
+            defaults = {}
+            if r.accept('('):
+                while not r.accept(')'):
+                    key = r.name()
+                    for token in (':', 'str', '='):
+                        r.take(token)
+                    insert(defaults, key, json.loads(r.take()))
+                    if r.peek() != ')':
+                        r.take(',')
+            r.take('=')
+            template = json.loads(r.take())
+            if r.peek():
+                raise ValueError("unsupported style recipe "+item["name"])
+            insert(recipes, item["name"], (defaults, template))
+
+    def expand(value):
+        if re.fullmatch(STRING, value):
+            return value
+        r = Reader(value)
+        recipe = r.name()
+        if recipe not in recipes:
+            raise ValueError("unknown style recipe "+recipe)
+        defaults, template = recipes[recipe]
+        supplied = {}
+        if r.accept('('):
+            while not r.accept(')'):
+                key = r.name()
+                if key not in defaults:
+                    raise ValueError("unknown style argument "+key)
+                r.take(':')
+                insert(supplied, key, json.loads(r.take()))
+                if r.peek() != ')':
+                    r.take(',')
+        if r.peek():
+            raise ValueError("unexpected style argument "+r.peek())
+        params = defaults | supplied
+        return quote(re.sub(r'\{(\w+)\}', lambda match: params[match[1]], template))
+
+    return {name: expand(value) for name, value in styles.items()}
+
+
 def emit(source, package):
     schema = Schema.parse(source, signatures(package))
     design = Reader(section(source, "design"))
     design.take("theme")
     design.take(":")
-    family = json.loads(design.take())
+    dynamic = None
+    if design.accept('.'):
+        dynamic = design.name()
+        if schema.fields.get(dynamic) != "String":
+            raise ValueError("theme binding requires a string model field")
+        family = json.loads(schema.defaults[dynamic].removesuffix('.to_string()'))
+    else:
+        family = json.loads(design.take())
     imports = package["modules"][package["entry_module"]]["imports"]
     if family not in imports.get("themes.themes", []):
         raise ValueError(f"undeclared theme {family!r}")
@@ -531,10 +883,14 @@ def emit(source, package):
         design.take(token)
     if design.peek() or schema.fields.get(dark) != "bool":
         raise ValueError("invalid design mode")
+    styles = schema.styles
+    schema.styles = resolve_styles(styles, package)
     layout = Layout(source, schema)
     view = layout.emit()
-    inventory = dict(controls=layout.counts, inputs=sorted(layout.inputs),
+    inventory = dict(controls=layout.counts, inputs=sorted(layout.inputs), records=schema.records,
+                     inline_inputs=layout.inline_inputs, synthetic=layout.synthetic,
+                     sensitive_fields=list(layout.sensitive), theme_field=dynamic,
                      messages=schema.messages, fields=schema.fields, keys=schema.keys,
                      computed={k: ty for k, (_, ty) in schema.getters.items()},
-                     styles=schema.styles, theme=family, dark_field=dark)
-    return component(schema, view, family, dark), inventory
+                     styles=styles, resolved_styles=schema.styles, theme=family, dark_field=dark)
+    return component(schema, layout, view, family, dynamic, dark), inventory

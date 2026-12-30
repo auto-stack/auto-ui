@@ -45,9 +45,8 @@ def smoke(root, out):
     print(root.name, len(events), elapsed)
 
 
-def collect(root, cases):
+def verify_artifacts(root, exe):
     build = read(root / "build.json")
-    exe = root / "bin/auto-calc.exe"
     digest = hashes(exe)
     win = read(root / "window-build.json")
     check(win["release"] and win["executable_sha256"] == digest == build["sha256"], "EXE drift")
@@ -68,6 +67,11 @@ def collect(root, cases):
             receipt = read(folder / "build/codegen.json")
             check(receipt["source_sha256"] == unit["source_sha256"], "bad native input")
             check(hashes(folder / "mod.rs") == unit["rust_sha256"], "modified binding")
+    return build, win, code, digest
+
+
+def collect(root, cases):
+    build, win, code, digest = verify_artifacts(root, root / "bin/auto-calc.exe")
     iso = read(cases / "self/isolation.json")
     check(iso["sha256"] == digest and iso["processes"] == 1, "isolation failure")
     asts = read(root / "ast/index.json")
