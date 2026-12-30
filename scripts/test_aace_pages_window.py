@@ -1,0 +1,187 @@
+"""Drive the original date, chat, reader and media demos through their own windows."""
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import re
+import time
+
+from test_aace_demo_window import DemoWindow, check, write_json
+from test_aace_series_window import TimerWindow, submit
+
+
+class CalendarWindow(TimerWindow):
+    tick = "date_picker_Tick"
+
+
+class ChatWindow(TimerWindow):
+    tick = "ClockTick"
+
+
+class VideoWindow(DemoWindow):
+    def extra_env(self):
+        from aace_video_probe import video_env
+        return video_env(self.out)
+
+
+def calendar(ui):
+    ui.verify("Init", calendar_store_selected_date="2026-06-17", revision=0)
+    ui.capture("june", "2026年6月", "Selected: 2026-06-17")
+    ui.button("下一月", "date_picker_NextMonth", date_picker_view_month=7)
+    ui.button("上一月", "date_picker_PrevMonth", date_picker_view_month=6)
+    ui.button("21", "date_picker_PickDay", "2026-06-21", date_picker_draft="2026-06-21")
+    ui.button("应用", "date_picker_Apply", calendar_store_selected_date="2026-06-21", revision=1)
+    ui.capture("picked", "Selected: 2026-06-21")
+    ui.type("YYYY-MM-DD", "2026-02-29", "date_picker_Edit", "date_picker_draft")
+    submit(ui, "YYYY-MM-DD", "date_picker_Apply", revision=1,
+           calendar_store_selected_date="2026-06-21", date_picker_input_err="请输入有效日期（YYYY-MM-DD）")
+    ui.type("YYYY-MM-DD", "2028-02-29", "date_picker_Edit", "date_picker_draft")
+    submit(ui, "YYYY-MM-DD", "date_picker_Apply", calendar_store_selected_date="2028-02-29",
+           revision=2)
+    ui.capture("leap", "Selected: 2028-02-29")
+    ui.button("Today", "Today", calendar_store_selected_date="2026-06-17")
+    ui.button("⚙ Settings", "ToggleSettings", calendar_store_show_settings=True)
+    ui.button("🌙 Dark", "SetTheme", "dark", dark_mode=True)
+    ui.capture("settings", "☀ Light")
+
+
+def press(ui, pattern, event, arg=None, **expected):
+    buttons = re.findall(r'button #(vnode_\d+) "([^"]*)"', ui.snapshot())
+    ids = [i for i, label in buttons if re.search(pattern, label)]
+    check(len(ids) == 1, f"{len(ids)} matches for {pattern}")
+    ui.call("action", element_id=ids[0], action="press")
+    ui.verify(event, arg, **expected)
+
+
+def chat(ui):
+    ui.verify("Init", chat_store_active_contact_id="alice", chat_store_loading=False)
+    count = len(ui.last["chat_store_messages"])
+    ui.capture("start", "Alice", "Bob", "AutoBot")
+    ui.type("Search chats...", "Bob", "chat_sidebar_Input_local_query", "chat_store_search_query")
+    press(ui, r"Bob 9:30", "chat_sidebar_SelectContact", "bob", chat_store_active_contact_id="bob")
+    ui.type("Type a message...", "消息测试", "composer_Input_draft", "composer_draft")
+    ui.button("😀", "composer_InsertEmoji", "😀", composer_draft="消息测试😀")
+    ui.button("Send", "composer_DoSend", composer_draft="")
+    rows = ui.last["chat_store_messages"]
+    check(len(rows) == count + 1 and rows[-1]["text"] == "消息测试😀" and rows[-1]["mine"],
+          "missing appended message")
+    ui.button("🤖 Bot Reply", "message_thread_RequestBotReply")
+    reply = ui.last["chat_store_messages"][-1]
+    check(reply["sender"] == "Bob" and not reply["mine"] and "Sounds great" in reply["text"],
+          "wrong simulated contact reply")
+    ui.capture("reply", "消息测试😀", "Sounds great")
+    ui.verify("ClockTick")
+    check(ui.last["clock_secs"] >= 1, "inactive timer")
+
+def reader(ui):
+    ui.verify("Init", book_store_loading=False)
+    ui.capture("shelf", "The Silent Garden", "Rivers of Time")
+    ui.button("Settings", "__Navigate", "/settings")
+    ui.button("A  Large", "pages_settings_SetFont", "large", pages_settings_font_size="large")
+    ui.button("Compact", "pages_settings_SetLineHeight", "compact",
+              pages_settings_line_height="compact")
+    ui.button("Library", "__Navigate", "/")
+    press(ui, "The Silent Garden", "pages_bookshelf_OpenBook", 1,
+          pages_book_detail_book_id=1, pages_book_detail_has_book=True)
+    ui.capture("detail", "Chapters", "The Silent Garden")
+    chapter = ui.last["pages_book_detail_chapters"][0]
+    press(ui, re.escape(chapter["title"]), "pages_book_detail_OpenChapter", 1,
+          pages_reading_book_id=1, pages_reading_chapter_num=1,
+          pages_reading_font_size="large", pages_reading_line_height="compact")
+    first = ui.last["pages_reading_chapter"]
+    check(first["title"] == chapter["title"] and len(first["body"]) > 100, "missing chapter text")
+    ui.capture("first", first["title"], first["body"][:20])
+    ui.button("Next →", "pages_reading_NextChapter", pages_reading_chapter_num=2)
+    second = ui.last["pages_reading_chapter"]
+    check(second["number"] == 2 and first["body"] != second["body"], "stale chapter")
+    check(ui.last["pages_reading_progress_pct"] == 200 // ui.last["pages_reading_chapter_count"],
+          "wrong progress")
+    ui.button("☰ Contents", "pages_reading_ToggleToc", pages_reading_show_toc=True)
+    ui.capture("contents", first["title"], second["title"])
+    ui.button("← Prev", "pages_reading_PrevChapter", pages_reading_chapter_num=1)
+    check(ui.last["book_store_books"][0]["progress"] == 33, "progress missing from store")
+    ui.button("Library", "__Navigate", "/")
+    ui.button("＋ Add Book", "pages_bookshelf_ShowAdd", pages_bookshelf_show_add=True)
+    ui.type("Book title", "测试书目", "pages_bookshelf_Input_new_title", "pages_bookshelf_new_title")
+    ui.type("Author", "读者", "pages_bookshelf_Input_new_author", "pages_bookshelf_new_author")
+    ui.button("Add", "pages_bookshelf_SubmitAdd", pages_bookshelf_show_add=False)
+    ui.capture("added", "测试书目", "读者")
+
+def video(ui):
+    from aace_video_probe import wait_video
+    title = "Learn Rust & AutoLang in 10 Minutes"
+    ui.verify("Init", video_store_loading=False)
+    ui.capture("home", title, "Tech", "All")
+    ui.button("Tech", "pages_home_SelectCategory", "Tech", video_store_active_category="Tech")
+    check(all(row["category"] == "Tech" for row in ui.last["video_store_videos"]), "category leak")
+    ui.type("Search videos, creators, topics...", "Rust", "pages_home_SearchInput", "pages_home_search_text")
+    check([v["id"] for v in ui.last["video_store_videos"]] == [1], "wrong video search results")
+    press(ui, re.escape(title), "pages_home_OpenVideo", 1, pages_watch_video_id=1,
+          pages_watch_loaded=True)
+    clip = ui.last["pages_watch_video"]
+    check(clip["views"] == 856001 and clip["title"] == title, "wrong loaded movie")
+    playback = wait_video(ui.out, min(3.5, ui.remaining()))
+    write_json(ui.out / "playback.json", playback)
+    ui.capture("watch", "Related Videos", title)
+    ui.button("❤️ 42000", "pages_watch_ToggleLike")
+    check(ui.last["pages_watch_video"]["likes"] == 42001, "like not saved")
+    ui.button("← Back to Home", "pages_watch_GoHome")
+    ui.capture("home-again", title)
+
+def chat_reopened(ui):
+    ui.verify("Init", chat_store_loading=False)
+    sent, reply = ui.last["chat_store_messages"][-2:]
+    check(sent["text"] == "消息测试😀" and reply["sender"] == "Bob", "lost chat history")
+    ui.capture("history", "消息测试😀", "Sounds great")
+
+
+def reader_reopened(ui):
+    ui.verify("Init", book_store_loading=False)
+    rows = {row["title"]: row for row in ui.last["book_store_books"]}
+    check(rows["测试书目"]["author"] == "读者", "missing book after restart")
+    check(rows["The Silent Garden"]["progress"] == 33, "lost chapter progress")
+    ui.capture("restored", "测试书目")
+    ui.button("Settings", "__Navigate", "/settings", pages_settings_font_size="large",
+              pages_settings_line_height="compact")
+
+
+def video_reopened(ui):
+    ui.verify("Init", video_store_loading=False)
+    movie, = [v for v in ui.last["video_store_videos"] if v["id"] == 1]
+    ui.capture("restored", movie["title"])
+    check(movie["views"] == 856001 and movie["likes"] == 42001, "lost view or like")
+
+
+RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened}
+
+DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video}
+WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--demo", choices=DEMOS, required=True)
+    parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    exe = args.exe.resolve(strict=True)
+    out = args.out.resolve()
+    digest = sha256(exe.read_bytes()).hexdigest()
+    window = WINDOWS.get(args.demo, DemoWindow)
+    report = window(exe, out, 8).run(DEMOS[args.demo])
+    if report["passed"] and args.demo in RESTORE:
+        second = window(exe, out / "reopened", 8)
+        second.profile = out / "profile.json"
+        check(second.profile.is_file(), "no saved profile")
+        again = second.run(RESTORE[args.demo])
+        write_json(second.out / "report.json", again)
+        report["reopened"] = again
+        if not again["passed"]:
+            report.update(passed=False, error="reopen " + again["error"])
+    report.update(executable=str(exe), sha256=digest, demo=args.demo)
+    write_json(out / "report.json", report)
+    print(args.demo, report["elapsed_ms"], report.get("error", "OK"), flush=True)
+    return int(not report["passed"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

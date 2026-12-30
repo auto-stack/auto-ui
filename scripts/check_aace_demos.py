@@ -18,8 +18,9 @@ from check_aace_app import hashes, read, verify_artifacts
 from test_aace_app_window import check, write_json
 from test_aace_demo_window import DEMOS as BASIC
 from test_aace_series_window import DEMOS as SERIES, RESTART
+from test_aace_pages_window import DEMOS as PAGES, RESTORE
 
-DEMOS = {**BASIC, **SERIES}
+DEMOS = {**BASIC, **SERIES, **PAGES}
 
 
 BACKENDS = ("aav", "aac", "aa2r")
@@ -38,6 +39,8 @@ def run(root, out, number):
     with isolated([exe, "--self-check"], folder, {"AUTOUI_AACE_TRACE": str(folder / "events.jsonl")}) as proc:
         check(proc.wait(timeout=6) == 0, f"isolated self-check failed for {exe}")
     script = "test_aace_series_window.py" if number in SERIES else "test_aace_demo_window.py"
+    if number in PAGES:
+        script = "test_aace_pages_window.py"
     subprocess.run([sys.executable, "-B", HERE / script,
                     "--exe", exe, "--out", out / "window", "--demo", number], check=True)
 
@@ -82,21 +85,30 @@ def collect(root, out, number, package):
           and report["passed"] and report["exit_code"] == 0 and report["elapsed_ms"] < 10000,
           "window failed")
     history = events(desk, report["pid"], view)
-    tick = {"012": "Tick", "015": "tag_input_Tick"}.get(number)
+    tick = {"012": "Tick", "015": "tag_input_Tick", "016": "date_picker_Tick",
+            "017": "ClockTick"}.get(number)
     actions = [row for row in history if row["event"] != tick]
     steps = [row for row in report["steps"] if row["event"] != tick]
     check([(r["event"], r["arg"]) for r in actions] ==
           [(r["event"], r["arg"]) for r in steps], "wrong event order or payload")
     initial = events(out / "self", iso["pid"], view)
-    if number == "015":
-        # Each TagInput instance owns a fresh correlation token.
-        token = "tag_input_instance_token"
+    if number in ("015", "016"):
+        # Instance tokens are unique across the isolated runs.
+        token = "tag_input_instance_token" if number == "015" else "date_picker_instance_token"
         first, second = initial[0]["state"][token], history[0]["state"][token]
-        check(UUID(first) != UUID(second), "reused TagInput token")
+        check(UUID(first) != UUID(second), "reused widget token")
         initial[0]["state"][token] = second
     check(initial == history[:1], "inconsistent initialization")
     images = {p.stem: hashes(p) for p in (desk / "tests/screenshots").glob("*.png")}
     check(images, "no rendered screenshot")
+    # A virtual button may answer a synthetic press while its parent has
+    # collapsed to zero height. Require the native scroll panes as well.
+    panes = {"017": ("reply", 3), "018": ("first", 2), "019": ("home", 2)}
+    if number in panes:
+        screen, count = panes[number]
+        tree = (desk / (screen + ".txt")).read_text(encoding="utf8")
+        check(screen in images and tree.count("scrollable #vnode_") >= count,
+              f"{number} missing scroll panes on {screen}")
     same = dict(package=build["package"], view=view, sdk=code["sdk"], fields=code["fields"],
                 functions=code["functions"], component=window["component_sha256"],
                 palettes=window["palettes_sha256"], frontend=ast["frontend"],
@@ -128,14 +140,27 @@ def collect(root, out, number, package):
         same["events"] = [{k: r[k] for k in ("event", "arg", "checked")} for r in steps]
         if number == "012":
             same["snapshots"] = dict.fromkeys(images)
+        elif number == "016":
+            same["calendar"] = [{k: v for k, v in row["state"].items()
+                                 if k != "date_picker_instance_token"} for row in actions]
+        elif number == "017":
+            import re
+            from hashlib import sha256
+            same["chat"] = [{k: v for k, v in row["state"].items()
+                             if k != "clock_secs"} for row in actions]
+            for name in images:
+                text = (desk / (name + ".txt")).read_text(encoding="utf8")
+                stable = re.sub(r"⏱ \d+s", "⏱ <time>", text)
+                same["snapshots"][name] = sha256(stable.encode()).hexdigest()
         else:
             same["notes"] = [r["state"]["notes_store_notes"] for r in actions]
-    if number in RESTART:
+    if number in RESTART or number in RESTORE:
         again = report["reopened"]
         check(again["passed"] and again["exit_code"] == 0 and again["elapsed_ms"] < 10000
               and again["pid"] != report["pid"], "failed to reopen saved profile")
         restored = events(desk / "reopened", again["pid"], view)
-        key = {"012": "alarm1", "013": "todo_store_todos", "015": "notes_store_notes"}[number]
+        key = {"012": "alarm1", "013": "todo_store_todos", "015": "notes_store_notes",
+               "017": "chat_store_messages", "018": "book_store_books", "019": "video_store_videos"}[number]
         same["restored"] = restored[0]["state"][key]
     if number == "015":
         frame = read(desk / "saved-client.json")
@@ -154,8 +179,14 @@ def collect(root, out, number, package):
                   elapsed_ms=report["elapsed_ms"])
     if number == "013":
         detail["service"] = pending
-    if number in RESTART:
+    if number in RESTART or number in RESTORE:
         detail["reopen_ms"] = again["elapsed_ms"]
+    if number == "019":
+        from aace_video_probe import verify_video
+        info = verify_video(desk)
+        check(read(desk / "playback.json") == info, "player trace changed")
+        detail["playback"] = info
+        same["fixture"] = info["fixture_sha256"]
     return same, detail
 
 

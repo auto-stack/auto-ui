@@ -8,8 +8,15 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import json
+import re
+import sys
 
-from aace_store_package import Reader, declarations, check
+from aace_store_package import Reader, declarations, check, lex
+
+# Standalone Store analysis does not always go through the desktop CLI.
+_LANG_SCRIPTS = str(Path(__file__).resolve().parents[2] / "auto-lang/scripts")
+if _LANG_SCRIPTS not in sys.path:
+    sys.path.append(_LANG_SCRIPTS)
 
 PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, ">": 4, "<=": 4, ">=": 4,
               "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
@@ -28,14 +35,29 @@ def params(tokens):
 
 def expression(r, types, floor=1):
     token = r.take()
-    if token == "(":
+    if token.startswith('f"'):
+        node = ("format", json.loads(token[1:]))
+    elif token == "if":
+        condition = expression(r, types)
+        r.take("{")
+        yes = expression(r, types)
+        r.take("}")
+        r.take("else")
+        if r.accept("{"):
+            no = expression(r, types)
+            r.take("}")
+        else:
+            check(r.peek() == "if", "expected an else branch")
+            no = expression(r, types)
+        node = ("choice", condition, yes, no)
+    elif token == "(":
         node = expression(r, types)
         r.take(")")
     elif token in ("!", "-"):
         node = ("unary", token, expression(r, types, 7))
     elif token in ("true", "false") or token.startswith('"') or token.isdecimal():
         node = ("lit", json.loads(token))
-    elif token == "None":
+    elif token in ("None", "null", "nil"):
         node = ("lit", None)
     elif token == "[":
         node = ("list", arguments(r, types, "]"))
@@ -70,6 +92,9 @@ def expression(r, types, floor=1):
             name = r.name()
             if name != "wait":
                 node = ("member", node, name)
+        elif r.peek() == "as" and floor <= 7:
+            r.take("as")
+            node = ("cast", r.typename(), node)
         elif PRECEDENCE.get(r.peek(), 0) >= floor:
             op = r.take()
             node = ("binary", op, node, expression(r, types, PRECEDENCE[op]+1))
@@ -105,8 +130,13 @@ def api(op, *args):
 
 
 class Program:
+    unit_limit = 16500
+
     def __init__(self, package):
         self.package = package
+        self.timers = {}
+        self.inline_inputs, self.event_types, self.streams, self.unhandled = {}, {}, {}, {}
+        self.routes = list(package.get("routes", {}).items())
         self.entry = package["entry_module"]
         self.store = package["store"]["module"]
         self.functions, self.names, self.messages = [], {}, {}
@@ -127,7 +157,16 @@ class Program:
                     check(self.types.setdefault(key, members) == members, f"inconsistent record layout {key}")
                 elif kind == 'var':
                     self.field(module, key, decl["result"], body)
+                elif kind == 'tag':
+                    self.event_types[key] = body
                 elif kind == 'fn':
+                    if (decl["result"] or "").startswith("Stream<"):
+                        # A stream endpoint is a subscription declaration, not a
+                        # scalar request. Reject calls through the local binder.
+                        check([t.text for t in body] == ["return","bus",".","subscribe","(",")"],
+                              f"unknown stream source {key}")
+                        self.streams[module, key] = decl["result"]
+                        continue
                     self.add(module, key, params(args), decl['result'], body, False)
                 elif kind in ('widget', 'store'):
                     if kind == 'widget':
@@ -144,6 +183,7 @@ class Program:
                 else:
                     check(kind == 'use', f"unexpected Store declaration {kind}")
         self.wire_callbacks()
+        self.bind_inputs()
         for kind in ("model", "database"):
             self.initial[kind] = self.add(self.entry, "__init_" + kind, [], None, [], False)
         if self.input_fields:
@@ -189,7 +229,10 @@ class Program:
                 check(outputs[name[2:]] == [t for _, t in fn.params], f"wrong event type {name}")
                 outputs[name[2:]] = fn
             r.accept(",")
-        check(all(isinstance(f, Function) for f in outputs.values()), f"unbound event on {key}")
+        # An optional diagnostic output may have no listener.
+        for event, target in outputs.items():
+            if not isinstance(target, Function):
+                check(event == "error", f"unbound event on {key}")
 
     def wire_callbacks(self):
         for key, module in self.widgets.items():
@@ -208,13 +251,57 @@ class Program:
             while props.peek():
                 name = props.name()
                 props.take(":")
-                props.take(".")
-                callback = props.name()
-                check((self.entry, callback) in self.names, f"unknown parent callback {callback}")
-                resolved[name] = callback
+                check(name in required and name not in resolved, f"unexpected property {key}.{name}")
+                if required[name] == "msg":
+                    props.take(".")
+                    callback = props.name()
+                    check((self.entry, callback) in self.names, f"unknown parent callback {callback}")
+                    resolved[name] = callback
+                else:
+                    ty = required[name]
+                    default = {"str": '""', "bool": "false", "int": "0"}.get(ty)
+                    if ty.startswith("[]") or ty == "List":
+                        default = "[]"
+                    check(default is not None, f"unsupported property type {ty}")
+                    self.field(module, name, ty, lex(default.encode()))
+                    self.input_fields[self.name(module, name)] = (self.entry, expression(props, self.types))
+                    resolved[name] = None
                 props.accept(',')
             check(required.keys() == resolved.keys(), f"incorrect callback list for {key}")
-            self.callbacks[module] = resolved
+            self.callbacks[module] = {k: v for k,v in resolved.items() if v}
+
+    def bind_inputs(self):
+        """Bind an input value before executing its original zero-arg callback."""
+        for (module, _), tokens in self.views.items():
+            for i, t in enumerate(tokens[:-1]):
+                if t.text != "input" or tokens[i+1].text != "{":
+                    continue
+                props = Reader(tokens[i+1:]).block()
+                indices = {p.text:j + 2 for j,p in enumerate(props[:-2])
+                           if props[j+1].text == ":" and p.text in ("value", "oninput")}
+                if set(indices) != {"value", "oninput"}:
+                    continue
+                value = expression(Reader(props[indices["value"]:]), self.types)
+                if value[0] != "model":
+                    continue
+                field = value[1]
+                action = Reader(props[indices["oninput"]:])
+                if action.accept("("):
+                    action.take(")")
+                    action.take("=>")
+                    body = action.block()
+                elif action.accept("."):
+                    name = action.name()
+                    if self.names[module, name].params:
+                        continue
+                    body = lex(f".{name}()".encode())
+                else:
+                    continue
+                check(self.fields[self.name(module, field)][0] == "str", "input field must be str")
+                fn = self.add(module, "Input_" + field, [("text_value", "str")], None,
+                              body, True)
+                self.messages[fn.name] = ["str"]
+                self.inline_inputs[module, field] = fn.name
 
     def name(self, module, local):
         if module == self.entry:
@@ -236,7 +323,7 @@ class Program:
                 name = "" if r.peek() == "{" else r.name()
                 self.views[module, name] = r.block()
             else:
-                check(key in ('model','on','msg','design','use','bind','computed') and key not in blocks,
+                check(key in ('model','on','msg','design','use','bind','computed','timer','routes') and key not in blocks,
                       f"unsupported or duplicate component member {key}")
                 blocks[key] = r.block()
         if 'use' in blocks:
@@ -248,6 +335,18 @@ class Program:
             path = Path(self.package["modules"][module]["path"]).parent / json.loads(s.take())
             check(path.resolve() == Path(self.package["dependencies"][alias]["root"]),
                   f"component dependency path mismatch {alias}")
+        if 'timer' in blocks:
+            t = Reader(blocks["timer"])
+            while t.peek():
+                key = t.name()
+                t.take("(")
+                t.take("every_ms")
+                t.take(":")
+                ms = t.take()
+                check(ms.isdecimal() and 0 < int(ms) <= 2**31-1, "invalid timer duration")
+                self.timers[module, key] = int(ms)
+                t.take(")")
+                t.accept(",")
         if 'design' in blocks:
             self.design[module] = blocks["design"]
         if 'bind' in blocks:
@@ -261,7 +360,12 @@ class Program:
         s = Reader(blocks.get('model', []))
         while s.peek():
             s.take("var")
-            name, ty = s.name(), s.typename()
+            name = s.name()
+            if s.peek() == "=":
+                ty = {"[":"List", "{":"Object", "null":"?Object"}.get(s.peek(1))
+                check(ty, f"missing type for {name}")
+            else:
+                ty = s.typename()
             s.take("=")
             self.field(module, name, ty, s.line())
         s = Reader(blocks.get('computed', []))
@@ -306,7 +410,12 @@ class Program:
             fn = self.add(module, name, args, None, s.block(), True)
             if module != self.store:
                 self.messages[fn.name] = expected
-        check(not declared, f"unhandled messages in {module}: {list(declared)}")
+        if declared and module in {m for _, m in self.routes}:
+            # A page may retain a declared but unreachable message. It gets
+            # no callable ABI entry. View references are checked by Layout.
+            self.unhandled[module] = declared
+        else:
+            check(not declared, f"unhandled messages in {module}: {list(declared)}")
 
     def add(self, module, key, args, ty, body, handler):
         check((module, key) not in self.names, f"duplicate function {module}.{key}")
@@ -369,6 +478,9 @@ class Lower:
                     check(not r.peek(), f"invalid initializer {key}")
                     self.line(api(3, self.slot(key), value))
         else:
+            for (module, field), handler in self.p.inline_inputs.items():
+                if self.f.name == handler:
+                    self.line(api(3, self.slot(self.p.name(module, field)), "x0"))
             try:
                 self.block(self.f.tokens)
             except (ValueError, KeyError) as e:
@@ -381,7 +493,7 @@ class Lower:
         return self.p.fields[name][1]
 
     def field(self, node):
-        if node[:2] == ("member", ("model", "store")):
+        if node[:2] in (("member", ("model", "store")), ("member", ("id", "store"))):
             return self.slot(self.p.name(self.p.store, node[2]))
         if node[0] == "model" or (node[0] == "id" and node[1] not in self.locals):
             return self.slot(self.p.name(self.module, node[1]))
@@ -390,6 +502,31 @@ class Lower:
         kind = node[0]
         if kind == "lit":
             return self.p.literal(node[1])
+        if kind == "cast":
+            check(node[1] == "int", f"unsupported cast {node[1]}")
+            return api(43, self.value(node[2]))
+        if kind == "choice":
+            out = self.temp(0)
+            self.line(f"if {api(10, self.value(node[1]))} != 0 {{")
+            self.line(f"{out} = {self.value(node[2])}")
+            self.line("} else {")
+            self.line(f"{out} = {self.value(node[3])}")
+            self.line("}")
+            return out
+        if kind == "format":
+            text = self.p.literal("")
+            for i, chunk in enumerate(re.split(r"\$\{([^{}]+)\}", node[1])):
+                if i % 2:
+                    r = Reader(lex(chunk.encode()))
+                    item = self.value(expression(r, self.p.types))
+                    check(not r.peek(), f"bad interpolation {chunk}")
+                else:
+                    check("$" + "{" not in chunk, "bad interpolation")
+                    if not chunk:
+                        continue
+                    item = self.p.literal(chunk)
+                text = api(BINARY["+"], text, item)
+            return text
         if kind == "model" and (self.module, node[1]) in self.p.computed:
             r = Reader(self.p.computed[self.module,node[1]])
             result = self.value(expression(r, self.p.types))
@@ -422,11 +559,21 @@ class Lower:
                 self.line(f"{acc} = {self.value(rhs)}")
                 self.line("}")
                 return acc
-            return api(BINARY[op], self.value(lhs), self.value(rhs))
+            # The generated parser has a bounded expression stack. Spill
+            # long chains without regrouping adjacent string/number additions.
+            left = self.value(lhs)
+            if left.count("ahost(") >= 8:
+                left = self.temp(left)
+            return api(BINARY[op], left, self.value(rhs))
         if kind == "unary":
             return api(13 if node[1] == "!" else 14, self.value(node[2]))
         check(kind == 'call', f"unsupported expression: {node}")
-        ref, args = node[1], [self.value(v) for v in node[2]]
+        ref = node[1]
+        if ref[:2] == ("member", ("id", "Http")):
+            from aace_store_service import local_call
+            fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
+            return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
+        args = [self.value(v) for v in node[2]]
         module = self.module
         imports = self.p.package["modules"][module]["imports"]
         key = ref[-1]
@@ -436,6 +583,13 @@ class Lower:
                 module = self.p.store
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
+            elif owner == ("id", "router") and key in ("push", "param") and len(args) == 1:
+                return api(44 if key == "push" else 45, *args)
+            elif owner == ("id", "storage") and key in ("get", "set"):
+                check(len(args) == (1 if key == "get" else 2), "bad storage operation")
+                return api(46 if key == "get" else 47, *args)
+            elif owner == ("id", "ui") and key == "focus" and len(args) == 1:
+                return api(38, *args)
             elif owner == ("id", "str") and key == "uuid" and not args:
                 return api(35)
             elif owner == ("id", "json") and len(args) == 1:
@@ -444,7 +598,8 @@ class Lower:
                 module = "back." + owner[1]
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
-                             "contains": (16, 1), "clone": (33, 0), "substr": (34, 2)}[key]
+                             "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
+                             "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -458,6 +613,11 @@ class Lower:
                         module = origin
         elif ref[0] == "emit":
             event = self.p.outputs[module][key]
+            if not isinstance(event, Function):
+                check(len(args) == len(event), f"incorrect argument count {key}")
+                for arg in args:
+                    self.temp(arg)
+                return api(37)
             module, key = event.module, event.local_name
         else:
             check(ref[0] == "model", f"invalid receiver {ref}")
@@ -502,6 +662,10 @@ class Lower:
                 self.locals[key] = self.temp(self.value(expression(r, self.p.types)))
             elif r.accept("if"):
                 self.conditional(r)
+            elif r.accept("loop"):
+                self.line("for ahost(51, 0, 0, 0) == 0 {")
+                self.block(r.block())
+                self.line("}")
             elif r.accept("for") or r.accept("while"):
                 scope = self.locals.copy()
                 if r.peek(1) == 'in':
@@ -528,6 +692,17 @@ class Lower:
                 r.take("catch")
                 fallback = r.block()
                 probe = Reader(body)
+                if probe.peek() in (".", "Http"):
+                    # Store outputs and REST adapters share the calling frame.
+                    # Save the model before invoking a fallible callback.
+                    check(not any(t.text in ("return", "break") for t in body),
+                          "control transfer across a transactional call")
+                    self.line(api(40))
+                    self.block(body)
+                    self.line(f"if {api(41)} != 0 {{")
+                    self.block(fallback)
+                    self.line("}")
+                    continue
                 probe.take("let")
                 probe.name()
                 probe.take("=")

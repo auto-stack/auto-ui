@@ -83,10 +83,18 @@ class Reader:
 
     def typename(self):
         if self.accept('['):
+            # Fixed-length list declarations share the Store's list ABI.
+            if self.peek().isdigit():
+                self.take()
             self.take(']')
             return '[]' + self.typename()
         if self.accept('?'):
             return '?' + self.typename()
+        if self.accept('Stream'):
+            self.take('<')
+            ty = self.typename()
+            self.take('>')
+            return 'Stream<' + ty + '>'
         if self.accept('List'):
             if not self.accept('<'):
                 return 'List'
@@ -132,7 +140,7 @@ def declarations(data):
                     if not r.accept(','):
                         break
             body = []
-        elif kind in ('widget', 'store', 'fn', 'type', 'view'):
+        elif kind in ('widget', 'store', 'fn', 'type', 'view', 'tag'):
             if r.peek() == '(':
                 payload = r.block('(')
             if kind == 'fn' and r.peek() != '{':
@@ -152,10 +160,58 @@ def declarations(data):
                     end=r.tokens[r.at - 1].end, result=result), payload, body)
 
 
+def _routes(tokens):
+    """Only a top-level widget section can declare a page."""
+    r = Reader(tokens)
+    routes = {}
+    shapes = set()
+    while r.peek():
+        if r.peek() in ("(", "{", "["):
+            r.block(r.peek())
+            continue
+        if not r.accept("routes"):
+            r.take()
+            continue
+        check(not routes, "duplicate routes section")
+        rules = Reader(r.block())
+        while rules.peek():
+            path = json.loads(rules.take())
+            check(isinstance(path, str) and path.startswith("/"), "expected absolute route")
+            segments = path[1:].split("/") if path != "/" else []
+            params = [s[1:] for s in segments if s.startswith(":")]
+            check(all(re.fullmatch(r":?[A-Za-z_0-9-]+", s) for s in segments)
+                  and len(params) == len(set(params)), f"invalid route {path}")
+            shape = tuple(":" if s.startswith(":") else s for s in segments)
+            check(shape not in shapes, f"duplicate route {path}")
+            shapes.add(shape)
+            rules.take("->")
+            rules.take("use")
+            routes[path] = "pages." + rules.name()
+            rules.accept(",")
+        check("/" in routes, "routes need a home page")
+    return routes
+
+
+def _endpoints(module):
+    from aace_store_frontend import canonical
+    data = Path(module["path"]).read_bytes()
+    check(sha256(data).hexdigest() == module["sha256"], "API changed during resolution")
+    endpoints = []
+    seen = set()
+    for item in canonical(data)[1]:
+        if item["kind"] == "api":
+            pair = item["method"], item["path"]
+            check(pair not in seen, f"duplicate endpoint {pair}")
+            seen.add(pair)
+            endpoints.append({key: item[key] for key in ("method", "path", "function")})
+    return endpoints
+
+
 def _module(path, back=False):
     data = path.read_bytes()
     imports, defs, exports = {}, [], []
-    for item, args, _ in declarations(data):
+    routes = {}
+    for item, args, body in declarations(data):
         name = item["name"]
         if item["kind"] == 'use':
             target = 'back.' + name if back else name
@@ -163,11 +219,15 @@ def _module(path, back=False):
             imports[target] = args
         else:
             check(not any(d["name"] == name for d in defs), f"duplicate {name} in {path}")
+            if item["kind"] == "widget":
+                mapping = _routes(body)
+                check(not (mapping and routes), "multiple route widgets")
+                routes.update(mapping)
             defs.append(item)
             if item["public"] or item["kind"] in ("widget", "store"):
                 exports.append(name)
     return dict(path=str(path), sha256=sha256(data).hexdigest(), bytes=len(data),
-                imports=imports, declarations=defs, exports=exports)
+                imports=imports, declarations=defs, exports=exports, routes=routes)
 
 
 def _store_deps(pac, doc):
@@ -205,17 +265,37 @@ def resolve_store(root, entry):
             key = ("back." if side == 'back' else '') + path.stem
             check(re.fullmatch(r"\w+", path.stem), f"invalid module {path}")
             modules[key] = _module(path, side == "back")
+    check(entry.stem in modules, "missing Store entry")
+    routes = modules[entry.stem]["routes"]
+    pages = root / "src/front/pages"
+    filenames = {f"pages.{child.stem}": child for child in sorted(pages.glob("*.at"))}
+    for key in dict.fromkeys(routes.values()):
+        check(key in filenames, f"unresolved route module {key}")
+        module = _module(filenames[key])
+        widgets = [item["name"] for item in module["declarations"] if item["kind"] == "widget"]
+        check(key.split(".")[1] in widgets, f"missing page widget {key}")
+        check(not module["routes"], f"nested routes not supported: {key}")
+        modules[key] = module
     # Local widget packages expose the root widget and its sibling helpers.
     for alias, dep in deps.items():
         if not (Path(dep["root"]) / "package.at").is_file():
             continue
-        for key, item in dep["modules"].items():
-            if key == 'package':
+        available = dep["modules"]
+        # Compile the package entry and its helper closure. Other widgets in
+        # the same package remain fingerprinted but have no runtime instance.
+        pending = [alias]
+        seen = set()
+        while pending:
+            key = pending.pop()
+            if key in seen:
                 continue
+            seen.add(key)
             check(key not in modules, f"ambiguous widget dependency {key}")
-            widget = _module(Path(item["path"]))
+            widget = _module(Path(available[key]["path"]))
+            check(widget["sha256"] == available[key]["sha256"], f"dependency changed: {key}")
             widget["dependency"] = alias
             modules[key] = widget
+            pending.extend(name for name in widget["imports"] if name in available)
     stores = [k for k, m in modules.items() if any(d["kind"] == "store" for d in m["declarations"])]
     check(len(stores) == 1 and entry.stem in modules, "expected one Store and one root")
     theme_names = []
@@ -226,14 +306,25 @@ def resolve_store(root, entry):
             if target == 'themes.themes':
                 theme_names.extend(names)
                 continue
-            if target in modules:
+            if target == "store" and key.startswith("pages."):
+                origin = modules[stores[0]]
+            elif target in modules:
                 origin = modules[target]
             else:
                 alias, _, child = target.partition('.')
                 origin = deps.get(alias, {}).get("modules", {}).get(child)
             check(origin is not None, f"{key}: unknown module {target}")
-            missing = set(names) - set(origin.get("exports", []))
+            available = set(origin.get("exports", []))
+            sibling = (target in modules and "." not in target and not key.startswith("back.")
+                       and module.get("dependency") == origin.get("dependency"))
+            if not available and sibling and names:
+                # Same compatibility as aace_app_package for sibling helpers.
+                available = {d["name"] for d in origin["declarations"]
+                             if d["kind"] in ("fn", "type", "widget", "node")}
+                module.setdefault("legacy_imports", {})[target] = names.copy()
+            missing = set(names) - available
             check(not missing, f"{key}: {target} does not export {sorted(missing)}")
+    endpoints = _endpoints(modules["back.api"]) if "back.api" in modules else []
     # db imports API types while API imports db functions. Resolve signatures
     # before bodies, avoiding a cycle in the value initialization order.
     themes = resolve_theme_imports(pac, raw, list(dict.fromkeys(theme_names)))
@@ -250,6 +341,8 @@ def resolve_store(root, entry):
     return dict(schema="aace.ui-package-input/1", scope="local-service", name=_string(_property(doc, "name")),
                 version=_string(_property(doc, "version")), pac=str(pac), pac_sha256=inputs["pac.at"],
                 root=str(root), entry=str(entry), entry_module=entry.stem, modules=modules,
-                order=order, unreferenced=[], store={"module": stores[0]}, dependencies=deps, themes=themes,
+                routes=routes, endpoints=endpoints, order=order,
+                unreferenced=sorted(filenames.keys() - modules.keys()),
+                store={"module": stores[0]}, dependencies=deps, themes=themes,
                 summary=dict(modules=len(modules), source_bytes=sum(m["bytes"] for m in modules.values())),
                 package_sha256=stamp)
