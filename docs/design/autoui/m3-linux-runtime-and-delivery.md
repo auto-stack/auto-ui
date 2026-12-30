@@ -221,6 +221,8 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 
 **已有接点。** [UI-296 组件会话](../../../crates/auto-ui-tools/src/m6_component_session.rs)在 `M6_AACE_UI=1` 下关联 `M5PS/1`、`M4CE/1` 与作者文件，交 [受检事件适配](../../../crates/auto-ui-compiler/src/ui_gen/checked_events.rs)生成无头候选。复用其身份核对、拒绝迟到结果及保留上个有效版本的规则。[UI-295 会话](../../../crates/age-ace-session/src/m6_session.rs)已经验证获许可的 ABC 执行。现有 [AC 模块](../../../crates/auto-ui-runtime/src/ui/ace_ac_guest.rs)和 [A2R 模块](../../../crates/auto-ui-runtime/src/ui/ace_a2r_guest.rs)可以贡献实例隔离用例。三类证据均须在完整静态 Release 上另验。
 
+**最小窗口的证据边界。** [Hello 本地试点](../../plans/local-aace-hello.md)以生成式 age-package 读取原文，UI 适配器按语法树取表达式与模型，制备只负责返回单个视图的临时 Auto 入口。SDK 运行 AAC 和 AAV，宿主消费求得的文本、样式、可选性与主题。此路径验证静态视图的可行性。正式接入仍须在工程会话提供受检类型、依赖、原始诊断范围和事件绑定后验证。应用作者无需维护生成文件。
+
 **建议的接口边界。**
 
 1. **语义输入。** 由选定的实现提供同一代源码、入口、事件参数、类型、调用目标、所有权及服务签名。AutoUI 将其与模板、控件、路由和生命周期声明按来源关联。已有事件报告未提供的字段先登记缺口。禁止根据生成的 Rust 文本反推语言语义，禁止在 AACE 缺字段时隐式调用 RACE 重新检查。
