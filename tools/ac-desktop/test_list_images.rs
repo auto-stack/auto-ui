@@ -60,6 +60,50 @@ mod list_images {
     }
 
     #[test]
+    fn optional_header_is_distinct_from_an_empty_text_item() {
+        let kind = Kind::Optional(element, Element::Text);
+        for (rows, expected, calls) in [
+            (vec![], Some(Value::Null), 0),
+            (vec![""], Some(Value::String(String::new())), 1),
+            (vec!["a", "b"], None, 0),
+        ] {
+            let data = Data {
+                rows: rows.into_iter().map(String::from).collect(),
+                calls: Cell::new(0),
+            };
+            let value = read(&data as *const _ as i64, count, &kind);
+            assert_eq!(value.ok(), expected);
+            assert_eq!(data.calls.get(), calls);
+        }
+    }
+
+    #[test]
+    fn nested_lists_read_only_serialized_arrays_in_tail_order() {
+        let fields: Members = &[("tags", Member::List), ("name", Member::Text)];
+        let image = |tags: &[u8]| {
+            // The raw Cell and string pointer are deliberately invalid.
+            let mut bytes = vec![0xff; 32];
+            for item in [tags, "文".as_bytes()] {
+                bytes.extend_from_slice(&(item.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(item);
+            }
+            bytes
+        };
+        let good = image(br#"[{"key":42}]"#);
+        assert_eq!(
+            record(&good, 32, fields).unwrap(),
+            serde_json::json!({"tags": [{"key": 42}], "name": "文"})
+        );
+        for end in 0..good.len() {
+            assert!(record(&good[..end], 32, fields).is_err());
+        }
+        for invalid in ["{}", "null", "1", "[", "[] extra", ""] {
+            assert!(record(&image(invalid.as_bytes()), 32, fields).is_err());
+        }
+        assert!(record(&image(&[0xff]), 32, fields).is_err());
+    }
+
+    #[test]
     fn short_or_inconsistent_retry_is_an_error() {
         for n in [i32::MIN, -4, -3, 5] {
             assert!(append(&mut vec![], 4, |_, _, _| n).is_err());

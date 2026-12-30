@@ -79,6 +79,13 @@ def record_members(elem, key, scalar, *, paths=False):
         offset, width = field["offset"], field["width"]
         check(type(offset) is int and type(width) is int and end <= offset,
               f"invalid AC member offset {member}")
+        if field["kind"] == "list" and field["type"] == "list":
+            # Only the collection reader serializes a nested list. Its
+            # 16-byte Cell is opaque. The JSON array follows in the tail.
+            end = offset + 16
+            check(not paths and width == 0 and end <= extent,
+                  f"invalid AC list slot {member}")
+            return "Member::List"
         if field["kind"] == "str" and field["type"] == "str":
             # The pointer and length occupy twelve fixed bytes. Never use
             # those bytes as a scalar or dereference them from this host.
@@ -92,6 +99,20 @@ def record_members(elem, key, scalar, *, paths=False):
         return f'Member::{scalar[field["type"]][0]}({offset})'
 
     return member_tree(elem["fields"], encode, lambda s: f"Member::Nested(&[{s}])", paths=paths)
+
+
+def collection_type(cell):
+    """Check the declared carrier against the compiler's variant marker."""
+    ty = cell["type"]
+    opt = re.fullmatch(r"(?:\?(\w+)|Option<(\w+)>)", ty, re.ASCII)
+    check(cell.get("optional", False) is bool(opt), f"inconsistent optional carrier {ty}")
+    if opt:
+        return True, name(opt[1] or opt[2])
+    if ty == "List":
+        return False, None
+    seq = re.fullmatch(r"(?:\[\](\w+)|List<(\w+)>)", ty, re.ASCII)
+    check(seq, f"unsupported AC aggregate {ty}")
+    return False, name(seq[1] or seq[2])
 
 
 def wire_schema(fields, leaf=False):
@@ -149,6 +170,10 @@ def generate(receipt, *, required_events=None):
         decl.append(f'#[link_name="{sym}"] fn field{i}(ptr:i64,out:i64,cap:i32,status:i64)->i32;')
         scalar = {"int": ("Integer", 4), "bool": ("Boolean", 4),
                   "float": ("Float", 4), "i64": ("Wide", 8), "Str": ("Text", 16)}
+        if "optional" in cell:
+            check(cell["optional"] is True and "elements" in cell and "element_entry" in cell
+                  and "record" not in cell and "record_entry" not in cell and ty not in scalar,
+                  f"invalid optional cell {key}")
         if "record" in cell or "record_entry" in cell:
             rec = cell["record"]
             reader = cell["record_entry"]
@@ -165,8 +190,9 @@ def generate(receipt, *, required_events=None):
             descriptor = f"Kind::{variant}"
         else:
             check(not text_only, "record lists need the collection context")
+            optional, inner = collection_type(cell)
             elem, reader = cell["elements"], cell["element_entry"]
-            check((ty.startswith("[]") or ty == "List") and cell["width"] == 16
+            check(cell["width"] == 16
                   and reader == f"acmod.list.{m[1]}.elem.v1", f"unsupported AC aggregate {key}")
             decl.append(f'#[link_name="{reader}"] fn elem{i}(ptr:i64,index:i32,out:i64,cap:i32,status:i64)->i32;')
             extent = elem["record_size"]
@@ -177,13 +203,21 @@ def generate(receipt, *, required_events=None):
                     ("scalar", "bool", 4): "Boolean", ("str", "str", 16): "Text",
                     ("dyn", "dyn", 16): "Json", ("object", "object", 16): "Object",
                 }.get((elem["kind"], elem["type"], elem["width"]))
+                alias = {"Str": "str", "i32": "int", "f32": "float"}.get(inner, inner)
                 check(element and not elem["fields"] and not elem["offsets"] and extent == 0
-                      and ty in ("List", "[]" + elem["type"]), f"unsupported list item {key}")
-                cells.append(f'("{key}",field{i},Kind::List(elem{i},Element::{element}))')
-                continue
-            check(ty.startswith("[]"), f"untyped record {key}")
-            layout = record_members(elem, key, scalar)
-            descriptor = f'Kind::Rows(elem{i},{extent},&[{layout}])'
+                      and (alias is None or alias == elem["type"])
+                      and not (optional and element in ("Json", "Object")),
+                      f"unsupported list item {key}")
+                carrier = "Optional" if optional else "List"
+                descriptor = f'Kind::{carrier}(elem{i},Element::{element})'
+            else:
+                check(inner and inner not in {*scalar, "str", "i32", "f32", "dyn", "object"},
+                      f"untyped record {key}")
+                layout = record_members(elem, key, scalar)
+                if optional:
+                    descriptor = f'Kind::Optional(elem{i},Element::Record({extent},&[{layout}]))'
+                else:
+                    descriptor = f'Kind::Rows(elem{i},{extent},&[{layout}])'
         cells.append(f'("{key}",field{i},{descriptor})')
     check(cells, "empty AC state")
     # The observer emits one bit per receipt cell, not per field export.

@@ -190,6 +190,44 @@ class ApplicationRoot(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     generate(schema)
 
+    def test_optional_carrier_uses_element_zero_and_preserves_record_shape(self):
+        schema = api_receipt()
+        cell = schema["cells"][0]
+        cell.update(type="?Item", optional=True)
+        self.assertIn("Kind::Optional(elem0,Element::Record(24,", generate(schema))
+        cell.update(type="?i32", elements=dict(kind="scalar", type="int", width=4,
+                                               fields=[], offsets=[], record_size=0))
+        self.assertIn("Kind::Optional(elem0,Element::Integer)", generate(schema))
+        for ty, flag in [("?int", 1), ("?int", False), ("?bool", True),
+                         ("[]int", True), ("?Item", True), ("??int", True)]:
+            cell.update(type=ty, optional=flag)
+            with self.subTest(ty=ty, flag=flag), self.assertRaises(ValueError):
+                generate(schema)
+        del cell["optional"]
+        cell.update(type="?int")
+        with self.assertRaisesRegex(ValueError, "optional carrier"):
+            generate(schema)
+
+    def test_nested_list_slots_require_a_collection_element_and_a_full_cell(self):
+        schema = api_receipt()
+        cell = schema["cells"][0]
+        cell["type"] = "List<Item>"
+        elem = cell["elements"]
+        tags = elem["fields"][1]
+        tags.update(name="tags", kind="list", type="list")
+        self.assertIn('("tags",Member::List)', generate(schema))
+        for change in [dict(width=16), dict(offset=12), dict(type="str")]:
+            old = tags.copy()
+            tags.update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                generate(schema)
+            tags.update(old)
+        del cell["element_entry"]
+        cell.update(type="Item", width=24, record=dict(cell.pop("elements"), type="Item"),
+                    record_entry="acmod.record.10.v1")
+        with self.assertRaisesRegex(ValueError, "list slot"):
+            generate(schema)
+
     def test_invalid_aggregate(self):
         for mutate in [
             lambda c: c.update(element_entry="acmod.list.99.elem.v1"),
