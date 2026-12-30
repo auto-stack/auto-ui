@@ -82,7 +82,8 @@ mod service_body_tests {
 
     #[test]
     fn preserves_declared_order_unicode_and_null_values() {
-        let raw = r#"{"done":false,"count":-9223372036854775808,"te\u0078t":"中😀","content":null}"#;
+        let raw =
+            r#"{"done":false,"count":-9223372036854775808,"te\u0078t":"中😀","content":null}"#;
         let ordered = post_args("", raw, FIELDS).unwrap();
         assert_eq!(
             ordered,
