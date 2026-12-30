@@ -80,6 +80,8 @@ pub struct Renderer {
     default_font: Font,
     default_text_size: Pixels,
     layers: layer::Stack,
+    #[cfg(feature = "retained-grid")]
+    recording: Option<GridPaint>,
 
     quad: quad::State,
     triangle: triangle::State,
@@ -106,6 +108,8 @@ impl Renderer {
             default_font,
             default_text_size,
             layers: layer::Stack::new(),
+            #[cfg(feature = "retained-grid")]
+            recording: None,
 
             quad: quad::State::new(),
             triangle: triangle::State::new(
@@ -689,20 +693,68 @@ impl Renderer {
     }
 }
 
+/// Paint commands for a grid of plain text buttons. Positions are local:
+/// replay applies the current enclosing transform and clip. If a widget
+/// starts a sublayer or emits another kind of primitive, abandon capture;
+/// normal drawing of that frame still proceeds.
+#[cfg(feature = "retained-grid")]
+#[derive(Default, Debug)]
+pub struct GridPaint(Vec<GridCommand>);
+
+#[cfg(feature = "retained-grid")]
+#[derive(Debug)]
+enum GridCommand {
+    Quad(core::renderer::Quad, Background),
+    Paragraph(Paragraph, Point, Color, Rectangle),
+    Text(core::Text, Point, Color, Rectangle),
+}
+
+#[cfg(feature = "retained-grid")]
+impl Renderer {
+    pub fn begin_grid(&mut self) {
+        self.recording = Some(GridPaint::default());
+    }
+
+    pub fn end_grid(&mut self) -> Option<GridPaint> {
+        self.recording.take()
+    }
+
+    pub fn replay_grid(&mut self, paint: &GridPaint) {
+        let (layer, transform) = self.layers.current_mut();
+        for command in &paint.0 {
+            match command {
+                GridCommand::Quad(q, bg) => layer.draw_quad(*q, *bg, transform),
+                GridCommand::Paragraph(p, at, color, clip) =>
+                    layer.draw_paragraph(p, *at, *color, *clip, transform),
+                GridCommand::Text(text, at, color, clip) =>
+                    layer.draw_text(text.clone(), *at, *color, *clip, transform),
+            }
+        }
+    }
+}
+
 impl core::Renderer for Renderer {
     fn start_layer(&mut self, bounds: Rectangle) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         self.layers.push_clip(bounds);
     }
 
     fn end_layer(&mut self) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         self.layers.pop_clip();
     }
 
     fn start_transformation(&mut self, transformation: Transformation) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         self.layers.push_transformation(transformation);
     }
 
     fn end_transformation(&mut self) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         self.layers.pop_transformation();
     }
 
@@ -712,10 +764,17 @@ impl core::Renderer for Renderer {
         background: impl Into<Background>,
     ) {
         let (layer, transformation) = self.layers.current_mut();
-        layer.draw_quad(quad, background.into(), transformation);
+        let background = background.into();
+        #[cfg(feature = "retained-grid")]
+        if let Some(log) = &mut self.recording {
+            log.0.push(GridCommand::Quad(quad, background));
+        }
+        layer.draw_quad(quad, background, transformation);
     }
 
     fn reset(&mut self, new_bounds: Rectangle) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         desktop::reset_draws();
         self.layers.reset(new_bounds);
     }
@@ -765,6 +824,10 @@ impl core::text::Renderer for Renderer {
     ) {
         let (layer, transformation) = self.layers.current_mut();
 
+        #[cfg(feature = "retained-grid")]
+        if let Some(log) = &mut self.recording {
+            log.0.push(GridCommand::Paragraph(text.clone(), position, color, clip_bounds));
+        }
         layer.draw_paragraph(
             text,
             position,
@@ -781,6 +844,8 @@ impl core::text::Renderer for Renderer {
         color: Color,
         clip_bounds: Rectangle,
     ) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_editor(editor, position, color, clip_bounds, transformation);
     }
@@ -793,12 +858,18 @@ impl core::text::Renderer for Renderer {
         clip_bounds: Rectangle,
     ) {
         let (layer, transformation) = self.layers.current_mut();
+        #[cfg(feature = "retained-grid")]
+        if let Some(log) = &mut self.recording {
+            log.0.push(GridCommand::Text(text.clone(), position, color, clip_bounds));
+        }
         layer.draw_text(text, position, color, clip_bounds, transformation);
     }
 }
 
 impl graphics::text::Renderer for Renderer {
     fn fill_raw(&mut self, raw: graphics::text::Raw) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_text_raw(raw, transformation);
     }
@@ -829,6 +900,8 @@ impl core::image::Renderer for Renderer {
         bounds: Rectangle,
         clip_bounds: Rectangle,
     ) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_raster(image, bounds, clip_bounds, transformation);
     }
@@ -846,6 +919,8 @@ impl core::svg::Renderer for Renderer {
         bounds: Rectangle,
         clip_bounds: Rectangle,
     ) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_svg(svg, bounds, clip_bounds, transformation);
     }
@@ -853,6 +928,8 @@ impl core::svg::Renderer for Renderer {
 
 impl graphics::mesh::Renderer for Renderer {
     fn draw_mesh(&mut self, mesh: graphics::Mesh) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         debug_assert!(
             !mesh.indices().is_empty(),
             "Mesh must not have empty indices"
@@ -868,6 +945,8 @@ impl graphics::mesh::Renderer for Renderer {
     }
 
     fn draw_mesh_cache(&mut self, cache: mesh::Cache) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_mesh_cache(cache, transformation);
     }
@@ -883,6 +962,8 @@ impl graphics::geometry::Renderer for Renderer {
     }
 
     fn draw_geometry(&mut self, geometry: Self::Geometry) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         let (layer, transformation) = self.layers.current_mut();
 
         match geometry {
@@ -921,6 +1002,8 @@ impl graphics::geometry::Renderer for Renderer {
 
 impl primitive::Renderer for Renderer {
     fn draw_primitive(&mut self, bounds: Rectangle, primitive: impl Primitive) {
+        #[cfg(feature = "retained-grid")]
+        { self.recording = None; }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_primitive(bounds, primitive, transformation);
     }

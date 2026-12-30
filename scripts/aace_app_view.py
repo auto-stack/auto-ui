@@ -488,6 +488,7 @@ impl Component for App {{
         m
     }}
     fn view(&self) -> View<Self::Msg> {{
+        auto_ui_runtime::ui::iced::renderer::retain_button_grids::<AppMsg>();
         {view}
     }}
 }}

@@ -2684,6 +2684,10 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                 cells,
                 style,
             } => project_widget(|| {
+                #[cfg(feature = "aace-retained-grid")]
+                if let Some(eq) = retained_grid::eligible(&cells, style.as_ref()) {
+                    return retained_grid::retained(cols, gap, cells, style, eq);
+                }
                 let els: Vec<(iced::Element<'static, M>, GridCellSpec)> = cells
                     .into_iter()
                     .map(|c| {

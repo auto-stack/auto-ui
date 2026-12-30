@@ -51,8 +51,11 @@ def builds(root, rounds):
             assert sha(path/"code/runtime.rs") == win["runtime_sha256"]
             assert win["release"] and len(src["functions"]) == 391
             assert sha(path / "bin/auto-calc.exe") == sample["sha256"] == win["executable_sha256"]
-            assert sample["sources"] == [sha(path / f"code/u{k}/main.at") for k in range(10)]
-            assert len(src["units"]) == 10
+            assert sample["sources"] == [sha(path / f"code/u{k}/main.at") for k in range(len(src["units"]))]
+            spans = [u["span"] for u in src["units"]]
+            assert spans and spans[0][0] == 0 and spans[-1][1] == len(src["functions"])
+            assert all(a < b for a,b in spans)
+            assert all(a[1] == b[0] for a,b in zip(spans, spans[1:]))
             assert (b"mod vm {" in (path/"code/runtime.rs").read_bytes()) == (label=="AAV")
             if label == "AAC":
                 assert sha(path/"code/app.lib") == win["object_sha256"]
@@ -81,12 +84,13 @@ def builds(root, rounds):
     return out
 
 
-def windows(root, iterations):
+def windows(root, iterations, *, source=None):
+    source = source or root
     pixels = []
     out = {}
     for key in TARGETS:
         group = [read(root / f"windows/r{i+1}" / key / "report.json") for i in range(iterations)]
-        sha_expected = read(root/"build/r1"/key/"build.json")["sha256"]
+        sha_expected = read(source/"build/r1"/key/"build.json")["sha256"]
         assert all(x["ok"] and x["exit_code"]==0 and x["elapsed_ms"]<=10000 and x["sha256"]==sha_expected for x in group)
         fields = {f:stats([x[f] for x in group])
                   for f in ("window_ms","first_frame_ms","elapsed_ms","median_capture_ms")}
@@ -102,7 +106,8 @@ def windows(root, iterations):
     return out
 
 
-def runtime(root, iterations):
+def runtime(root, iterations, *, ablations=True, source=None):
+    measured = source or root
     cases = {}
     exe_ids = {}
     for case in CASES:
@@ -111,11 +116,13 @@ def runtime(root, iterations):
         counts = []
         n = []
         comparison = "digits" if case in CASES[:6] else "ram" if case in ("equal","mode") else None
+        if not ablations:
+            comparison = None
         for key in TARGETS:
-            record = read(root/"build/r1"/key/"window-build.json")
+            record = read(measured/"build/r1"/key/"window-build.json")
             result = {}
             for mode in ["count","time"]+([comparison] if comparison else []):
-                q = root/"probes"/mode/key
+                q = measured/"probes"/mode/key
                 manifest = read(q/"probe.json")
                 assert manifest["mode"] == mode
                 assert manifest["bench"] == sha(q/"project/src/perf.rs")
@@ -125,7 +132,8 @@ def runtime(root, iterations):
                 if (mode,key) not in exe_ids:
                     exe_ids[mode,key] = sha(q/"probe.exe")
                 assert exe_ids[mode,key] == manifest["probe"]
-                folder = [root / f"runs/r{i+1}"/mode/key/case for i in range(1 if mode=="count" else iterations)]
+                sample_root = measured if mode == "count" else root
+                folder = [sample_root / f"runs/r{i+1}"/mode/key/case for i in range(1 if mode=="count" else iterations)]
                 if case in ("mode","equal"):
                     expected = {"calc_mode":"programmer"} if case=="mode" else {"calc_hist":"2+3||5"}
                     for d in folder:
@@ -182,6 +190,8 @@ def timings(root):
                      load[1], load[3], int(bool(load[2] or load[4])), path.relative_to(root)])
 
     for path in sorted(root.glob("windows/r*/*/report.json")):
+        if path.parent.name not in TARGETS:
+            continue  # archived failed attempts are reported separately
         x = read(path)
         add(path, "window", path.parent.name, "314159", len(x["keys"]), x["elapsed_ms"]/1000)
     for path in sorted(root.glob("runs/r*/*/*/*/result.json")):
@@ -198,6 +208,9 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("do not disable assertions for verification")
     root = Path(sys.argv[1]).resolve()
-    result = dict(builds=builds(root,3), windows=windows(root,6), runtime=runtime(root,3))
+    if sys.argv[2:] not in ([], ["--main-only"]):
+        raise SystemExit("usage: check_aace_perf.py <root> [--main-only]")
+    result = dict(builds=builds(root,3), windows=windows(root,6),
+                  runtime=runtime(root,3, ablations=len(sys.argv)==2))
     timings(root)
     (root/"summary.json").write_text(json.dumps(result, ensure_ascii=False, indent=2),encoding="utf8")

@@ -1165,6 +1165,10 @@ mod media;
 #[cfg(windows)]
 mod native_accessibility;
 mod projection;
+#[cfg(feature = "aace-retained-grid")]
+mod retained_grid;
+#[cfg(feature = "aace-retained-grid")]
+pub use retained_grid::{retain_button_grids, grid_metrics};
 mod style_widgets;
 mod subscriptions;
 
