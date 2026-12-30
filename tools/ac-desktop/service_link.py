@@ -66,7 +66,7 @@ def declared_routes(source, calendar=False):
         raise ValueError('missing service routes')
 
 
-def routes(meta, source, calendar=False):
+def routes(meta, source, calendar=False, *, async_services=False):
     arms = []
     helper = """
 #[inline(never)]
@@ -75,6 +75,10 @@ fn call_route(id: usize, args: Vec<serde_json::Value>) -> Result<Vec<u8>, i32> {
     serde_json::to_vec(&result).map_err(|_| FAILURE)
 }
 """
+    if async_services:
+        # Keep the worker next to the existing checked dispatcher. Neither
+        # host has to expose its raw FFI callbacks or duplicate route parsing.
+        helper += 'pub mod async_service { include!("async_service.rs"); }\n'
     uses_post = False
     for method, path, name, params in declared_routes(source, calendar):
         index, names = meta['functions']['api.' + name]
@@ -130,7 +134,7 @@ def closed_intrinsics(source, imports):
     return head + sep + _ARM.sub(select, body) + fallback + rest
 
 
-def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False):
+def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False, *, async_services=False):
     meta = verify(obj, back, receipt)
     out.mkdir(parents=True, exist_ok=True)
     for item in ('service_runtime.rs', 'service_values.rs', 'service_io.rs'):
@@ -140,5 +144,12 @@ def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False):
         (out / item).write_text(source, 'utf8')
     (out / 'constants.json').write_text(json.dumps(meta['constants']), 'utf8')
     (out / 'service_symbols.rs').write_text(symbols(meta), 'utf8')
-    (out / 'service_routes.rs').write_text(routes(meta, (back / 'api.at').read_text('utf8'), calendar), 'utf8')
-    return 'mod service_values;\nmod service_runtime;\nmod service_io;\ninclude!("service_routes.rs");\n'
+    source = (back / 'api.at').read_text('utf8')
+    generated = routes(meta, source, calendar, async_services=async_services)
+    (out / 'service_routes.rs').write_text(generated, 'utf8')
+    modules = 'mod service_values;\nmod service_runtime;\nmod service_io;\ninclude!("service_routes.rs");\n'
+    if async_services:
+        (out / 'async_service.rs').write_bytes((HERE / 'async_service.rs').read_bytes())
+        owner = 'calendar_host' if calendar else 'desktop_api'
+        modules += f'pub use {owner}::async_service;\n'
+    return modules
