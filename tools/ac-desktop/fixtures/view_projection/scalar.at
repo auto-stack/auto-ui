@@ -1,0 +1,19 @@
+widget App {
+    msg { Set(int), Clear }
+    model {
+        var current ?int = None
+    }
+    view {
+        col {
+            if .current == None {
+                text "empty" {}
+            } else {
+                text f"selected ${.current}" {}
+            }
+        }
+    }
+    on {
+        .Set(n) -> { .current = Some(n) }
+        .Clear -> { .current = None }
+    }
+}

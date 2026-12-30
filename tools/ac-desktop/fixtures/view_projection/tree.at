@@ -1,0 +1,33 @@
+type Entry {
+    id int
+    label Str
+}
+type Post {
+    items List<Entry>
+    title Str
+}
+
+widget App {
+    msg { Set(int), Clear }
+    model {
+        var current []Post = []
+    }
+    view {
+        col {
+            for post in .current {
+                text post.title {}
+                for item in post.items {
+                    text item.label {}
+                }
+            }
+        }
+    }
+    on {
+        .Set(n) -> {
+            var children List<Entry> = []
+            children.push(Entry { id: n, label: "标题" })
+            .current.push(Post { items: children.move, title: "hello" })
+        }
+        .Clear -> { .current = [] }
+    }
+}
