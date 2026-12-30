@@ -812,6 +812,7 @@ where
             });
             // A titled, event-only app has no timer to drain its opt-in MCP queue.
             iced::Subscription::batch(vec![
+                iced::window::close_requests().map(TickWrapMsg::CloseRequested),
                 tick,
                 win,
                 c.keyboard_subscription(),
@@ -821,6 +822,7 @@ where
         })
         .window(iced::window::Settings {
             size: seed,
+            exit_on_close_request: false,
             level: startup_window_level(),
             position: startup_window_position().unwrap_or_default(),
             decorations: startup_window_decorations(),
@@ -895,6 +897,7 @@ where
             _ => None,
         });
         iced::Subscription::batch(vec![
+            iced::window::close_requests().map(TickWrapMsg::CloseRequested),
             tick,
             win,
             c.keyboard_subscription(),
@@ -904,6 +907,7 @@ where
     })
     .window(iced::window::Settings {
         size: seed,
+        exit_on_close_request: false,
         level: startup_window_level(),
         position: startup_window_position().unwrap_or_default(),
         decorations: startup_window_decorations(),
@@ -984,6 +988,7 @@ enum TickWrapMsg<M: Clone + Debug> {
     Key(String),
     #[cfg(windows)]
     WindowOpened(iced::window::Id),
+    CloseRequested(iced::window::Id),
     WindowFocused,
     ClipboardSynced(Option<String>),
     FileHovered(std::path::PathBuf),
@@ -1522,6 +1527,13 @@ where
         let mut extra_tasks: Vec<iced::Task<TickWrapMsg<C::Msg>>> = Vec::new();
         match msg {
             TickWrapMsg::Inner(m) => self.inner.on(m),
+            TickWrapMsg::CloseRequested(window) => {
+                // Give the root a chance to flush its session or show a save
+                // prompt. An unhandled request keeps the default window close.
+                if !self.inner.dispatch_named("CloseRequest", None) {
+                    return iced::window::close(window);
+                }
+            }
             TickWrapMsg::WindowFocused => {
                 #[cfg(target_os = "linux")]
                 extra_tasks.push(iced::clipboard::read().map(TickWrapMsg::ClipboardSynced));

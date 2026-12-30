@@ -420,6 +420,25 @@ value. This includes a record declared first in the model. Authored
 functions retain the normal ownership rules. Nested record projection
 still requires a serialized record entry and a supported field layout.
 
+On the AC desktop path the record description may contain nested nominal
+records with int, bool and Str leaves. Walk the paths in declaration order.
+State offsets refer to the outer record. Read text from the serialized tail
+and validate its bounds and encoding before updating the root. Check the
+exact set of keys at every level when sending a message. This support does
+not change the element types allowed inside lists.
+
+An explicit str() or to_str() on a dynamic JSON member in generated Rust
+must convert the original JSON value once. Read the member before any
+inferred text conversion so numeric and boolean values keep their contents.
+
+### Window close requests
+
+For a wrapped Iced application, route a native close request to the root
+as CloseRequest before teardown. A root that handles this event controls
+when to exit, so a pending save prompt can keep the window open. When no
+handler accepts the event, close the requesting window. Apply this policy
+to both fixed and dynamic titles.
+
 ### Service calls and host builds
 
 A nested service call can read a caller slot while its caller is suspended.
