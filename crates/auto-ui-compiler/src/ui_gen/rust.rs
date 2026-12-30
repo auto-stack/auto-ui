@@ -16730,6 +16730,14 @@ fn collect_local_elems(
                 }
             }
         }
+        // Explicit text conversion observes the JSON scalar before any
+        // field-name projection. A numeric or boolean member read as a
+        // string first would silently turn into "".
+        if matches!(method, "str" | "to_str") && call.args.args.is_empty() {
+            if let Some(raw) = self.raw_json_read(obj) {
+                return Some(format!("__at_str(&({raw}))"));
+            }
+        }
         let kind = self.builtin_receiver_kind(obj);
         if kind == "unknown" {
             // unknown 接收者只收 str 安全族（串局部常见面）——len 的
