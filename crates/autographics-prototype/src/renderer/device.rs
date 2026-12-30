@@ -99,7 +99,7 @@ fn host_adapter() -> Result<(wgpu::Instance, wgpu::Adapter), RendererError> {
         ALL.clone()
     };
     #[cfg(not(target_os = "windows"))]
-    let instance = wgpu::Instance::default();
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
     let adapter = block_on(instance.request_adapter(&preferred))
         .or_else(|_| {
             block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

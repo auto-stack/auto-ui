@@ -1,4 +1,5 @@
 //! Driver-local retained Auto world. Publication is explicit, after GPU preparation.
+#[cfg(windows)]
 pub mod a2r_world;
 #[cfg(test)]
 #[path = "play_audio_tests.rs"]

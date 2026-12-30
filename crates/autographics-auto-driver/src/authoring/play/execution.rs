@@ -2,6 +2,7 @@ use crate::{Progress, ResultKind, Scalar, Session};
 use std::path::Path;
 
 use super::super::{behavior::SourceSnapshot, session::Editor};
+#[cfg(windows)]
 use super::a2r_world::A2rWorld;
 
 #[cfg(windows)]
