@@ -439,6 +439,10 @@ tiny-skia = "0.11"
 tempfile = "3"
 png = "0.18"
 
+[[example]]
+name = "aace_hello_window"
+required-features = ["ui-iced"]
+
 # PLAN-980：ACE 桥窗口/构建道 example 需要 ace-bridge。
 [[example]]
 name = "ace_hello_window"
