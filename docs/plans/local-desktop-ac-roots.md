@@ -155,5 +155,19 @@ T-01 继续。基线 2a9724d86，33a2fea07、5237bd62a 共享状态投影代码�
 
 Jade 盘符路径在两种实现都触发草稿 err:path，用斜杠根路径打开同一实际文件后均保存成功。手动保存及重开验证通过。[路径对照](D:/autostack/plan-artifacts/desktop-ac-roots/session/latest/jade-paths/results.json) · [命令、构建和完整结果](D:/autostack/plan-artifacts/desktop-ac-roots/session/验证报告.md) · [交付物校验](D:/autostack/plan-artifacts/desktop-ac-roots/session/latest/windows-x64/SHA256SUMS.txt)。仅在本机验证，未合并、未上传。
 
+### 2026-12-30 异步桌面读取与可选类型验证
+
+T-01、V-02 与 AC-02 继续，stage: work，plan_revision: 1。工作树 D:/autostack/.wt/desktop-ac-roots/auto-ui，分支 local/desktop-ac-roots，基线 d3a0d8604，配套 auto-lang 5a9e37a87e。593505439 读取可选值和列表行中的嵌套列表，5189e4245 补静态视图的空值判断、强类型内层文本字段。三份 .at 程序通过 48 次 Component::on 和视图构建。[视图实测](D:/autostack/plan-artifacts/desktop-ac-roots/pulse/rendering/README.md)
+
+fbd1f4bbb 合并状态快照重复实现和单动作子消息。父组件保持独立投递。Rust 内部共享消息类型，不能按子消息 TypeId 区分这些组件。交叉关闭回归及[同输入体积对照](D:/autostack/plan-artifacts/desktop-ac-roots/pulse/size/README.md)通过。
+
+16ecdaf11 给 Calendar 的 RunSearch 和 ExportIcs 两个事件配置单次 GET 挂起与恢复。根状态只在成功时投影。检查票据、修订、URI 和顺序。实际 Iced 订阅可以取回结果并在空闲时停止，两个活动根独立，后续消息使用到达时参数按序分派。[计时和证据](D:/autostack/plan-artifacts/desktop-ac-roots/pulse/latest/case-summary.json) · [限制与用法](../../tools/ac-desktop/ASYNC_SERVICE.md)
+
+只支持无既有定时器、只用 HTTP 的活动根，每个选定事件最多一个独立只读调用。任意 .wait、写入、浏览器专属操作、部分可选成员与列表语法尚未完成。协议与边界已登记至[原生语义](../specs/runtime/native-codegen-semantics.md)。
+
+V-03 与 AC-03 由此次独立发布构建复查。使用 finalbuild.py、matched_regen.py、matched_a2r_build.py 和 verify_emit.py 编译与复核。两端逐一比对 16、12 和 58 份应用输入。Jade 在本轮授权下修复两个应用文件，源码冻结 e49aefe，Edit 输入保持上轮，Calendar 保持 da2bd5ee。78 项桌面回归通过。启动和退出 42 次，交互分两批每项合并 12 次，另做 Edit 36 组对照和三款紧凑版开窗。
+
+标准 AC 与 A2R 对比，Calendar 六步 14.16 / 16.15 ms，Edit 切换百次带一次保存 21.96 / 25.32 ms，Jade 查找百次 53.74 / 70.14 ms。构建时有外部并发负载，耗时只供参考。编译、链接与交互分阶段执行。命令、原始记录与已知限制见[本机报告](D:/autostack/plan-artifacts/desktop-ac-roots/pulse/验证报告.md)及[校验和](D:/autostack/plan-artifacts/desktop-ac-roots/pulse/latest/windows-x64/SHA256SUMS.txt)。未发布、未合入，独立复审、合并门禁及主线回归尚未执行。
+
 ## 10. 待澄清事项
 正式编号待 Spark 分配。未授权上传或主线合入。

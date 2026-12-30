@@ -451,3 +451,29 @@ by the checked imports. Unrecognized dispatch patterns remain available.
 The optional `--compact-host` flag selects Rust size optimization with one
 code generation unit for host glue. Static AC objects, service compilation
 and the SDK retain their configured profiles.
+
+### Suspended desktop reads
+
+An HTTP-only desktop root without an existing timer can opt individual
+deterministic, read-only events into --async-read. During one event the
+native state transaction may issue a single GET. Capture the owned URI,
+return pending and let AC roll back this attempt. A pending attempt must
+not advance the projection version or publish intermediate fields. When
+a response arrives, verify the ticket and starting revision before
+re-entering the event on the UI thread. Supply that response only at
+sequence 1 with the same service and complete URI. Reject other calls.
+Never send a second request on replay. Keep the root and its frames on
+the UI thread. Keep later root dispatches in order with their captured
+arguments, and release the tick subscription when no work remains.
+See the [queue and event constraints](../../../tools/ac-desktop/ASYNC_SERVICE.md).
+
+### Optional state and arrays in record rows
+
+An explicitly tagged optional field uses the existing zero-or-one element
+accessor. The empty state projects to JSON null. Preserve zero, false and
+empty text as supplied values. Reject a carrier mismatch or extra elements.
+In a list of records, skip fixed collection handles. Read a nested array
+only from its checked, length-prefixed serialized tail. Use the generated
+type of the inner record when projecting its text into a static view.
+For identical unit child messages the standalone host may share a Rust
+payload type. Keep distinct parent variants and component receivers.
