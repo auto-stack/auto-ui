@@ -58,6 +58,39 @@ class ApplicationRoot(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "record cell"):
             generate(schema)
 
+    def test_nested_state_and_input_keep_the_same_declaration_order(self):
+        schema = api_receipt()
+        cell = schema["cells"][0]
+        record = dict(cell.pop("elements"), type="Profile", record_size=40)
+        del cell["element_entry"]
+        cell.update(type="Profile", width=40, record=record, record_entry="acmod.record.10.v1")
+        number, title = record["fields"]
+        fields = [dict(number, name="id"), dict(title, name="left.label"),
+                  dict(number, name="left.flags.value", offset=20),
+                  dict(title, name="right.label", offset=24)]
+        record["fields"] = fields
+        schema["entries"][1].update(payload=["Profile"], record_param=fields)
+        src = generate(schema)
+        self.assertIn('("left",Member::Nested(&[("label",Member::Text),'
+                      '("flags",Member::Nested(&[("value",Member::Integer(20))]))]))', src)
+        self.assertIn('("left",Wire::Struct(&[("label",Wire::Text),'
+                      '("flags",Wire::Struct(&[("value",Wire::Int)]))]))', src)
+        self.assertNotIn('link_name="acmod.field.10.v1"', src)
+        fields[2]["offset"] = 16  # overlaid with text storage
+        with self.assertRaisesRegex(ValueError, "offset"):
+            generate(schema)
+
+    def test_record_paths_refuse_collisions_gaps_and_reordered_text(self):
+        schema = api_receipt()
+        event = schema["entries"][1]
+        for paths in [("x", "x.a"), ("x.a", "x"), ("x.a", "x.a"),
+                      ("x.a", "y", "x.b"), ("x..a",), (".a",),
+                      (".".join(["x"] * 65),)]:
+            event.update(payload=["Profile"], record_param=[
+                dict(name=key, kind="str", type="str", width=0) for key in paths])
+            with self.subTest(paths=paths), self.assertRaises(ValueError):
+                generate(schema)
+
     def test_record_payload_rejects_ambiguous_or_incompatible_frames(self):
         schema = api_receipt()
         event = schema["entries"][1]

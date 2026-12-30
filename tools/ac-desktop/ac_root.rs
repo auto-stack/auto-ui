@@ -13,6 +13,7 @@ enum Member {
     Float(usize),
     Boolean(usize),
     Text,
+    Nested(Members),
 }
 type Members = &'static [(&'static str, Member)];
 #[derive(Copy, Clone)]
@@ -464,6 +465,16 @@ fn list_item(image: Vec<u8>, item: Element) -> Result<Value> {
 fn record(image: &[u8], extent: usize, members: Members) -> Result<Value> {
     let fixed = image.get(..extent).ok_or("truncated record")?;
     let mut tail = &image[extent..];
+    let value = record_object(fixed, &mut tail, members)?;
+    if !tail.is_empty() {
+        return Err("unexpected trailing record bytes".into());
+    }
+    Ok(value)
+}
+
+// All offsets are relative to the root record. Nested fields share the
+// serialized text cursor. A group never interprets a raw text pointer.
+fn record_object(fixed: &[u8], tail: &mut &[u8], members: Members) -> Result<Value> {
     let mut row = Map::new();
     for &(name, ref member) in members {
         let value = match *member {
@@ -473,19 +484,17 @@ fn record(image: &[u8], extent: usize, members: Members) -> Result<Value> {
             Member::Boolean(at) => {
                 (word(fixed.get(at..).ok_or("invalid boolean offset")?)? != 0).into()
             }
+            Member::Nested(fields) => record_object(fixed, tail, fields)?,
             Member::Text => {
                 let n = usize::try_from(word(tail)?).map_err(|_| "negative field length")?;
-                tail = &tail[4..];
+                *tail = &tail[4..];
                 let text = std::str::from_utf8(tail.get(..n).ok_or("truncated string")?)
                     .map_err(|e| e.to_string())?;
-                tail = &tail[n..];
+                *tail = &tail[n..];
                 Value::String(text.to_owned())
             }
         };
         row.insert(name.to_owned(), value);
-    }
-    if !tail.is_empty() {
-        return Err("unexpected trailing record bytes".into());
     }
     Ok(Value::Object(row))
 }
