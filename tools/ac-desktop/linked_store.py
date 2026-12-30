@@ -8,7 +8,7 @@ from collections import Counter
 import re
 
 from store_root import emit_surface
-from child_store import KINDS, assign, child_bridge
+from child_store import KINDS, assign, child_bridge, setters
 
 
 def checked_handlers(package):
@@ -205,7 +205,7 @@ def assemble(doc, out, package, host=None, *, required_events=None):
         raise ValueError(f"AC projection mismatch, missing {sorted(set(bindings)-other)}, extra {sorted(other-set(bindings))}")
     types.update(face["fields"])
     sync, child_fields = projection(package["cells"], bindings, types, mirrors, checks)
-    component = root["rust"] + """
+    component = setters(set(types.values())) + root["rust"] + """
 #[derive(Clone)]
 struct AcInstance(std::rc::Rc<std::cell::RefCell<ac_root::Root>>, Option<u64>);
 impl AcInstance {

@@ -35,7 +35,7 @@ class Children(unittest.TestCase):
         self.assertIn('root.on("St_Clear", &[])', code)
         self.assertIn('root.on("St_Find", &[serde_json::json!(x0),serde_json::json!(x1)])', code)
         self.assertIn("root.changes(owner.1, true)", code)
-        self.assertIn('7 => { self.name = ', code)
+        self.assertIn('7 => { __ac_set_text(&mut self.name, value);', code)
         self.assertNotIn('root.state()', code)
         self.assertNotIn("Remove", code)
 
@@ -44,8 +44,8 @@ class Children(unittest.TestCase):
         bindings = {"a": "a", "st_z": "store.z"}
         types = {"a": "String", "store.z": "Vec<serde_json::Value>"}
         code, child = projection(cells, bindings, types, True, "check();")
-        self.assertIn("0 => { self.store.z = match value", code)
-        self.assertIn("1 => { self.a = match value", code)
+        self.assertIn("0 => { __ac_set_list(&mut self.store.z, value);", code)
+        self.assertIn("1 => { __ac_set_text(&mut self.a, value);", code)
         self.assertIn("self.store.a.clone_from(&self.a)", code)
         self.assertIn("2 => { check();", code)
         self.assertEqual(child, {0: ("z", types["store.z"]), 1: ("a", "String")})
@@ -105,8 +105,11 @@ class Children(unittest.TestCase):
         pkg["cells"] = [{"name": "st_9_FeedStore_count"}, {"name": "st_9_AuthStore_count"}]
         with tempfile.TemporaryDirectory() as tmp:
             src = assemble(doc, Path(tmp), pkg)
-        self.assertIn("0 => { self.feed.count =", src)
-        self.assertIn("1 => { self.store.count =", src)
+        self.assertIn("0 => { __ac_set_int(&mut self.feed.count, value);", src)
+        self.assertIn("1 => { __ac_set_int(&mut self.store.count, value);", src)
+        self.assertEqual(src.count("fn __ac_set_int("), 1)
+        self.assertIn("i32::try_from(v).ok()", src)
+        self.assertNotIn("fn __ac_set_text(", src)
         face["stores"] = {"store": "AuthStore"}
         with self.assertRaisesRegex(ValueError, "inconsistent multi-Store"):
             assemble(doc, None, pkg)

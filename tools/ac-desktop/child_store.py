@@ -4,17 +4,27 @@ import re
 KINDS = {"String": "str", "i32": "int", "bool": "bool", "f32": "float"}
 
 
+# Large Stores can have hundreds of fields and multiple projection sites.
+# Share checked conversions, including destruction of the old field, by type.
+SETTERS = {
+    "Vec<serde_json::Value>": ("list", 'match value { serde_json::Value::Array(v) => v, _ => panic!("bad AC list") }'),
+    "String": ("text", 'match value { serde_json::Value::String(v) => v, _ => panic!("bad AC text") }'),
+    "i32": ("int", 'value.as_i64().and_then(|v| i32::try_from(v).ok()).expect("bad AC int")'),
+    "i64": ("wide", 'value.as_i64().expect("bad AC i64")'),
+    "bool": ("bool", 'value.as_bool().expect("bad AC bool")'),
+}
+
+
+def setters(types):
+    return "".join(
+        f"#[inline(never)]\nfn __ac_set_{name}(slot: &mut {ty}, value: serde_json::Value) {{ *slot = {expr}; }}\n"
+        for ty, (name, expr) in SETTERS.items() if ty in types)
+
+
 def assign(path, ty):
-    # from_value::<Vec<Value>> recursively rebuilds the already parsed tree.
-    # Move its elements directly and keep typed deserialization for records.
-    expr = {
-        "Vec<serde_json::Value>": 'match value { serde_json::Value::Array(v) => v, _ => panic!("bad AC list") }',
-        "String": 'match value { serde_json::Value::String(v) => v, _ => panic!("bad AC text") }',
-        "i32": 'value.as_i64().and_then(|v| i32::try_from(v).ok()).expect("bad AC int")',
-        "i64": 'value.as_i64().expect("bad AC i64")',
-        "bool": 'value.as_bool().expect("bad AC bool")',
-    }.get(ty, f'serde_json::from_value(value).expect("bad {path}")')
-    return f"self.{path} = {expr};"
+    if ty in SETTERS:
+        return f"__ac_set_{SETTERS[ty][0]}(&mut self.{path}, value);"
+    return f'self.{path} = serde_json::from_value(value).expect("bad {path}");'
 
 
 def child_bridge(store, host, remaining, handlers, fields, *, required_events=None,

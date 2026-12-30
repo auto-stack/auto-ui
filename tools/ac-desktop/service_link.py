@@ -68,26 +68,44 @@ def declared_routes(source, calendar=False):
 
 def routes(meta, source, calendar=False):
     arms = []
+    helper = """
+#[inline(never)]
+fn call_route(id: usize, args: Vec<serde_json::Value>) -> Result<Vec<u8>, i32> {
+    let result = crate::service_runtime::invoke(id, args).map_err(|_| FAILURE)?;
+    serde_json::to_vec(&result).map_err(|_| FAILURE)
+}
+"""
+    uses_post = False
     for method, path, name, params in declared_routes(source, calendar):
         index, names = meta['functions']['api.' + name]
         fields = [s.split() for s in params.split(',') if s.strip()]
-        if names != [k for k, t in fields]:
+        if names != [k for k, t in fields] or len(set(names)) != len(names):
             raise ValueError(f'invalid API signature or duplicate route {name}')
         service = 1 if method == 'GET' else 3
         if calendar:
             keys = ','.join(map(json.dumps, names))
             lines = [f'let args = Args::parse(service, query, payload, &[{keys}])?;']
             args = [f'args.{t}("{k}")?' for k, t in fields]
+        elif method == "POST":
+            uses_post = True
+            if any(ty not in desktop_api.RUST for _, ty in fields):
+                raise ValueError(f'unsupported POST field for {name}')
+            schema = ', '.join(f'({json.dumps(k)}, Param::{ty.title()})' for k, ty in fields)
+            arms.append(f'({service}, "{path}") => call_route({index}, '
+                        f'post_args(query, payload, &[{schema}])?),\n')
+            continue
         else:
             lines, call = desktop_api.arguments(method, fields)
             args = [arg.removeprefix('&') for arg in call.split(', ')] if call else []
         values = ', '.join(f'serde_json::Value::from({arg})' for arg in args)
-        lines += [f'let result=crate::service_runtime::invoke({index},vec![{values}]).map_err(|_| FAILURE)?;',
-                  'serde_json::to_vec(&result).map_err(|_| FAILURE)']
+        lines.append(f'call_route({index}, vec![{values}])')
         arms.append(f'({service}, "{path}") => {{\n' + '\n'.join(lines) + '\n},\n')
     if calendar:
-        return (HERE / 'calendar_host.rs').read_text('utf8').replace('// GENERATED ROUTES', ''.join(arms))
-    return 'mod desktop_api {\n' + desktop_api.dispatcher(arms) + '\n}\n'
+        host = (HERE / 'calendar_host.rs').read_text('utf8')
+        return host.replace('// GENERATED ROUTES', ''.join(arms)).replace('// GENERATED MODULES', helper)
+    if uses_post:
+        helper += (HERE / 'service_body.rs').read_text('utf8')
+    return 'mod desktop_api {\n' + desktop_api.dispatcher(arms) + helper + '\n}\n'
 
 
 # Only exact literal dispatch keys are eligible. Keep guards, all overloads,
