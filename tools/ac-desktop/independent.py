@@ -59,7 +59,7 @@ def calendar_desktop(source, project, version):
     return source + '\n' + (project/'scripts/native-smoke.rs').read_text('utf-8-sig')
 
 
-def link(surface, manifest, obj, project, inputs, out, *, async_services=False):
+def link(surface, manifest, obj, project, inputs, out, *, async_services=False, async_read=()):
     out.mkdir(parents=True, exist_ok=True)
     package = json.loads(manifest.read_bytes())
     required = set()
@@ -69,13 +69,21 @@ def link(surface, manifest, obj, project, inputs, out, *, async_services=False):
     calendar = 'crate::calendar_host::bind' in root
     http = any(item['symbol'].startswith('auto.http.') for item in services)
     modules = ''
+    if async_read:
+        import async_ui
+        if not calendar:
+            raise ValueError('async reads require an HTTP-only desktop root')
+        routes = service_link.declared_routes((project/'src/back/api.at').read_text('utf8'), True)
+        reads = async_ui.bindings(async_read, package, routes)
+        source = async_ui.wire(source, out, reads)
+        async_services = True
     if async_services and not http:
         raise ValueError('async services require application HTTP imports')
     if http:
         if obj is None:
             raise ValueError('the desktop component imports a service, but no object was supplied')
         modules = service_link.stage(obj, project/'src/back', out, package, calendar,
-                                     async_services=async_services)
+                                     async_services=async_services, async_ui=bool(async_read))
     elif obj is not None:
         raise ValueError('unexpected service object for an application without API imports')
     (out/'ac_root.rs').write_text(root, 'utf8')
@@ -246,7 +254,8 @@ def build(opts):
         obj = out / 'back.obj'
     t = time.perf_counter()
     source, extra = link(opts.ac_surface, manifest, obj, project, paths, out,
-                         async_services=getattr(opts, 'async_services', False))
+                         async_services=getattr(opts, 'async_services', False),
+                         async_read=getattr(opts, 'async_read', ()))
     code = out / 'desktop.rs'
     code.write_text(source, 'utf8')
     times['ui'] = time.perf_counter() - t
@@ -264,7 +273,9 @@ def build(opts):
     report = dict(app=opts.app, version=version, profile='release', inputs=inputs,
                   host_flags=host_profile(getattr(opts, 'compact_host', False)),
                   seconds=times, sha256=service_link.digest(exe), bytes=exe.stat().st_size)
-    if getattr(opts, 'async_services', False):
+    if getattr(opts, 'async_read', ()):
+        report['async_read'] = opts.async_read
+    if getattr(opts, 'async_services', False) or getattr(opts, 'async_read', ()):
         report['async_services'] = True
     (out / 'build.json').write_text(json.dumps(report, indent=2), 'utf8')
     print(exe, times)
@@ -281,4 +292,6 @@ if __name__ == '__main__':
                         help='optimize Rust host glue for size with a single codegen unit')
     parser.add_argument('--async-services', action='store_true',
                         help='expose an opt-in FIFO worker API for owned application HTTP requests')
+    parser.add_argument('--async-read', action='append', default=[], metavar='EVENT=/path',
+                        help='suspend a read-only UI event at its single declared GET')
     build(parser.parse_args())

@@ -58,3 +58,40 @@ rustc --edition=2021 --test test_async_service.rs -o "$env:TEMP/ac-queue-test.ex
 & "$env:TEMP/ac-queue-test.exe"
 python -B -m unittest test_service_link
 ```
+
+## Read-only UI events
+
+An HTTP-only root without an existing timer can use a more specific mode.
+For the current desktop Calendar build, pass both of these options to
+independent.py.
+
+~~~text
+--async-read RunSearch=/api/v1/events/search
+--async-read ExportIcs=/api/v1/export/ics
+~~~
+
+This switch enables the queue and connects the named root messages to
+the Iced event loop. Each selected handler must be deterministic, may
+perform zero or one declared application GET, and must have no external
+effects before or after that read. Do not select a mutating handler.
+The GET result is expected to be a JSON object with ok and err_code for
+an error. No POST or editor operation can be submitted by this adapter.
+
+The first attempt yields at the call and the static ABI rolls the event
+back. Only the owned URI crosses to the worker. The active root subscribes
+to an 8 ms tick while work is pending. The UI thread verifies the ticket
+and revision before re-entering the event. The host gives it the stored
+response at the same sequence and URI without dispatching another GET.
+Unexpected service, sequence or path fails closed. An empty query stays
+synchronous. Each root can hold one read and up to 256 later root
+dispatches in arrival order. Overflow or a stale revision is reported on
+stderr. A stalled read delays the remaining dispatches. Closing the root
+can discard the result. Worker execution is not cancelled.
+
+For verification, compile async_calendar_probe.rs in place of the entry
+point of a generated Calendar host. Keep the identical AC object set and
+service modules. Run in an isolated calendar test directory with a fixed
+test date. Running without arguments checks suspension, rendering, captured
+input, FIFO delivery, independent roots, drop and a non-suspending branch.
+Run a second instance with --iced-probe to exercise the actual renderer
+subscription and check that polling stops after the response.

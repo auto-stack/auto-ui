@@ -132,6 +132,16 @@ impl Root {
     }
 
     pub fn on(&mut self, name: &str, args: &[Value]) -> Result<()> {
+        if self.try_on(name, args)? {
+            Ok(())
+        } else {
+            Err(format!("AC {name} suspended without an event driver"))
+        }
+    }
+
+    /// False means the ABI rolled this attempt back at a pending host call.
+    /// Do not publish state or advance the revision until it commits.
+    pub(crate) fn try_on(&mut self, name: &str, args: &[Value]) -> Result<bool> {
         let session = self.enter()?;
         let ptr = session.0;
         // SAFETY: the emitter verified each machine signature against the
@@ -145,6 +155,9 @@ impl Root {
                 ))
             }
         };
+        if status == 1 {
+            return Ok(false);
+        }
         check(name, status)?;
         self.version = self.version.checked_add(1).ok_or("AC revision overflow")?;
         // The ABI resets outbound queues at the start of each event. Capture
@@ -162,7 +175,7 @@ impl Root {
         if let Some(i) = NAVIGATION {
             self.navigation.extend(queue(i)?);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn version(&self) -> u64 {

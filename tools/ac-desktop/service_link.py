@@ -66,7 +66,7 @@ def declared_routes(source, calendar=False):
         raise ValueError('missing service routes')
 
 
-def routes(meta, source, calendar=False, *, async_services=False):
+def routes(meta, source, calendar=False, *, async_services=False, async_ui=False):
     arms = []
     helper = """
 #[inline(never)]
@@ -106,6 +106,15 @@ fn call_route(id: usize, args: Vec<serde_json::Value>) -> Result<Vec<u8>, i32> {
         arms.append(f'({service}, "{path}") => {{\n' + '\n'.join(lines) + '\n},\n')
     if calendar:
         host = (HERE / 'calendar_host.rs').read_text('utf8')
+        if async_ui:
+            from async_ui import once
+            if not async_services:
+                raise ValueError("async UI requires a service queue")
+            host = once(host, "let bytes = dispatch(service, uri, payload)?;", """
+            let bytes = match crate::async_events::intercept(service, _seq, uri) {
+                Some(reply) => reply?,
+                None => dispatch(service, uri, payload)?,
+            };""")
         return host.replace('// GENERATED ROUTES', ''.join(arms)).replace('// GENERATED MODULES', helper)
     if uses_post:
         helper += (HERE / 'service_body.rs').read_text('utf8')
@@ -134,7 +143,7 @@ def closed_intrinsics(source, imports):
     return head + sep + _ARM.sub(select, body) + fallback + rest
 
 
-def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False, *, async_services=False):
+def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False, *, async_services=False, async_ui=False):
     meta = verify(obj, back, receipt)
     out.mkdir(parents=True, exist_ok=True)
     for item in ('service_runtime.rs', 'service_values.rs', 'service_io.rs'):
@@ -145,7 +154,7 @@ def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False, *, asy
     (out / 'constants.json').write_text(json.dumps(meta['constants']), 'utf8')
     (out / 'service_symbols.rs').write_text(symbols(meta), 'utf8')
     source = (back / 'api.at').read_text('utf8')
-    generated = routes(meta, source, calendar, async_services=async_services)
+    generated = routes(meta, source, calendar, async_services=async_services, async_ui=async_ui)
     (out / 'service_routes.rs').write_text(generated, 'utf8')
     modules = 'mod service_values;\nmod service_runtime;\nmod service_io;\ninclude!("service_routes.rs");\n'
     if async_services:
