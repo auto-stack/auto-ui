@@ -73,6 +73,10 @@ def build(original, out, target, mode):
     manifest, n = re.subn(r'name = "aace-app-[0-9a-f]+"', f'name = "{name}"', manifest)
     if n != 1:
         raise ValueError("expected one project name")
+    measure_grid = mode == "time" and "retained-grid" in manifest
+    if measure_grid:
+        manifest += '\n[dependencies.iced_core]\nversion = "0.14"\n'
+        shutil.copyfile(Path(__file__).with_name("aace_perf_grid.rs"), src/"perf_grid.rs")
     (folder / "Cargo.toml").write_bytes(manifest.encode())
     app = (project / "src/app.rs").read_bytes()
     raw = runtime.read_bytes()
@@ -83,6 +87,8 @@ def build(original, out, target, mode):
     (src / "app.rs").write_bytes(text.encode() + app[len(raw):])
     shutil.copyfile(Path(__file__).with_name("aace_perf.rs"), src / "perf.rs")
     main = (project / "src/main.rs").read_text(encoding="utf8")
+    if mode == 'ram' and "static PREFERENCES:" in main:
+        raise ValueError("write-behind enabled: the synchronous r5 RAM ablation does not apply")
     if mode == 'ram':
         # Controlled ablation for write-through latency. Private empty storage
         # per process, no disk. All other event, UI and calculation code stays.
@@ -104,12 +110,22 @@ fn ram_store()-> &'static Mutex<std::collections::HashMap<String,String>> {
         perf::run(&case,n,&std::env::var("AACE_PERF_OUT")?);
         return Ok(());
     }""")
+    if measure_grid:
+        main = replace_once(main, "mod perf;", "mod perf;\nmod perf_grid;")
+        main = replace_once(main, '    if let Ok(case) = std::env::var("AACE_PERF_CASE")', """
+    if let Ok(reuse) = std::env::var("AACE_PERF_GRID") {
+        perf_grid::run(reuse == "1", &std::env::var("AACE_PERF_OUT")?);
+        return Ok(());
+    }
+    if let Ok(case) = std::env::var("AACE_PERF_CASE")""")
     (src / "main.rs").write_bytes(main.encode())
     exe = _build(folder, name, target, True, out, "probe-")
     result = out / "probe.exe"
     shutil.copyfile(exe, result)
     data = dict(mode=mode, original=record["executable_sha256"], runtime=digest(runtime),
                 probe=digest(result), bench=digest(src / "perf.rs"), sec=time.perf_counter()-start)
+    if measure_grid:
+        data["grid"] = digest(src/"perf_grid.rs")
     (out / "probe.json").write_text(json.dumps(data, indent=2), encoding="utf8")
     print(out, data["sec"], flush=True)
 

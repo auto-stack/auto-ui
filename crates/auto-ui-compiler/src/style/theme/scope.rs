@@ -154,7 +154,7 @@ impl ThemeScope {
     /// 本 scope 的活动语义色解析。
     pub fn resolve_rgb(&self, token: TokenName, is_dark: bool) -> Option<(u8, u8, u8)> {
         let st = self.inner.borrow();
-        st.family.resolve(token, is_dark)
+        st.family.resolve(token, is_dark, st.id, st.revision)
     }
 
     /// 本 scope 的活动合成主题（code_editor 等消费面）。

@@ -11,6 +11,7 @@ keywords = ["ui", "runtime", "renderer", "desktop"]
 # （原 auto-lang default 含 ui-iced——"UI 部署 profile 仍保原功能而非删除
 # 默认重后端"，§5.7）。
 [features]
+aace-retained-grid = ["dep:iced_wgpu", "iced_wgpu/retained-grid"]
 default = ["ui-iced"]
 # PLAN-263 (S2a): explicit Spark Linux X11 development backend opt-in. Release
 # defaults (and Aunix COSMIC/Wayland builds) keep pure Wayland without x11.

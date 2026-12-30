@@ -18,7 +18,7 @@ def _project(folder, package, target, obj, release):
     """Share the existing offline runtime dependencies and theme compiler."""
     name = "aace-app-" + sha256(str(folder).encode()).hexdigest()[:16]
     host = aace_link.UI.parent / "auto-lang/crates/auto-host-runtime"
-    manifest = aace_link.manifest(name) + f'''
+    manifest = aace_link.manifest(name, retained_grid=True) + f'''
 [dependencies.auto-host-runtime]
 path = {quote(host.as_posix())}
 

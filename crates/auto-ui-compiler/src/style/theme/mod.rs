@@ -35,6 +35,19 @@ pub enum ActiveSpec {
     Tree(crate::design_tokens::theme_tree::ThemeTree),
 }
 
+// Cache one mode tree per rendering thread, not a table per scope. Scoped
+// rendering uses a unique, nonzero id. Legacy themes always use scope 0.
+type ResolvedMode = ((u64, u32, bool), crate::design_tokens::theme_tree::Tree);
+thread_local! {
+    static RESOLVED_MODE: std::cell::RefCell<Option<ResolvedMode>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn resolve_legacy(token: registry::TokenName, dark: bool) -> Option<(u8, u8, u8)> {
+    let epoch = THEME_EPOCH.with(|e| e.get());
+    ACTIVE_THEME.with(|t| t.borrow().resolve(token, dark, 0, epoch))
+}
+
 impl ActiveSpec {
     fn name(&self) -> String {
         match self {
@@ -43,15 +56,21 @@ impl ActiveSpec {
             ActiveSpec::Tree(t) => t.name.clone(),
         }
     }
-    fn resolve(&self, token: registry::TokenName, is_dark: bool) -> Option<(u8, u8, u8)> {
+    fn resolve(&self, token: registry::TokenName, is_dark: bool, scope: u64, revision: u32) -> Option<(u8, u8, u8)> {
         match self {
             ActiveSpec::Builtin(t) => registry::resolve_rgb(t, token, is_dark),
             ActiveSpec::Composed(t) => t.resolve_rgb(token, is_dark),
-            ActiveSpec::Tree(tree) => {
-                let composed =
-                    crate::design_tokens::theme_tree::compose_mode(tree, is_dark).ok()?;
-                crate::design_tokens::theme_tree::resolve_rgb(&composed, token)
-            }
+            ActiveSpec::Tree(tree) => RESOLVED_MODE.with(|slot| {
+                // Rebuild from raw data on every revision or mode transition.
+                // Never merge against an already composed palette.
+                let key = (scope, revision, is_dark);
+                let mut cached = slot.borrow_mut();
+                if cached.as_ref().map(|(k, _)| *k) != Some(key) {
+                    let mode = crate::design_tokens::theme_tree::compose_mode(tree, is_dark).ok()?;
+                    *cached = Some((key, mode));
+                }
+                crate::design_tokens::theme_tree::resolve_rgb(&cached.as_ref()?.1, token)
+            }),
         }
     }
 }
@@ -84,7 +103,7 @@ pub fn active_theme_rgb(token: registry::TokenName, is_dark: bool) -> Option<(u8
     if let Some(s) = current_scope() {
         return s.resolve_rgb(token, is_dark);
     }
-    active_theme().resolve(token, is_dark)
+    resolve_legacy(token, is_dark)
 }
 
 /// PLAN-601 T-10：活动合成主题（editor syntax 系统首次构建时把它烘焙进
@@ -600,7 +619,7 @@ pub fn resolve_semantic_rgb(color: &Color) -> Option<(u8, u8, u8)> {
     if let Some(s) = current_scope() {
         return s.resolve_rgb(token, is_dark);
     }
-    active_theme().resolve(token, is_dark)
+    resolve_legacy(token, is_dark)
 }
 
 /// Plan 411 P2-A④: vue `border-border` 语义色(shadcn --border 变量)——
@@ -613,8 +632,7 @@ pub fn resolve_border_rgb() -> (u8, u8, u8) {
             .resolve_rgb(registry::TokenName::Border, is_dark)
             .expect("活动主题 Border 槽：本 scope family 必须可解析 Border");
     }
-    active_theme()
-        .resolve(registry::TokenName::Border, is_dark)
+    resolve_legacy(registry::TokenName::Border, is_dark)
         .expect("活动主题 Border 槽：builtin 由 themes_core_complete 钉死；composed 含基座全表")
 }
 
@@ -624,7 +642,7 @@ pub fn resolve_ring_rgb() -> (u8, u8, u8) {
     let is_dark = dark_mode();
     current_scope()
         .and_then(|s| s.resolve_rgb(registry::TokenName::Ring, is_dark))
-        .or_else(|| active_theme().resolve(registry::TokenName::Ring, is_dark))
+        .or_else(|| resolve_legacy(registry::TokenName::Ring, is_dark))
         .unwrap_or_else(resolve_border_rgb)
 }
 

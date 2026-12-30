@@ -7,6 +7,7 @@ mod palette;
 use app::{App, AppMsg};
 use auto_host_runtime::host_runtime::storage;
 use auto_ui_compiler::design_tokens::theme_tree::{ThemeTree, Tree};
+use auto_ui_runtime::ui::desktop_storage::DesktopStorage;
 use auto_ui_runtime::ui::{clipboard, iced, style::theme, vnode_converter, Component, View};
 use palette::{Palettes, Token};
 use serde_json::{json, Value};
@@ -44,12 +45,33 @@ fn calculation_limit(app: &mut App) {
     }
 }
 
+static PREFERENCES: OnceLock<DesktopStorage> = OnceLock::new();
+
 fn storage_get(key: &str) -> String {
-    storage::shim_storage_get(key.into())
+    PREFERENCES
+        .get()
+        .and_then(|s| s.local(key))
+        .unwrap_or_else(|| storage::shim_storage_get(key.into()))
 }
 
 fn storage_set(key: &str, value: &str) {
-    storage::shim_storage_set(key.into(), value.into());
+    if let Some(writer) = PREFERENCES.get() {
+        writer.set(key, value);
+    } else {
+        storage::shim_storage_set(key.into(), value.into());
+    }
+}
+
+// Statics are not dropped on shutdown. Also join if the main thread unwinds.
+struct Drain;
+impl Drop for Drain {
+    fn drop(&mut self) {
+        if let Some(writer) = PREFERENCES.get() {
+            if let Err(error) = writer.finish() {
+                eprintln!("Could not save preferences during shutdown: {error}");
+            }
+        }
+    }
 }
 
 fn clipboard_get() -> String {
@@ -72,6 +94,14 @@ fn record_event(msg: &AppMsg, app: &App) {
         Value::Object(map) => map.into_iter().next().expect("typed payload"),
         _ => unreachable!("expected a unit or one-payload message"),
     };
+    if let Some(path) = std::env::var_os("AUTOUI_AACE_GRID_TRACE").filter(|s| !s.is_empty()) {
+        // Counters reflect work through the preceding frame, before this event paints.
+        let counts = iced::renderer::grid_metrics();
+        let mut metrics = OpenOptions::new().append(true).create(true).open(path)
+            .expect("open AUTOUI_AACE_GRID_TRACE");
+        writeln!(metrics, "{}", json!({"event":event,"counts":counts}))
+            .expect("write AUTOUI_AACE_GRID_TRACE");
+    }
     let row = json!({"event":event, "arg":arg, "state":app, "pid":std::process::id()});
     let mut file = TRACE.get().unwrap().lock().unwrap();
     writeln!(file, "{}", row)
@@ -144,6 +174,24 @@ fn control(view: &View<AppMsg>, expected: &AppMsg, text: Option<&str>) -> Option
 }
 
 fn check_window() -> Result<(), String> {
+    // The same shared lowering can be wrong on all three targets. Keep
+    // independent oracles for both sides of nested short-circuit conditions.
+    for (expr, expected) in [
+        ("8/2", "OK:0:0:0:4"),
+        ("8/0", "ERR:DIV0"),
+        ("8%3", "OK:0:0:0:2"),
+        ("8%0", "ERR:DIV0"),
+    ] {
+        let actual = app::p64_eval_expr(expr.into(), "DEC".into(), 64, false);
+        if actual != expected {
+            return Err(format!("programmer {expr}: {actual} != {expected}"));
+        }
+    }
+    for (op, expected) in [("+", "8+"), ("-", "8/-")] {
+        if app::append_op("8/".into(), op.into(), false, String::new()) != expected {
+            return Err(format!("operator replacement failed for {op}"));
+        }
+    }
     let mut app = App::new();
     let click = |app: &mut App, expected: AppMsg, text: Option<&str>| -> Result<(), String> {
         let view = app.view();
@@ -214,6 +262,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None
     };
+    if let Some(file) = std::env::var_os("AUTO_VM_STORAGE_FILE").filter(|s| !s.is_empty()) {
+        match DesktopStorage::open(file.into()) {
+            Ok(writer) => {
+                let _ = PREFERENCES.set(writer);
+            }
+            Err(error) => eprintln!("Using synchronous storage: {error}"),
+        }
+    }
+    let _drain = Drain;
+    let result = run_desktop(check);
+    if let Some(writer) = PREFERENCES.get() {
+        writer.finish()?;
+    }
+    result
+}
+
+fn run_desktop(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     install_host()?;
     if check {
         return check_window().map_err(Into::into);

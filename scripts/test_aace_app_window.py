@@ -139,6 +139,7 @@ class Window:
         self.out.mkdir()
         env = dict(os.environ, AUTOUI_MCP_PORT=str(self.port),
                    AUTOUI_AACE_TRACE=str(self.trace),
+                   AUTOUI_AACE_GRID_TRACE=str(self.out / "grid.jsonl"),
                    AUTO_VM_STORAGE_FILE=str(self.out / "profile.json"))
         with (self.out / "process.log").open("wb") as log:
             self.process = subprocess.Popen([self.exe], env=env, cwd=self.out, stdout=log,

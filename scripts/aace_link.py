@@ -11,7 +11,8 @@ UI = Path(__file__).resolve().parents[1]
 TEMPLATES = UI / "crates/auto-ui-runtime/examples/aace_hello_window"
 
 
-def manifest(name):
+def manifest(name, *, retained_grid=False):
+    options = ', features = ["aace-retained-grid"]' if retained_grid else ""
     crates = json.dumps((UI / "crates").as_posix(), ensure_ascii=False)[1:-1]
     return f'''[workspace]
 resolver = "2"
@@ -22,7 +23,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-auto-ui-runtime = {{ path = "{crates}/auto-ui-runtime" }}
+auto-ui-runtime = {{ path = "{crates}/auto-ui-runtime"{options} }}
 auto-ui-compiler = {{ path = "{crates}/auto-ui-compiler" }}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = {{ version = "1", features = ["preserve_order"] }}

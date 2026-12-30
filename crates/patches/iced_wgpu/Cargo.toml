@@ -42,6 +42,7 @@ rustdoc-args = [
 all-features = true
 
 [features]
+retained-grid = []
 default = ["wgpu/default"]
 geometry = [
     "iced_graphics/geometry",

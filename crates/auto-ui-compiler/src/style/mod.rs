@@ -240,7 +240,7 @@ impl Variant {
 }
 
 /// Parsed style collection ready to be applied to backend-specific components
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Style {
     pub classes: Vec<StyleClass>,
     /// DEPRECATED(Plan 527 T6 保留转发一版): 读取方应改用
