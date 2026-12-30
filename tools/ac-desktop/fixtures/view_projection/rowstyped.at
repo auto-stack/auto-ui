@@ -1,0 +1,35 @@
+type Row {
+    id int
+    tags List<str>
+    label Str
+    flags List<int>
+}
+
+widget App {
+    msg { Set(int), Clear }
+    model {
+        var current []Row = []
+    }
+    view {
+        col {
+            for item in .current {
+                text f"${item.label} / ${item.id}" {}
+                for tag in item.tags {
+                    text tag {}
+                }
+            }
+        }
+    }
+    on {
+        .Set(n) -> {
+            var tags List<str> = []
+            tags.push("blue")
+            tags.push("可选 😃")
+            var flags List<int> = []
+            flags.push(n)
+            flags.push(-8)
+            .current.push(Row { id: n, tags: tags.move, label: "hello", flags: flags.move })
+        }
+        .Clear -> { .current = [] }
+    }
+}

@@ -94,6 +94,62 @@ def navigation_metadata(root, cells):
 """
 
 
+def project_view(component, helpers, fields, cells):
+    """Reconcile typed static View expressions with the actual AC carriers."""
+    for cell in cells:
+        key = cell["name"]
+        ty = fields.get(key)
+        if not ty:
+            continue
+        if cell.get("optional") is True and ty == "serde_json::Value":
+            # This surface emits None for initialization and comparisons,
+            # but its dynamic field and serde projection carry JSON null.
+            field = re.escape(key)
+            component = re.sub(rf"(?m)^(            {field}: )None,$",
+                               r"\1serde_json::Value::Null,", component)
+
+            def guard(match):
+                if match[1] is None:  # quoted literal or comment
+                    return match[0]
+                negation = "!" if match[1] == "!=" else ""
+                return f"{negation}self.{key}.is_null()"
+
+            component = re.sub(rf'"(?:[^"\\]|\\.)*"|//[^\n]*|\bself\.{field} (==|!=) None\b',
+                               guard, component)
+        nested = [f["name"] for f in cell.get("elements", {}).get("fields", [])
+                  if f["kind"] == "list"]
+        row = re.fullmatch(r"Vec<(\w+)>", ty)
+        if not nested or not row:
+            continue
+        # The static generator knows the outer row type but can render a
+        # nested field as JSON indexing. Restrict the rewrite to a direct
+        # text map, a known parent binding, and two proven DTO field types.
+        def members(kind):
+            body = re.search(rf"(?ms)^pub struct {re.escape(kind)} \{{\n(.*?)^\}}", helpers)
+            return dict(re.findall(r"(?m)^    pub (\w+): (.*),$", body[1])) if body else {}
+
+        parent = members(row[1])
+        for field in nested:
+            item = re.fullmatch(r"Vec<(\w+)>", parent.get(field, ""))
+            if not item:
+                continue
+            types = members(item[1])
+            start = rf'\bself\.{re.escape(key)}\.iter\(\)\.(?:flat_)?map\(\|(?P<parent>\w+)\| \{{ '
+            # Restrict the search to the same closure. Stop before another
+            # closure, a closing brace or a quoted string in the parent.
+            call = (rf'(?P<outer>{start}[^{{}}|"\n]*?\b(?P=parent)\.{re.escape(field)}'
+                    r'\.iter\(\)\.map\(\|(?P<item>\w+)\| \{ View::text\()'
+                    r'(?P=item)\["(?P<member>\w+)"\]\.as_str\(\)\.unwrap_or_default\(\)\.to_string\(\)')
+
+            def typed(match):
+                if not match["outer"] or types.get(match["member"]) != "String":
+                    return match[0]
+                return f'{match["outer"]}{match["item"]}.{match["member"]}.clone()'
+
+            component = re.sub(r'"(?:[^"\\]|\\.)*"|//[^\n]*|' + call, typed, component)
+    return component
+
+
 def projection(cells, bindings, types, mirrors, timer):
     arms, child = [], {}
     for i, cell in enumerate(cells):
@@ -273,6 +329,7 @@ impl App {
             rf"(?m)^( +)self\.(?:{keys}) = (?:self\.\w+\.\w+\.clone\(\)|__child\.\w+);$",
             restore + "if self.__ac.1 != Some(self.__ac.0.borrow().version()) { self.__ac_sync(); }",
             component)
+    component = project_view(component, helpers, face["fields"], package["cells"])
     (out/"root.rs").write_text(component, encoding="utf8")
     source = pre + component + "\n" + children + "".join(models) + helpers
     if any(f"impl Component for {kind}" in source for kind in aliases.values()):
