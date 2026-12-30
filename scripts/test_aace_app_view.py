@@ -158,6 +158,76 @@ class View(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent record fields"):
             emit(src.replace("{ q:", "{ other:", 1), package)
 
+    def test_imported_projections_and_inferred_key_routes(self):
+        src, package = self.demo(11)
+        code, view = emit(src, package)
+        self.assertEqual(view["controls"]["button"], 71)
+        self.assertEqual(view["computed"]["pline"], "String")
+        self.assertIn("pline_calc(self.", code)
+        self.assertEqual(len(view["inferred_messages"]), 21)
+        self.assertEqual(view["inferred_messages"]["Copy"], [])
+        self.assertNotIn("Copy", view["messages"])
+        self.assertIn(".on_click(|_| AppMsg::Copy)", code)
+        self.assertIn('"A" => Some(AppMsg::KeyA)', code)
+        with self.assertRaisesRegex(ValueError, "invalid key route"):
+            emit(src.replace(".KeyA -> {", ".Other -> { // .KeyA ->"), package)
+
+    def test_typed_arrays_tuple_payload_and_tick(self):
+        src, package = self.demo(12)
+        code, view = emit(src, package)
+        self.assertEqual(view["messages"]["AQuick"], ["i32", "i32"])
+        self.assertEqual(view["fields"]["offsets"], "Vec<i32>")
+        self.assertEqual(view["fields"]["w_rows"], "Vec<String>")
+        self.assertIn("in self.w_rows.iter().enumerate()", code)
+        self.assertIn(".on_click(|_| AppMsg::AQuick(7, 30))", code)
+        self.assertIn("serde_json::from_str::<(i32, i32)>", code)
+        self.assertIn("Some(AppMsg::Tick)", code)
+        self.assertIn("u32::try_from(self.interval).ok().filter(|ms| *ms > 0)", code)
+        for old, new, error in [
+            (".AQuick(7, 30)", '.AQuick(7, "30")', "invalid i32"),
+            (".AQuick(7, 30)", ".AQuick(7)", "expected ,"),
+            ("[8, 0, -5", '[8, 0, "5"', "invalid i32"),
+            ("offsets []int", "offsets []other", "unsupported array element"),
+        ]:
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, error):
+                emit(src.replace(old, new), package)
+
+    def test_svg_and_named_view(self):
+        src, package = self.demo(12)
+        code, view = emit(src, package)
+        self.assertEqual(view["controls"]["svg"], 2)
+        self.assertEqual(code.count("svgdoc:<svg "), 2)
+        self.assertEqual(code.count("<circle "), 7)
+        self.assertEqual(code.count("<line "), 22)
+        self.assertIn("pub fn view_mini(&self) -> View<AppMsg>", code)
+        self.assertIn('self.h_rot.replace("&","&amp;")', code)
+        for old, new, error in [
+            ("transform: .h_rot", "transform: .interval", "SVG string attribute"),
+            ("transform: .h_rot", "onclick: .h_rot", "invalid line attribute"),
+            ("line (x1:", "unknown (x1:", "unsupported SVG primitive"),
+        ]:
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, error):
+                emit(src.replace(old, new, 1), package)
+
+    def test_mutable_record_columns_and_scroll(self):
+        src, package = self.demo(14)
+        code, view = emit(src, package)
+        self.assertEqual(view["fields"]["hourly"], "Vec<serde_json::Value>")
+        self.assertIs(view["records"]["hourly"][0]["now"], True)
+        self.assertEqual(view["controls"]["text"], 88)
+        self.assertEqual(code.count("in self.daily.iter().enumerate()"), 2)
+        self.assertIn('if row_item["time"].as_str()', code)
+        self.assertEqual(code.count("ScrollAxes::X"), 5)
+        self.assertEqual(code.count("ScrollAxes::Y"), 1)
+        for old, new, error in [
+            ('axis: "x"', 'axis: "z"', "unsupported scroll axis"),
+            ("if d.day", "if d.other", "unknown record field"),
+            ("now: false", 'now: "false"', "inconsistent record type"),
+            ('style: "w-full gap-3"', 'style: "w-full"', "duplicate declaration style"),
+        ]:
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, error):
+                emit(src.replace(old, new, 1), package)
+
     def test_typed_emission(self):
         code, data = emit(SOURCE, PACKAGE)
         self.assertEqual(data["computed"], dict(offset="i32", caption="String", title="String"))

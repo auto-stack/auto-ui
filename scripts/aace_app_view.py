@@ -1,4 +1,4 @@
-"""Generate a typed AutoUI component from checked scalar widget declarations.
+"""Generate a typed AutoUI component from checked widget declarations.
 
 The control reader derives from the AutoUI standalone desktop pilot. It does
 not import its package compiler, generated artifacts or runtime bindings.
@@ -8,6 +8,7 @@ by computed properties.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections import Counter
@@ -15,7 +16,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-TYPES = {"int": "i32", "str": "String", "Str": "String", "bool": "bool", "float": "f64", "double": "f64"}
+TYPES = {
+    "int": "i32", "str": "String", "Str": "String", "bool": "bool", "float": "f64", "double": "f64",
+    "[]str": "Vec<String>", "[]int": "Vec<i32>",
+}
 IDENT = r"[a-zA-Z_]\w*"
 STRING = r'"(?:[^"\\]|\\.)*"'
 LEX = re.compile(rf'\s+|//[^\n]*|f?{STRING}|`[^`]*`|grid-item|\b{IDENT}|\d+(?:\.\d+)?|->|=>|!=|==|>=|<=|&&|\|\||[=/:!.{{}}(),+<>*\[\]-]')
@@ -204,7 +208,7 @@ def computed(src, fields, functions):
 
 
 def records_literal(r):
-    """Immutable table of records with string columns, checked before emission."""
+    """Record table with a consistent set of typed columns."""
     r.take('[')
     rows = []
     while not r.accept(']'):
@@ -214,9 +218,12 @@ def records_literal(r):
             key = r.name()
             r.take(':')
             value = r.take()
-            if not re.fullmatch(STRING, value):
-                raise ValueError("expected a string column")
-            insert(record, key, json.loads(value))
+            if not re.fullmatch(STRING, value) and value not in ("true", "false"):
+                raise ValueError("expected a string or boolean column")
+            value = json.loads(value)
+            if rows and key in rows[0] and type(value) != type(rows[0][key]):
+                raise ValueError("inconsistent record type for "+key)
+            insert(record, key, value)
             if r.peek() != '}':
                 r.take(',')
         if not record or (rows and rows[0].keys() != record.keys()):
@@ -238,6 +245,7 @@ class Schema:
     keys: dict
     styles: dict
     records: dict
+    inferred: dict
 
     @classmethod
     def parse(cls, src, functions):
@@ -249,10 +257,19 @@ class Schema:
             args = []
             if r.accept('('):
                 args.append(TYPES[r.name()])
+                while r.accept(','):
+                    args.append(TYPES[r.name()])
                 r.take(')')
             insert(messages, name, args)
             if r.peek():
                 r.take(',')
+        # A zero-argument on arm can declare its own unit message (even if
+        # a separate msg block lists only the payload-bearing and public ones).
+        # Hide strings and comments. The language frontend checks the bodies.
+        arms = re.sub(r'//[^\n]*|f?'+STRING+r'|`[^`]*`', ' ', section(src, 'on', optional=True))
+        inferred = {name: [] for name in re.findall(r'\.([A-Za-z_]\w*)\s*->', arms)
+                    if name not in messages}
+        messages.update(inferred)
         r = Reader(section(src, 'model'))
         while r.peek():
             r.take('var')
@@ -260,13 +277,34 @@ class Schema:
             if name in records or name in fields:
                 raise ValueError('duplicate model field '+name)
             if r.accept('='):
-                insert(records, name, records_literal(r))
+                rows = records_literal(r)
+                insert(records, name, rows)
+                if re.search(r'\.' + re.escape(name) + r'\s*=(?!=)', arms):
+                    insert(fields, name, 'Vec<serde_json::Value>')
+                    defaults[name] = 'vec![' + ', '.join(
+                        'serde_json::json!(' + quote(row) + ')' for row in rows) + ']'
                 continue
-            ty = TYPES[r.name()]
-            r.take('=')
-            val = ('-' if r.accept('-') else '') + r.take()
+            if r.accept('['):
+                r.take(']')
+                element = r.name()
+                if '[]' + element not in TYPES:
+                    raise ValueError('unsupported array element '+element)
+                ty = TYPES['[]' + element]
+                r.take('=')
+                values = []
+                r.take('[')
+                while not r.accept(']'):
+                    val = ('-' if r.accept('-') else '') + r.take()
+                    values.append(literal(val, TYPES[element]))
+                    if r.peek() != ']':
+                        r.take(',')
+                defaults[name] = f'vec![{", ".join(values)}]'
+            else:
+                ty = TYPES[r.name()]
+                r.take('=')
+                val = ('-' if r.accept('-') else '') + r.take()
+                defaults[name] = literal(val, ty)
             insert(fields, name, ty)
-            defaults[name] = literal(val, ty)
         r = Reader(section(src, 'bind', optional=True))
         while r.peek():
             key = json.loads(r.take())
@@ -280,7 +318,7 @@ class Schema:
             insert(styles, name, value)
         if messages.get('Init', []) != []:
             raise ValueError('Init cannot take an argument')
-        return cls(messages, fields, defaults, computed(src, fields, functions), keys, styles, records)
+        return cls(messages, fields, defaults, computed(src, fields, functions), keys, styles, records, inferred)
 
 
 class Layout(Reader):
@@ -295,6 +333,7 @@ class Layout(Reader):
         self.clicks = 0
         self.sensitive = {}
         self.loop = None
+        self.named = {}
 
     def new_message(self, name, args):
         if name in self.schema.messages:
@@ -309,17 +348,31 @@ class Layout(Reader):
             return 'self.'+name+'()'
         raise ValueError('unknown field or computed property '+name)
 
+    def item_value(self, *, label=False):
+        field = self.loop[2]
+        if field not in self.schema.records:
+            if label:
+                return 'row_item.to_string()'
+            return 'row_item.as_str()' if self.schema.fields[field] == 'Vec<String>' else '*row_item'
+        self.take('.')
+        key = self.name()
+        columns = self.schema.records[field][0]
+        if key not in columns:
+            raise ValueError('unknown record field '+key)
+        is_bool = isinstance(columns[key], bool)
+        if field in self.schema.fields:
+            getter = 'as_bool' if is_bool else 'as_str'
+            value = f'row_item["{key}"].{getter}().expect("typed record column {key}")'
+        else:
+            value = f'row_item.{list(columns).index(key)}'
+        return value+'.to_string()' if label and is_bool else value
+
     def label(self):
         if self.accept('.'):
             return 'format!("{}", '+self.ref(self.name())+')'
         text = self.take()
         if self.loop and text == self.loop[1]:
-            self.take('.')
-            key = self.name()
-            cols = list(self.schema.records[self.loop[2]][0])
-            if key not in cols:
-                raise ValueError('unknown record field '+key)
-            return f'row_item.{cols.index(key)}'
+            return self.item_value(label=True)
         if text.startswith('`'):
             text = 'f'+quote(text[1:-1])
         if re.fullmatch(STRING, text):
@@ -344,12 +397,16 @@ class Layout(Reader):
         # Preserve authored grouping. This subset shares Rust operator precedence.
         parts = []
         while self.peek() != '{':
-            if self.loop and self.accept(self.loop[0]):
+            if self.loop and self.loop[0] and self.accept(self.loop[0]):
                 parts.append('row_index')
+            elif self.loop and self.accept(self.loop[1]):
+                parts.append(self.item_value())
             elif self.loop and self.peek() == '.' and self.items[self.at+1] == self.loop[2]:
                 for token in ('.', self.loop[2], '.', 'len', '(', ')'):
                     self.take(token)
-                parts.append(str(len(self.schema.records[self.loop[2]]))+'_usize')
+                field = self.loop[2]
+                parts.append('self.'+field+'.len()' if field in self.schema.fields else
+                             str(len(self.schema.records[field]))+'_usize')
             elif self.accept('.'):
                 parts.append(self.ref(self.name()))
             else:
@@ -367,9 +424,12 @@ class Layout(Reader):
             yes = self.style()
             self.take('}')
             self.take('else')
-            self.take('{')
-            no = self.style()
-            self.take('}')
+            if self.peek() == 'if':
+                no = self.style()
+            else:
+                self.take('{')
+                no = self.style()
+                self.take('}')
             return f'if {cond} {{ {yes} }} else {{ {no} }}'
         name = self.take()
         if re.fullmatch(STRING, name):
@@ -400,7 +460,13 @@ class Layout(Reader):
             return action
         if args:
             self.take('(')
-            action += '('+literal(self.take(), args[0])+')'
+            values = []
+            for i, ty in enumerate(args):
+                if i:
+                    self.take(',')
+                val = ('-' if self.accept('-') else '') + self.take()
+                values.append(literal(val, ty))
+            action += '(' + ', '.join(values) + ')'
             self.take(')')
         return action
 
@@ -422,20 +488,27 @@ class Layout(Reader):
             raise ValueError('record iteration requires a row or column')
         self.take('for')
         self.counts['for'] += 1
-        index = self.name()
-        self.take(',')
         var = self.name()
+        index = None
+        if self.accept(','):
+            index, var = var, self.name()
         self.take('in')
         self.take('.')
         field = self.name()
-        if field not in self.schema.records or var == index:
+        vector = self.schema.fields.get(field, '').startswith('Vec<')
+        if (field not in self.schema.records and not vector) or var == index:
             raise ValueError('invalid record iteration')
         self.loop = index, var, field
         body = self.branch(parent)
         self.loop = None
-        records = self.schema.records[field]
-        rows = ','.join('('+','.join(quote(r[k]) for k in records[0])+',)' for r in records)
-        return (f'for (row_index, row_item) in [{rows}].iter().enumerate() {{ '
+        if vector:
+            source = 'self.' + field
+        else:
+            records = self.schema.records[field]
+            rows = ','.join('('+','.join(quote(r[k]) for k in records[0])+',)' for r in records)
+            source = '[' + rows + ']'
+        idx = 'row_index' if index else '_'
+        return (f'for ({idx}, row_item) in {source}.iter().enumerate() {{ '
                 f'builder = builder.child({body}); }}')
 
     def input(self, kind, props, label, style):
@@ -477,13 +550,89 @@ class Layout(Reader):
             return f'View::container({widget}.build()).style("w-full p-2 rounded-lg border border-border").build()'
         return f'View::{kind}({placeholder}).value({label}){extra}{style}.on_text({action}).build()'
 
+    def svg(self):
+        """Build the inline SVG document consumed by the native image renderer."""
+        args = []
+
+        def tag(name):
+            text = '<'+name+(' xmlns="http://www.w3.org/2000/svg"' if name == 'svg' else '')
+            seen = set()
+            classes = None
+            allowed = {'viewBox', 'style'} if name == 'svg' else {
+                'stroke', 'stroke-width', 'stroke-linecap', 'transform', 'fill',
+                *({'cx', 'cy', 'r'} if name == 'circle' else {'x1', 'x2', 'y1', 'y2'})}
+            self.take('(')
+            while not self.accept(')'):
+                key = self.name()
+                while self.accept('-'):
+                    key += '-' + self.name()
+                if key not in allowed or key in seen:
+                    raise ValueError(f'invalid {name} attribute {key}')
+                seen.add(key)
+                self.take(':')
+                if key == 'style':
+                    classes = self.style()
+                elif self.accept('.'):
+                    field = self.name()
+                    if self.schema.fields.get(field) != 'String':
+                        raise ValueError('expected an SVG string attribute')
+                    text += f' {key}="{{}}"'
+                    args.append(f'self.{field}.replace("&","&amp;").replace("<","&lt;")'
+                                r'.replace(">","&gt;").replace("\"","&quot;")')
+                else:
+                    value = self.take()
+                    if not re.fullmatch(STRING, value):
+                        raise ValueError('SVG attributes must be quoted')
+                    escaped = html.escape(json.loads(value)).replace('{', '{{').replace('}', '}}')
+                    text += f' {key}="{escaped}"'
+                if self.peek() != ')':
+                    self.take(',')
+            return text, classes
+
+        document, classes = tag('svg')
+        document += '>'
+        self.take('{')
+        while not self.accept('}'):
+            child = self.name()
+            if child not in ('circle', 'line'):
+                raise ValueError('unsupported SVG primitive '+child)
+            self.counts[child] += 1
+            element, _ = tag(child)
+            self.take('{')
+            self.take('}')
+            document += element + '/>'
+        src = 'format!(' + ', '.join([quote('svgdoc:'+document+'</svg>'), *args]) + ')'
+        return f'View::image_styled({src}, {classes})' if classes else f'View::image({src})'
+
     def node(self, parent):
         kind = self.take()
         self.counts[kind] += 1
+        if kind == 'svg':
+            return self.svg()
+        if kind == 'scroll':
+            self.take('(')
+            props = {}
+            while not self.accept(')'):
+                key = self.name()
+                self.take(':')
+                if key not in ('style', 'axis'):
+                    raise ValueError('unsupported scroll property '+key)
+                insert(props, key, self.style() if key == 'style' else json.loads(self.take()))
+                if self.peek() != ')':
+                    self.take(',')
+            axis = props.get('axis', 'y')
+            if axis not in ('x', 'y', 'both'):
+                raise ValueError('unsupported scroll axis '+str(axis))
+            style = f'.style({props["style"]})' if 'style' in props else ''
+            child = self.branch('col')
+            return (f'View::scrollable({child})'
+                    f'.axes(auto_ui_runtime::ui::scroll::ScrollAxes::{axis.upper()}){style}.build()')
         if kind == 'if':
             cond = self.condition()
             yes = self.branch(parent)
-            no = self.branch(parent) if self.accept('else') else 'View::Empty'
+            no = 'View::Empty'
+            if self.accept('else'):
+                no = self.node(parent) if self.peek() == 'if' else self.branch(parent)
             return f'if {cond} {{ {yes} }} else {{ {no} }}'
         if kind in ('spacer', 'divider'):
             classes = 'flex-1' if kind == 'spacer' else 'w-full h-1 bg-gray-200'
@@ -540,7 +689,10 @@ class Layout(Reader):
                     value = str(int(self.take()))
                 else:
                     value = quote(json.loads(self.take()))
-                insert(props, name, value)
+                # A layout may repeat the same style at the end of its children.
+                # Reject conflicting styles and all repeated event bindings.
+                if name != 'style' or props.get(name) != value:
+                    insert(props, name, value)
                 self.accept(',')
             elif self.peek() == 'for':
                 children.append(self.table(kind))
@@ -603,12 +755,13 @@ class Layout(Reader):
         return f'View::{kind}(){style}{content}.build().with_overflow_scroll()'
 
     def emit(self):
+        previous_grids = self.counts['grid']
         widget = self.node(None)
         if self.peek():
             raise ValueError('multiple roots are unsupported')
         # Fit windows measure the authored root directly. A Fill wrapper would
         # prevent them from shrinking to their content.
-        if not self.counts['grid']:
+        if self.counts['grid'] == previous_grids:
             return widget
         return (f'View::center(View::scrollable({widget}).build())'
                 '.style("w-full h-full bg-muted").build()')
@@ -671,6 +824,11 @@ def component(schema, layout, view, family, dynamic, dark):
         if args == ['String']:
             step = f'''let Some(value) = arg else {{return false}};
                 self.on({enum}(value.to_string()));'''
+        elif len(args) > 1:
+            types = ', '.join(args)
+            names = ', '.join(f'v{i}' for i in range(len(args)))
+            step = (f'let Some(({names})) = arg.and_then(|s| serde_json::from_str::<({types})>(s).ok()) '
+                    f'else {{ return false }}; self.on({enum}({names}));')
         elif args:
             step = f'''let Some(value) = arg.and_then(|v| v.parse().ok()) else {{return false}};
                 self.on({enum}(value));'''
@@ -679,6 +837,10 @@ def component(schema, layout, view, family, dynamic, dark):
         routes.append(f'"{name}" => {{ {step} true }},')
     for field, ty in schema.fields.items():
         if field in layout.sensitive:
+            continue
+        if ty.startswith('Vec<'):
+            snap.append(f'm.insert("{field}".to_string(), '
+                        f'Value::str(&serde_json::to_string(&self.{field}).unwrap()));')
             continue
         case = {'String': 'str', 'i32': 'Int', 'bool': 'Bool', 'f64': 'Float'}[ty]
         value = f'self.{field}' + ('.as_str()' if ty == 'String' else '')
@@ -698,6 +860,15 @@ def component(schema, layout, view, family, dynamic, dark):
     getters = '\n'.join(
         f'pub fn {name}(&self) -> {ty} {{ self.projections.{name}.get_or_init(|| {code}).clone() }}'
         for name, (code, ty) in schema.getters.items())
+    tick = ''
+    if schema.messages.get('Tick') == [] and schema.fields.get('interval') == 'i32':
+        tick = """fn tick_msg(&self) -> Option<Self::Msg> { Some(AppMsg::Tick) }
+    fn tick_interval_ms(&self) -> Option<u32> {
+        u32::try_from(self.interval).ok().filter(|ms| *ms > 0)
+    }
+    """
+    named = ''.join(f'    pub fn view_{k}(&self) -> View<AppMsg> {{ {v} }}\n'
+                    for k, v in layout.named.items())
     return f'''
 use auto_ui_runtime::ui::{{Component, View}};
 pub const SENSITIVE_FIELDS: &[&str] = &{quote(list(layout.sensitive))};
@@ -736,13 +907,13 @@ impl App {{
     {number}
     {design_method(schema, dynamic, dark)}
     {getters}
-}}
+{named}}}
 impl Default for App {{
     fn default() -> Self {{ Self::new() }}
 }}
 impl Component for App {{
     type Msg = AppMsg;
-    fn on(&mut self, msg: Self::Msg) {{
+    {tick}fn on(&mut self, msg: Self::Msg) {{
         {before}
         let event = crate::tracing().then(|| msg.clone());
         if !self.handle(msg) {{
@@ -795,7 +966,7 @@ def signatures(package):
             name = item["name"]
             if item["kind"] != "fn" or name not in names:
                 continue
-            parts = re.fullmatch(r'pub\s+fn\s+\w+\s*\(([^)]*)\)\s*(\w+)', item["signature"])
+            parts = re.fullmatch(r'(?:pub\s+)?fn\s+\w+\s*\(([^)]*)\)\s*(\w+)', item["signature"])
             if not parts:
                 raise ValueError(f"unsupported exported signature for {name}")
             args = [TYPES[arg.split()[1]] for arg in parts[1].split(",") if arg.strip()]
@@ -887,10 +1058,18 @@ def emit(source, package):
     schema.styles = resolve_styles(styles, package)
     layout = Layout(source, schema)
     view = layout.emit()
+    for name in re.findall(r'(?m)^    view\s+(\w+)\s*\{', source):
+        # Named projections share one typed model, message enum and style scope.
+        layout.items = list(tokens(section(source, r'view\s+' + name)))
+        layout.at = 0
+        insert(layout.named, name, layout.emit())
     inventory = dict(controls=layout.counts, inputs=sorted(layout.inputs), records=schema.records,
                      inline_inputs=layout.inline_inputs, synthetic=layout.synthetic,
                      sensitive_fields=list(layout.sensitive), theme_field=dynamic,
                      messages=schema.messages, fields=schema.fields, keys=schema.keys,
                      computed={k: ty for k, (_, ty) in schema.getters.items()},
                      styles=styles, resolved_styles=schema.styles, theme=family, dark_field=dark)
+    if schema.inferred:
+        inventory["inferred_messages"] = schema.inferred
+        inventory["messages"] = {k: v for k, v in schema.messages.items() if k not in schema.inferred}
     return component(schema, layout, view, family, dynamic, dark), inventory

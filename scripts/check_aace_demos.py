@@ -9,13 +9,17 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from uuid import UUID
 
 from aace_app_package import resolve_app
 from aace_app_window import package_id
 from aace_isolated import isolated
 from check_aace_app import hashes, read, verify_artifacts
 from test_aace_app_window import check, write_json
-from test_aace_demo_window import DEMOS
+from test_aace_demo_window import DEMOS as BASIC
+from test_aace_series_window import DEMOS as SERIES, RESTART
+
+DEMOS = {**BASIC, **SERIES}
 
 
 BACKENDS = ("aav", "aac", "aa2r")
@@ -33,7 +37,8 @@ def run(root, out, number):
     folder.mkdir(parents=True)
     with isolated([exe, "--self-check"], folder, {"AUTOUI_AACE_TRACE": str(folder / "events.jsonl")}) as proc:
         check(proc.wait(timeout=6) == 0, f"isolated self-check failed for {exe}")
-    subprocess.run([sys.executable, "-B", HERE / "test_aace_demo_window.py",
+    script = "test_aace_series_window.py" if number in SERIES else "test_aace_demo_window.py"
+    subprocess.run([sys.executable, "-B", HERE / script,
                     "--exe", exe, "--out", out / "window", "--demo", number], check=True)
 
 
@@ -64,7 +69,10 @@ def collect(root, out, number, package):
         check(hashes(root / "ast" / (name + ".out")) == identity["ast"], "changed AST")
         check(package["modules"][name]["sha256"] == identity["source"], "wrong source")
     view = read(root / "view.json")
-    check(code["fields"].keys() == view["fields"].keys(), "ABI field mismatch")
+    public = set(code["fields"])
+    if package.get("store"):
+        public = {k for k in public if not k.startswith("back_db_")}
+    check(public == view["fields"].keys(), "ABI field mismatch")
     desk = out / "window"
     report = read(desk / "report.json")
     iso = read(out / "self/isolation.json")
@@ -74,8 +82,19 @@ def collect(root, out, number, package):
           and report["passed"] and report["exit_code"] == 0 and report["elapsed_ms"] < 10000,
           "window failed")
     history = events(desk, report["pid"], view)
-    check(len(history) == len(report["steps"]), "wrong event count")
-    check(events(out / "self", iso["pid"], view) == history[:1], "inconsistent initialization")
+    tick = {"012": "Tick", "015": "tag_input_Tick"}.get(number)
+    actions = [row for row in history if row["event"] != tick]
+    steps = [row for row in report["steps"] if row["event"] != tick]
+    check([(r["event"], r["arg"]) for r in actions] ==
+          [(r["event"], r["arg"]) for r in steps], "wrong event order or payload")
+    initial = events(out / "self", iso["pid"], view)
+    if number == "015":
+        # Each TagInput instance owns a fresh correlation token.
+        token = "tag_input_instance_token"
+        first, second = initial[0]["state"][token], history[0]["state"][token]
+        check(UUID(first) != UUID(second), "reused TagInput token")
+        initial[0]["state"][token] = second
+    check(initial == history[:1], "inconsistent initialization")
     images = {p.stem: hashes(p) for p in (desk / "tests/screenshots").glob("*.png")}
     check(images, "no rendered screenshot")
     same = dict(package=build["package"], view=view, sdk=code["sdk"], fields=code["fields"],
@@ -84,6 +103,45 @@ def collect(root, out, number, package):
                 ast={k: v["ast"] for k, v in ast["modules"].items()},
                 units=[u["source_sha256"] for u in code["units"]], events=history,
                 snapshots={k: hashes(desk / (k + ".txt")) for k in images})
+    if number == "013":
+        # Env.track() chooses direct calls on VM and request/completion on
+        # desktop. Check both protocols before comparing the shared state.
+        private = {"todo_store_todo_" + suffix for suffix in
+                   ("request", "operation", "text", "id", "done")}
+        pending = []
+        for row in history:
+            state = row["state"]
+            pending.append({k: state.pop(k) for k in private})
+            check(not state["todo_store_todo_pending"] and state["todo_store_todo_error"] == 0,
+                  "unresolved Todo request")
+        if root.name == "aav":
+            check(all(not any(rec.values()) for rec in pending), "VM used desktop service")
+        else:
+            expected = {1: "list_todos", 2: "create_todo", 3: "update_todo", 4: "update_todo"}
+            check([row["todo_store_todo_request"] for row in pending] ==
+                  [1, 1, 2, 3, 3, 3, 3, 3, 3, 4], "unexpected Todo requests")
+            check(all(expected[row["todo_store_todo_request"]] == row["todo_store_todo_operation"]
+                      for row in pending), "wrong Todo service operation")
+    if tick:
+        # Timer counts, system time and tag session identifiers can differ.
+        # Compare user actions and asserted field values across the three runs.
+        same["events"] = [{k: r[k] for k in ("event", "arg", "checked")} for r in steps]
+        if number == "012":
+            same["snapshots"] = dict.fromkeys(images)
+        else:
+            same["notes"] = [r["state"]["notes_store_notes"] for r in actions]
+    if number in RESTART:
+        again = report["reopened"]
+        check(again["passed"] and again["exit_code"] == 0 and again["elapsed_ms"] < 10000
+              and again["pid"] != report["pid"], "failed to reopen saved profile")
+        restored = events(desk / "reopened", again["pid"], view)
+        key = {"012": "alarm1", "013": "todo_store_todos", "015": "notes_store_notes"}[number]
+        same["restored"] = restored[0]["state"][key]
+    if number == "015":
+        frame = read(desk / "saved-client.json")
+        check(frame["pid"] == report["pid"] and frame["list_pixels"] > 80
+              and frame["body_pixels"] > 20, "missing Notes list or article text")
+        same["client_frames"] = {"saved": hashes(desk / "saved-client.png")}
     if number == "010":
         frames = {}
         for name in ("draft", "receipt"):
@@ -94,6 +152,10 @@ def collect(root, out, number, package):
         same["client_frames"] = frames
     detail = dict(build=build, screenshots=images, client_frames=same.get("client_frames", {}),
                   elapsed_ms=report["elapsed_ms"])
+    if number == "013":
+        detail["service"] = pending
+    if number in RESTART:
+        detail["reopen_ms"] = again["elapsed_ms"]
     return same, detail
 
 
@@ -108,6 +170,8 @@ def compare(builds, cases, number):
         for key, value in common.items():
             check(reference[key] == value, f"{number} {backend} mismatch in {key}")
         results[backend] = result
+    if number == "013":
+        check(results["aac"]["service"] == results["aa2r"]["service"], "native service mismatch")
     check(len({x["build"]["sha256"] for x in results.values()}) == 3, "duplicate EXE")
     different = [name for name in reference["snapshots"]
                  if len({x["screenshots"][name] for x in results.values()}) > 1]

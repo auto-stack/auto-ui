@@ -1,0 +1,557 @@
+"""Compile local Store functions to target instructions with value handles.
+
+No business-specific functions are installed in the host. A widget instance, the
+Store and the embedded service each have their own name space. A service module
+can refer to its sibling's exported records without making a value cycle.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import json
+
+from aace_store_package import Reader, declarations, check
+
+PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, ">": 4, "<=": 4, ">=": 4,
+              "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
+BINARY = {name: index for index, name in enumerate(PRECEDENCE, 20)}
+
+
+def params(tokens):
+    r, result = Reader(tokens), []
+    while r.peek():
+        key = r.name()
+        r.accept(":")
+        result.append((key, r.typename()))
+        r.accept(",")
+    return result
+
+
+def expression(r, types, floor=1):
+    token = r.take()
+    if token == "(":
+        node = expression(r, types)
+        r.take(")")
+    elif token in ("!", "-"):
+        node = ("unary", token, expression(r, types, 7))
+    elif token in ("true", "false") or token.startswith('"') or token.isdecimal():
+        node = ("lit", json.loads(token))
+    elif token == "None":
+        node = ("lit", None)
+    elif token == "[":
+        node = ("list", arguments(r, types, "]"))
+    elif token == "{" or (token in types and r.accept("{")):
+        fields = {}
+        while not r.accept("}"):
+            key = r.name()
+            check(key not in fields, f"duplicate record member {key}")
+            r.take(":")
+            fields[key] = expression(r, types)
+            r.accept(",")
+        if token in types:
+            check(fields.keys() == types[token].keys(), f"missing or extra fields constructing {token}")
+        node = ("object", fields)
+    elif token == "List" and r.accept("<"):
+        r.typename()
+        for part in (">", ".", "new", "("):
+            r.take(part)
+        node = expression(r, types)
+        r.take(")")
+    elif token == ".":
+        node = ("emit", json.loads(r.take())) if r.peek().startswith('"') else ("model", r.name())
+    else:
+        node = ("id", token)
+    while r.peek() and not r.tokens[r.at].newline:
+        if r.accept("["):
+            node = ("index", node, expression(r, types))
+            r.take("]")
+        elif r.accept("("):
+            node = ("call", node, arguments(r, types, ")"))
+        elif r.accept("."):
+            name = r.name()
+            if name != "wait":
+                node = ("member", node, name)
+        elif PRECEDENCE.get(r.peek(), 0) >= floor:
+            op = r.take()
+            node = ("binary", op, node, expression(r, types, PRECEDENCE[op]+1))
+        else:
+            break
+    return node
+
+
+def arguments(r, types, end):
+    args = []
+    while not r.accept(end):
+        args.append(expression(r, types))
+        if r.peek() != end:
+            r.take(",")
+    return args
+
+
+@dataclass
+class Function:
+    module: str
+    name: str
+    params: list
+    result: str
+    body: object
+    symbol: str
+    handler: bool
+    tokens: list
+    local_name: str
+
+
+def api(op, *args):
+    return f"ahost({op}, " + ", ".join(map(str, (*args, *([0]*(3-len(args)))))) + ")"
+
+
+class Program:
+    def __init__(self, package):
+        self.package = package
+        self.entry = package["entry_module"]
+        self.store = package["store"]["module"]
+        self.functions, self.names, self.messages = [], {}, {}
+        self.types, self.fields, self.defaults = {}, {}, {}
+        self.views, self.widgets, self.recipes, self.fragments = {}, {}, {}, {}
+        self.callbacks, self.services, self.design, self.constants = {}, {}, {}, []
+        self.initial = {}
+        self.input_fields, self.computed, self.outputs, self.props = {}, {}, {}, {}
+        self.symbols = {}
+        for module in package["order"]:
+            item = package["modules"][module]
+            data = Path(item["path"]).read_bytes()
+            check(sha256(data).hexdigest() == item["sha256"], f"module changed: {module}")
+            for decl, args, body in declarations(data):
+                key, kind = decl["name"], decl["kind"]
+                if kind == 'type':
+                    members = dict(params(body))
+                    check(self.types.setdefault(key, members) == members, f"inconsistent record layout {key}")
+                elif kind == 'var':
+                    self.field(module, key, decl["result"], body)
+                elif kind == 'fn':
+                    self.add(module, key, params(args), decl['result'], body, False)
+                elif kind in ('widget', 'store'):
+                    if kind == 'widget':
+                        self.widgets[key] = module
+                        if item.get("dependency"):
+                            self.widget_props(module, args)
+                        else:
+                            self.callbacks[module] = dict(params(args))
+                    self.component(module, body)
+                elif kind == 'style':
+                    self.recipes[module, key] = body
+                elif kind == 'view':
+                    self.fragments[key] = (module, params(args), body)
+                else:
+                    check(kind == 'use', f"unexpected Store declaration {kind}")
+        self.wire_callbacks()
+        for kind in ("model", "database"):
+            self.initial[kind] = self.add(self.entry, "__init_" + kind, [], None, [], False)
+        if self.input_fields:
+            self.initial["inputs"] = self.add(self.entry, "__sync_props", [], None, [], False)
+        self.units = [Lower(self, f).emit() for f in self.functions]
+        self.floats, self.strings = {}, {}
+
+    def widget_props(self, module, args):
+        r = Reader(args)
+        fields = {}
+        self.props[module] = fields
+        self.callbacks[module] = {}
+        while r.peek():
+            name = r.name()
+            r.take(":")
+            ty = r.typename()
+            r.take("=")
+            start = r.at
+            expression(r, self.types)
+            self.field(module, name, ty, r.tokens[start:r.at])
+            fields[name] = ty
+            r.accept(",")
+
+    def wire_props(self, key, module):
+        owners = []
+        for (parent, _), body in self.views.items():
+            for i, token in enumerate(body):
+                if token.text == key and body[i+1].text == "(":
+                    owners.append((parent, Reader(Reader(body[i+1:]).block("("))))
+        check(len(owners) == 1, f"expected one instance of {key}")
+        parent, r = owners[0]
+        outputs = self.outputs[module]
+        while r.peek():
+            name = r.name()
+            r.take(":")
+            expr = expression(r, self.types)
+            if name in self.props[module]:
+                self.input_fields[self.name(module, name)] = (parent, expr)
+            else:
+                check(name.startswith("on") and name[2:] in outputs and expr[0] == "model",
+                      f"unknown property on {key}: {name}")
+                fn = self.names[parent, expr[1]]
+                check(outputs[name[2:]] == [t for _, t in fn.params], f"wrong event type {name}")
+                outputs[name[2:]] = fn
+            r.accept(",")
+        check(all(isinstance(f, Function) for f in outputs.values()), f"unbound event on {key}")
+
+    def wire_callbacks(self):
+        for key, module in self.widgets.items():
+            if module in self.props:
+                self.wire_props(key, module)
+                continue
+            required = self.callbacks[module]
+            if not required:
+                continue
+            r = Reader(self.views[self.entry, ""])
+            while r.peek() and not (r.peek() == key and r.peek(1) == "("):
+                r.take()
+            r.take(key)
+            props = Reader(r.block("("))
+            resolved = {}
+            while props.peek():
+                name = props.name()
+                props.take(":")
+                props.take(".")
+                callback = props.name()
+                check((self.entry, callback) in self.names, f"unknown parent callback {callback}")
+                resolved[name] = callback
+                props.accept(',')
+            check(required.keys() == resolved.keys(), f"incorrect callback list for {key}")
+            self.callbacks[module] = resolved
+
+    def name(self, module, local):
+        if module == self.entry:
+            return local
+        return module.replace(".", "_") + "_" + local
+
+    def field(self, module, key, ty, tokens):
+        name = self.name(module, key)
+        check(name not in self.fields, f"duplicate field {name}")
+        self.fields[name] = (ty, str(len(self.fields)))
+        self.defaults[name] = (module, tokens)
+
+    def component(self, module, body):
+        r = Reader(body)
+        blocks = {}
+        while r.peek():
+            key = r.name()
+            if key == 'view':
+                name = "" if r.peek() == "{" else r.name()
+                self.views[module, name] = r.block()
+            else:
+                check(key in ('model','on','msg','design','use','bind','computed') and key not in blocks,
+                      f"unsupported or duplicate component member {key}")
+                blocks[key] = r.block()
+        if 'use' in blocks:
+            s = Reader(blocks['use'])
+            s.take('package')
+            s.take(':')
+            alias = s.name()
+            s.take('from')
+            path = Path(self.package["modules"][module]["path"]).parent / json.loads(s.take())
+            check(path.resolve() == Path(self.package["dependencies"][alias]["root"]),
+                  f"component dependency path mismatch {alias}")
+        if 'design' in blocks:
+            self.design[module] = blocks["design"]
+        if 'bind' in blocks:
+            s = Reader(blocks["bind"])
+            while s.peek():
+                service = json.loads(s.take())
+                check(service.startswith("service:"), f"unsupported binding {service}")
+                s.take("->")
+                s.take(".")
+                self.services[service.split(":", 1)[1]] = s.name()
+        s = Reader(blocks.get('model', []))
+        while s.peek():
+            s.take("var")
+            name, ty = s.name(), s.typename()
+            s.take("=")
+            self.field(module, name, ty, s.line())
+        s = Reader(blocks.get('computed', []))
+        while s.peek():
+            name = s.name()
+            s.take('=>')
+            self.computed[module, name] = s.line()
+        s = Reader(blocks['msg'])
+        self.outputs[module] = {}
+        declared = {}
+        while s.peek():
+            emitted = s.peek().startswith('"')
+            name = json.loads(s.take()) if emitted else s.name()
+            types = []
+            if s.accept("("):
+                while not s.accept(")"):
+                    types.append(s.typename())
+                    s.accept(",")
+            check(name not in declared, f"duplicate message {name}")
+            if emitted:
+                self.outputs[module][name] = types
+            else:
+                declared[name] = types
+            s.accept(",")
+        s = Reader(blocks["on"])
+        while s.peek():
+            s.take(".")
+            name = s.name()
+            expected = declared.pop(name)
+            args = []
+            if s.accept("("):
+                while not s.accept(")"):
+                    arg = s.name()
+                    check(len(args) < len(expected), f"too many params for {name}")
+                    ty = expected[len(args)]
+                    if s.peek() not in (",", ")"):
+                        check(ty == s.typename(), f"mismatched argument for {name}")
+                    args.append((arg, ty))
+                    s.accept(",")
+            check(len(args) == len(expected), f"missing argument for {name}")
+            s.take("->")
+            fn = self.add(module, name, args, None, s.block(), True)
+            if module != self.store:
+                self.messages[fn.name] = expected
+        check(not declared, f"unhandled messages in {module}: {list(declared)}")
+
+    def add(self, module, key, args, ty, body, handler):
+        check((module, key) not in self.names, f"duplicate function {module}.{key}")
+        start, end = (body[0].start, body[-1].end) if body else (0, 0)
+        from types import SimpleNamespace
+        fn = Function(module, self.name(module, key), args, ty or "unit",
+                      SimpleNamespace(start=start, end=end), f"au{len(self.functions)}",
+                      handler, body, key)
+        self.names[module, key] = fn
+        self.functions.append(fn)
+        return fn
+
+    def literal(self, value):
+        if value is None:
+            return '0'
+        key = json.dumps(value, ensure_ascii=False)
+        if key not in self.constants:
+            self.constants.append(key)
+        return api(1, self.constants.index(key))
+
+    @staticmethod
+    def bindings(program, groups, backend, sources):
+        from aace_store_compile import bindings
+        return bindings(program, groups, backend)
+
+
+class Lower:
+    """AACE owns control flow and all calls. Handles live for one dispatch only."""
+
+    def __init__(self, program, fn):
+        self.p = program
+        self.f = fn
+        self.module = fn.module
+        self.locals = {key: f"x{i}" for i, (key, _) in enumerate(fn.params)}
+        self.next = 0
+        self.lines = []
+        self.line = self.lines.append
+
+    def temp(self, value):
+        self.next += 1
+        name = f"v{self.next}"
+        self.line(f"var {name} int = {value}")
+        return name
+
+    def emit(self):
+        args = ", ".join(name + " int" for name in self.locals.values())
+        self.line(f"fn {self.f.symbol}({args}) int {{")
+        self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
+        if self.f == self.p.initial.get("inputs"):
+            for key, (parent, expr) in self.p.input_fields.items():
+                self.module = parent
+                self.line(api(3, self.slot(key), self.value(expr)))
+        elif self.f in self.p.initial.values():
+            db = self.f == self.p.initial['database']
+            for key, (module, tokens) in self.p.defaults.items():
+                if module.startswith('back.') == db:
+                    self.module = module
+                    r = Reader(tokens)
+                    value = self.value(expression(r, self.p.types))
+                    check(not r.peek(), f"invalid initializer {key}")
+                    self.line(api(3, self.slot(key), value))
+        else:
+            try:
+                self.block(self.f.tokens)
+            except (ValueError, KeyError) as e:
+                raise ValueError(f"{self.f.name}: {e}") from e
+        if not self.lines[-1].startswith("return "):
+            self.line("return 0")
+        return "\n".join(self.lines) + "\n}\n"
+
+    def slot(self, name):
+        return self.p.fields[name][1]
+
+    def field(self, node):
+        if node[:2] == ("member", ("model", "store")):
+            return self.slot(self.p.name(self.p.store, node[2]))
+        if node[0] == "model" or (node[0] == "id" and node[1] not in self.locals):
+            return self.slot(self.p.name(self.module, node[1]))
+
+    def value(self, node):
+        kind = node[0]
+        if kind == "lit":
+            return self.p.literal(node[1])
+        if kind == "model" and (self.module, node[1]) in self.p.computed:
+            r = Reader(self.p.computed[self.module,node[1]])
+            result = self.value(expression(r, self.p.types))
+            check(not r.peek(), f"unsupported computed reference {node}")
+            return result
+        slot = self.field(node)
+        if slot is not None:
+            return api(2, slot)
+        if kind == "id":
+            return self.locals[node[1]]
+        if kind in ("index", "member"):
+            return api(4, self.value(node[1]),
+                       self.p.literal(node[2]) if kind == "member" else self.value(node[2]))
+        if kind == "list":
+            out = self.temp(api(6))
+            for item in node[1]:
+                self.line(api(7, out, self.value(item)))
+            return out
+        if kind == "object":
+            out = self.temp(api(8))
+            for key, item in node[1].items():
+                self.line(api(9, out, self.p.literal(key), self.value(item)))
+            return out
+        if kind == "binary":
+            op, lhs, rhs = node[1:]
+            if op in ("||", "&&"):
+                acc = self.temp(self.value(lhs))
+                cmp = "==" if op == "||" else "!="
+                self.line(f"if {api(10, acc)} {cmp} 0 {{")
+                self.line(f"{acc} = {self.value(rhs)}")
+                self.line("}")
+                return acc
+            return api(BINARY[op], self.value(lhs), self.value(rhs))
+        if kind == "unary":
+            return api(13 if node[1] == "!" else 14, self.value(node[2]))
+        check(kind == 'call', f"unsupported expression: {node}")
+        ref, args = node[1], [self.value(v) for v in node[2]]
+        module = self.module
+        imports = self.p.package["modules"][module]["imports"]
+        key = ref[-1]
+        if ref[0] == "member":
+            owner = ref[1]
+            if owner == ("id", "store"):
+                module = self.p.store
+            elif owner == ("id", "Env") and key == "track" and not args:
+                return api(19)
+            elif owner == ("id", "str") and key == "uuid" and not args:
+                return api(35)
+            elif owner == ("id", "json") and len(args) == 1:
+                return api({"parse":17, "stringify":18}[key], *args)
+            elif owner[0] == "id" and "back." + owner[1] in imports:
+                module = "back." + owner[1]
+            else:
+                op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
+                             "contains": (16, 1), "clone": (33, 0), "substr": (34, 2)}[key]
+                check(count == len(args), f"incorrect argument count {key}")
+                return api(op, self.value(owner), *args)
+        elif ref[0] == "id":
+            if key == "Some" and len(args) == 1:
+                return args[0]
+            if key in self.p.callbacks.get(module, {}):
+                module, key = self.p.entry, self.p.callbacks[module][key]
+            else:
+                for origin, imported in imports.items():
+                    if key in imported:
+                        module = origin
+        elif ref[0] == "emit":
+            event = self.p.outputs[module][key]
+            module, key = event.module, event.local_name
+        else:
+            check(ref[0] == "model", f"invalid receiver {ref}")
+        fn = self.p.names[module, key]
+        check(len(fn.params) == len(args), f"incorrect argument count {fn.name}")
+        return f"{fn.symbol}(" + ", ".join(args) + ")"
+
+    def assign(self, node, value):
+        slot = self.field(node)
+        if slot is not None:
+            self.line(api(3, slot, value))
+        elif node[0] == "id":
+            self.line(f"{self.locals[node[1]]} = {value}")
+        else:
+            check(node[0] in ("index", "member"), "invalid assignment target")
+            key = self.p.literal(node[2]) if node[0] == "member" else self.value(node[2])
+            obj = self.temp(self.value(node[1]))
+            self.line(api(9, obj, key, value))
+            self.assign(node[1], obj)
+
+    def conditional(self, r):
+        test = self.value(expression(r, self.p.types))
+        self.line(f"if {api(10, test)} != 0 {{")
+        self.block(r.block())
+        if r.accept("else"):
+            self.line("} else {")
+            if r.accept("if"):
+                self.conditional(r)
+            else:
+                self.block(r.block())
+        self.line("}")
+
+    def block(self, tokens):
+        r = Reader(tokens)
+        outer = self.locals.copy()
+        while r.peek():
+            if r.accept("var") or r.accept("let"):
+                key = r.name()
+                if r.peek() != "=":
+                    r.typename()
+                r.take("=")
+                self.locals[key] = self.temp(self.value(expression(r, self.p.types)))
+            elif r.accept("if"):
+                self.conditional(r)
+            elif r.accept("for") or r.accept("while"):
+                scope = self.locals.copy()
+                if r.peek(1) == 'in':
+                    key = r.name()
+                    r.take('in')
+                    rows = self.temp(self.value(expression(r, self.p.types)))
+                    i = self.temp(0)
+                    self.line(f"for {i} < {api(12, rows)} {{")
+                    self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
+                    self.locals[key] = self.temp(api(4, rows, api(11, i)))
+                    self.line(f"{i} = {i} + 1")
+                else:
+                    before = len(self.lines)
+                    test = self.value(expression(r, self.p.types))
+                    check(len(self.lines) == before, "loop condition needs a prelude")
+                    self.line(f"for {api(10, test)} != 0 {{")
+                    self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
+                self.block(r.block())
+                self.locals = scope
+                self.line("}")
+
+            elif r.accept("try"):
+                body = r.block()
+                r.take("catch")
+                fallback = r.block()
+                probe = Reader(body)
+                probe.take("let")
+                probe.name()
+                probe.take("=")
+                parsed = expression(probe, self.p.types)
+                check(parsed[:2] == ("call", ("member", ("id","json"), "parse")),
+                      "only checked JSON parsing can be caught")
+                self.line(f"if {api(36,self.value(parsed[2][0]))} != 0 {{")
+                self.block(body)
+                self.line("} else {")
+                self.block(fallback)
+                self.line("}")
+            elif r.accept("break"):
+                self.line("break")
+            elif r.accept("return"):
+                payload = r.peek() and not r.tokens[r.at].newline
+                value = self.value(expression(r, self.p.types)) if payload else "0"
+                self.line("return " + value)
+            else:
+                node = expression(r, self.p.types)
+                if r.peek() in ("=", "-=", "+="):
+                    op = r.take()
+                    rhs = expression(r, self.p.types)
+                    self.assign(node, self.value(rhs if op == "=" else ("binary", op[0], node, rhs)))
+                else:
+                    check(node[0] == "call", f"unexpected expression {node}")
+                    self.line(self.value(node))
+        self.locals = outer

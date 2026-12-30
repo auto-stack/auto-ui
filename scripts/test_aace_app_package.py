@@ -73,6 +73,36 @@ class Package(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing module gone"):
             resolve_app(self.root)
 
+    def test_pre_export_sibling_only(self):
+        self.write("c", "fn helper() int { return 42 }")
+        app = resolve_app(self.root)
+        self.assertEqual(app["modules"]["b"]["legacy_imports"], {"c": ["helper"]})
+        self.assertEqual(app["modules"]["c"]["exports"], [])
+        self.write("c", "fn helper() int { return 42 }\npub fn other() {}")
+        with self.assertRaisesRegex(ValueError, "private:"):
+            resolve_app(self.root)
+        dep = self.root / "vendor/lib"
+        (dep / "src/front").mkdir(parents=True)
+        (dep / "pac.at").write_bytes(b'name: "lib"\nversion: "1"\n')
+        (dep / "src/front/c.at").write_bytes(b"fn helper() int { return 42 }")
+        with self.pac.open("a", encoding="utf-8") as f:
+            f.write('dep lib { path: "vendor/lib" }\n')
+        self.write("b", "use lib.c: helper\npub fn answer() int { return helper() }")
+        with self.assertRaisesRegex(ValueError, "private:"):
+            resolve_app(self.root)
+
+    def test_module_import_and_array_result(self):
+        self.write("b", "use c\npub fn answer() ?[]int { return [] }")
+        self.assertEqual(resolve_app(self.root)["modules"]["b"]["imports"], {"c": []})
+        self.write("b", "use c\npub fn answer() [bad]int { return [] }")
+        with self.assertRaisesRegex(ValueError, "return type"):
+            resolve_app(self.root)
+
+    def test_demo_does_not_reuse_product_identity(self):
+        from aace_app_window import package_id
+        demo = Path(__file__).resolve().parents[1] / "examples/ui/011-calculator"
+        self.assertEqual(package_id(resolve_app(demo)), "auto-calculator")
+
     def test_hidden_or_missing_symbol(self):
         for symbol, message in [("private", "private:"), ("absent", "does not export")]:
             self.write("b", f"use c: {symbol}\npub fn answer() int {{ return {symbol}() }}")
