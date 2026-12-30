@@ -1,4 +1,4 @@
-"""Build an unmodified desktop calculator package on the AACE pilot path."""
+"""Build an unmodified desktop AutoUI package on the AACE pilot path."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -44,11 +44,11 @@ def analyze(package, frontend, folder, jobs):
     entry = package["entry_module"]
     parsed = dict(zip(order, trees))
     program = Program(parsed, entry, {k: v["imports"] for k, v in modules.items()})
-    verify_widget(parsed[entry], package)
+    verify_widget(parsed[entry], package, program)
     return program
 
 
-def verify_widget(root, package):
+def verify_widget(root, package, program):
     """Fail before code generation if the desktop layout omitted a declaration."""
     import json
     from collections import Counter
@@ -59,15 +59,37 @@ def verify_widget(root, package):
     nodes = list(root.walk())
     find = lambda kind: [t for t in nodes if t.kind == kind]
     controls = Counter(t.text().split()[0] for t in nodes if t.kind in (
-        "age-view-element", "age-view-compound-element", "age-view-if", "age-text-props"))
+        "age-view-element", "age-view-compound-element", "age-view-if", "age-text-props",
+        "age-text-bare", "age-view-for"))
+    fields, records = {}, {}
+    for field in find("age-model-field"):
+        name = role(field, "field")
+        if parts(field, "age-view-data-lit"):
+            records[name] = [
+                {role(x, "key"): json.loads(role(x, "value"))
+                 for x in parts(record, "age-view-data-field")}
+                for record in field.walk() if record.kind == "age-view-data-record"
+            ]
+        else:
+            fields[name] = TYPES[role(field, "ty")]
     expected = {
-        "fields": {role(t, "field"): TYPES[role(t, "ty")] for t in find("age-model-field")},
+        "fields": fields,
+        "records": records,
         "messages": {role(t, "name"): [TYPES[role(x, "payload")] for x in parts(t, "age-msg-payload")]
                      for t in find("age-msg-variant")},
         "keys": {json.loads(role(t, "key")): role(t, "handler") for t in find("age-bind-key")},
         "styles": {role(t, "name"): role(t, "value") for t in find("style-item")},
         "controls": controls,
     }
+    # Inline handlers have no msg declarations. Verify their typed ABI and
+    # binding targets separately, including the inert-button sentinel.
+    synthetic = {f.name: ["String"] if f.input_field else []
+                 for f in program.functions if f.handler and not f.initializer
+                 and f.name not in expected["messages"]}
+    if program.no_action:
+        synthetic["__NoAction"] = []
+    expected["synthetic"] = synthetic
+    expected["inline_inputs"] = {f.input_field: f.name for f in program.functions if f.input_field}
     for key, value in expected.items():
         require(value == view[key], f"desktop projection mismatch: {key}")
     require(list(view["computed"]) == [role(t, "name") for t in find("age-computed-property")],

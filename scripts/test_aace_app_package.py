@@ -30,6 +30,24 @@ class Package(unittest.TestCase):
         path.write_bytes(source.encode())
         return path
 
+    def test_style_reference_ranges_and_exports(self):
+        self.write("b", 'pub style badge(size: str = "text-sm") = "p-2 {size}"')
+        self.write("app", 'use b: badge\nstyle title = badge(size: "text-xl")\nwidget App {}')
+        module = resolve_app(self.root)["modules"]["app"]
+        style, widget = module["declarations"]
+        body = self.entry.read_bytes()[style["body_start"]:style["end"]]
+        self.assertEqual(body, b'badge(size: "text-xl")')
+        self.assertEqual(widget["name"], "App")
+
+    def test_desktop_package_identity(self):
+        from aace_app_window import package_id
+        for name, expected in (("calculator", "auto-calc"), ("profile-card", "auto-profile-card"),
+                               ("auto-sample", "auto-sample")):
+            self.assertEqual(package_id({"name": name}), expected)
+        for name in ("..", "../other", "d:/a", "a/b", "x\\y", ""):
+            with self.assertRaisesRegex(ValueError, "invalid desktop package"):
+                package_id({"name": name})
+
     def test_entry_paths_and_transitive_order(self):
         result = resolve_app(self.root)
         self.assertEqual(result, resolve_app(self.pac))

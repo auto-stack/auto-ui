@@ -106,10 +106,15 @@ def _module(path):
                 take("identifier")
             if kind == "style":
                 take("=")
-                if not tokens[i].text.startswith('"'):
-                    raise ValueError(f"{path}:{start}: expected literal style")
-                body = tokens[i]
-                i += 1
+                if tokens[i].text.startswith('"'):
+                    body = tokens[i]
+                    i += 1
+                else:
+                    # Keep references and parameter lists intact for the style resolver.
+                    body = take("identifier")
+                    if tokens[i].text == "(":
+                        tail = take("(")
+                        body = Token(body.text, body.start, tail.end)
             else:
                 body = take("{")
             declarations.append(dict(kind=kind, name=symbol, public=public, start=start,
