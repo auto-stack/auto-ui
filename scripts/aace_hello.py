@@ -1,216 +1,257 @@
-"""Experimental one-text AutoUI host. See docs/plans/local-aace-hello.md."""
+"""Connect the AAV UI session for an original Auto source file to a live AutoUI window."""
 import argparse
+import asyncio
+from contextlib import asynccontextmanager
+from hashlib import sha256
 import json
 from pathlib import Path
-import subprocess
 import sys
 
+from aace_view import ViewProgram
+
+
 UI = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(UI.parent / "auto-lang" / "scripts"))
-from aace_ui import digest, execute_view, parse_component, require, write_json
+START_TIMEOUT = 15
+REPLY_TIMEOUT = 5
 
 
-def only(nodes, where):
-    if len(nodes) != 1:
-        raise where.error("expected exactly one child")
-    return nodes[0]
+def save(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def unique(target, key, value, at):
-    if key in target:
-        raise at.error(f"duplicate {key}")
-    target[key] = value
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
 
 
-def word(node):
-    # Only direct metadata strings can precede the frame separator. All
-    # dynamic display text is placed last and may itself contain '|'.
-    leaf = only([x for x in node.walk() if x.kind == "str-lit"], node)
-    s = leaf.text()
-    if node.text() != s or any(ch in s for ch in "\\|\r\n"):
-        raise node.error("expected simple metadata string")
-    return s
+class Peer:
+    """Line protocol over binary pipes. Keep a byte-for-byte copy of stdout."""
+
+    def __init__(self, name, proc, log):
+        self.name, self.proc, self.log = name, proc, log
+
+    async def line(self):
+        data = await self.proc.stdout.readline()
+        if not data:
+            return None
+        self.log.write(data)
+        if not data.endswith(b"\n"):
+            raise ValueError(f"truncated {self.name} reply")
+        return data[:-1].removesuffix(b"\r").decode("utf-8")
+
+    async def send(self, line):
+        self.proc.stdin.write((line + "\n").encode("utf-8"))
+        await self.proc.stdin.drain()
+
+    async def finish(self):
+        self.proc.stdin.close()
+        if await self.line() is not None:
+            raise ValueError(f"unexpected trailing {self.name} output")
+        status = await self.proc.wait()
+        if status:
+            raise ValueError(f"{self.name} exited with {status}, see {self.name}.stderr")
 
 
-def model_ref(node, fields, ty):
-    ref = only([c for c in node.walk() if c.kind == "leading-dot"], node)
-    name = ref.one(role="member").text()
-    if node.text() != ref.text() or fields.get(name) != ty:
-        raise node.error(f"expected .field of type {ty}")
-    return name
-
-
-def project(root):
-    """Translate only the explicitly supported grammar, with no text evaluator."""
-    # The CLI exposes one line of return data, so a multi-line result could
-    # be truncated. Keep this pilot to plain, unescaped strings.
-    for token in root.walk():
-        if token.kind == "str-lit" and any(c in token.text() for c in "\\\r\n"):
-            raise token.error("only single-line unescaped text is supported")
-    helpers, components, imports = [], [], set()
-    for item in root.children:
-        decl = only(item.children, item)
-        if decl.kind == "fn-item":
-            helpers.append(decl.text())
-        elif decl.kind == "age-node-c-item":
-            components.append(decl)
-        elif decl.kind == "age-use-module-item":
-            path = tuple(decl.one(role=r).text() for r in ("module", "name"))
-            require(path == ("themes", "themes"), f"unsupported UI dependency {path}")
-            names = [c.text() for c in decl.walk() if c.role == "import"]
-            require(names and set(names) <= {"Auto", "Solarized"} and
-                    not imports and len(names) == len(set(names)), "unknown or repeated theme import")
-            imports.update(names)
-        else:
-            raise decl.error("unsupported declaration")
-    node = only(components, root)
-    name = node.one(role="name").text()
-    for part in node.children:
-        if part.role not in {"head", "name", "body"} and part.kind not in ("lbrace", "rbrace"):
-            raise part.error("unsupported component parameter")
-    members = {}
-    for part in node.one(role="body").children:
-        m = only(part.children, part)
-        if m.kind not in {"age-view-member", "age-design-member", "age-model-member"}:
-            raise m.error("static text host does not handle events or other members")
-        unique(members, m.kind, m, m)
-    require("age-view-member" in members, "missing view")
-    fields, init = {}, []
-    if "age-model-member" in members:
-        for field in members["age-model-member"].children:
-            if field.kind in ("ident", "lbrace", "rbrace"):
-                continue
-            if field.kind != "age-model-field":
-                raise field.error("unsupported model member")
-            var = field.one(role="field").text()
-            ty = field.one(role="ty").text()
-            value = field.one(role="init")
-            require(ty in ("str", "bool"), f"unsupported model type {ty}")
-            if ty == "str":
-                word(value)
-            else:
-                require(value.text() in ("true", "false"), "expected literal bool")
-            unique(fields, var, ty, field)
-            init.append(f"    let {var} {ty} = {value.text()}")
-    design = {}
-    if "age-design-member" in members:
-        for part in members["age-design-member"].children:
-            if part.kind in ("ident", "lbrace", "rbrace"):
-                continue
-            if part.kind != "age-design-entry":
-                raise part.error("unsupported design member")
-            key = part.one(role="key").text()
-            value = part.one(role="value")
-            if key == "theme":
-                expr = model_ref(value, fields, "str")
-            elif key == "mode":
-                cond = value.one(kind="age-if-expr")
-                arg = model_ref(cond.one(role="cond"), fields, "bool")
-                yes = word(cond.one(role="then").one(role="value"))
-                no = word(cond.one(kind="age-if-else").one(role="value"))
-                # A string-valued local if expression fails SDK HIR validation.
-                # Leave both returns and the condition in the Auto program.
-                helpers.append(f"fn ui_mode(flag bool) str {{\n"
-                               f"    if flag {{ return {yes} }}\n    return {no}\n}}")
-                expr = f"ui_mode({arg})"
-            else:
-                raise part.error("unsupported design key")
-            unique(design, key, expr, part)
-    view = members["age-view-member"]
-    block = only([c for c in view.walk() if c.kind in ("age-text-item", "age-text-props")], view)
-    columns = [c for c in view.walk() if c.kind == "age-element-block"]
-    require(len(columns) <= 1 and all(c.one(role="tag").text() == "col" for c in columns),
-            "expected an optional single column")
-    for element in view.walk():
-        if element.kind == "age-view-item":
-            c = only(element.children, element)
-            if c.kind not in {"age-text-item", "age-text-props", "age-view-entry",
-                              "age-view-element"}:
-                raise c.error("unsupported view child")
-        if element.kind == "age-view-element":
-            element.one(kind="age-element-block")
-    text = block.one(role="text")
-    parts = {}
-    parents = {id(child): n for n in view.walk() for child in n.children}
-    for entry in (n for n in view.walk() if n.kind == "age-view-entry"):
-        owner = parents[id(parents[id(entry)])]
-        key = entry.one(role="key").text()
-        value = entry.one(role="value")
-        if owner is block and key == "selectable":
-            expr = value.text()
-            require(expr in ("true", "false"), "expected literal selectable")
-        elif key == "style" and (owner is block or (columns and owner is columns[0])):
-            if owner is not block:
-                key = "container"
-            expr = word(value)
-        else:
-            raise entry.error(f"unsupported {key}")
-        unique(parts, key, expr, entry)
-    helpers.append('fn ui_selectable(flag bool) str {\n'
-                   '    if flag { return "yes" }\n    return "no"\n}')
-    values = [design.get("theme", '"Auto"'), design.get("mode", '"light"'),
-              'ui_selectable(' + parts.get("selectable", "false") + ')',
-              parts.get("style", '""'), parts.get("container", '""'), f"({text.text()})"]
-    body = '    return "view1|" + ' + ' + "|" + '.join(values)
-    program = "\n".join(helpers + ["fn main() Str {", *init, body, "}", ""])
-    return name, imports, program
-
-
-def decode(result, imports):
-    tag, theme, mode, selectable, style, container, text = result.split("|", 6)
-    require(tag == "view1" and mode in ("dark", "light") and selectable in ("yes", "no")
-            and theme in (imports or {"Auto"}), "invalid or undeclared view values")
-    return dict(text=text, theme=theme, dark=mode == "dark", selectable=selectable == "yes",
-                style=style, container_style=container)
-
-
-def run(opts):
-    work = opts.out
-    work.mkdir(parents=True, exist_ok=False)
-    root = parse_component(opts.source, opts.profiles, work)
-    name, imports, program = project(root)
-    value = execute_view(program, opts.cli, opts.sdk, work)
-    view = decode(value, imports)
-    write_json(work / "view.json", view)
-    require(opts.source.read_bytes() == root.source, "author changed during compilation")
-    if opts.no_window:
-        return view
-    win = work / "window.json"
-    title = "AACE · AV · " + name
-    args = [opts.host, "--evidence", win, "--title", title, "--text", view["text"],
-            "--theme", view["theme"], "--style", view["style"],
-            "--container-style", view["container_style"], "--hold-ms", str(opts.hold_ms)]
-    if view["dark"]:
-        args.append("--dark")
-    if view["selectable"]:
-        args.append("--selectable")
-    started = dict(title=title, host_sha256=digest(opts.host))
-    with subprocess.Popen(args, cwd=work) as proc:
+@asynccontextmanager
+async def process(name, args, work):
+    with (work / f"{name}.stdout").open("wb", buffering=0) as log, \
+            (work / f"{name}.stderr").open("wb") as err:
+        proc = await asyncio.create_subprocess_exec(
+            *args, cwd=work, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=err, limit=1024 * 1024)
         try:
-            write_json(work / "launched.json", dict(started, pid=proc.pid))
-            status = proc.wait(timeout=opts.hold_ms / 1000 + 5 if opts.hold_ms else None)
-            require(status == 0, f"host failed ({status})")
+            yield Peer(name, proc, log)
         finally:
-            if proc.poll() is None:
+            if proc.returncode is None:
                 proc.kill()
-    w = json.loads(win.read_bytes())
-    require(w["frames"] > 0 and w["title"] == title and w["pid"] == proc.pid and
-            all(w[key] == val for key, val in view.items()), "renderer receipt mismatch")
-    return view
+            # Keep diagnostics emitted after the first bad line, too.
+            log.write(await proc.stdout.read())
+            await proc.wait()
+
+
+async def timed(task, seconds, action):
+    try:
+        return await asyncio.wait_for(task, seconds)
+    except asyncio.TimeoutError as exc:
+        raise ValueError(f"timed out waiting for {action}") from exc
+
+
+async def aav_line(vm):
+    line = await vm.line()
+    if line is None:
+        raise ValueError("AAV ended before a complete reply, see aav.stdout and aav.stderr")
+    if line.startswith("ERROR\t"):
+        raise ValueError(f"AAV rejected request: {line}")
+    return line
+
+
+async def ast_report(vm):
+    lines = []
+    while (line := await aav_line(vm)) != "END_AST":
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def field_value(kind, raw):
+    if kind == "str":
+        return raw
+    if kind == "bool" and raw in ("false", "true"):
+        return raw == "true"
+    digits = raw.removeprefix("-")
+    if kind in ("int", "i32") and digits.isascii() and digits.isdecimal():
+        return int(raw)
+    raise ValueError(f"invalid AAV field {kind} {raw!r}")
+
+
+async def receive(vm, seq, fields):
+    if await aav_line(vm) != f"BEGIN\t{seq}":
+        raise ValueError(f"expected AAV frame {seq}")
+    model, texts = {}, []
+    while (line := await aav_line(vm)) != "END":
+        if line.startswith("TEXT\t"):
+            texts.append(line[5:])
+        elif line.startswith("FIELD\t"):
+            _, name, kind, raw = line.split("\t", 3)
+            if name in model or fields.get(name) != kind:
+                raise ValueError(f"unexpected AAV field {name} ({kind})")
+            model[name] = field_value(kind, raw)
+        else:
+            raise ValueError(f"unexpected AAV frame line {line!r}")
+    if model.keys() != fields.keys():
+        raise ValueError(f"missing AAV fields {sorted(fields.keys() - model.keys())}")
+    return model, texts
+
+
+def buttons(node):
+    if node["kind"] == "button":
+        yield node["event"]
+    for child in node.get("children", []):
+        yield from buttons(child)
+
+
+async def next_frame(vm, program, fields, trace, seq, event=None):
+    if event is not None:
+        await vm.send(f"{seq}\t{event}")
+    model, texts = await receive(vm, seq, fields)
+    frame = program.frame(seq, model, texts)
+    trace.write(json.dumps(dict(frame, event=event, model=model, texts=texts),
+                           ensure_ascii=False) + "\n")
+    trace.flush()
+    return frame
+
+
+async def display(opts, vm, program, fields, trace, frame):
+    work = opts.out
+    title = "AACE · AV · " + program.name
+    receipt = work / "window.json"
+    args = [opts.host, "--live", "--title", title, "--evidence", receipt,
+            "--hold-ms", str(opts.hold_ms)]
+    events = []
+    allowed = set(buttons(frame["view"])) | set(frame["bindings"].values())
+    async with process("host", args, work) as host:
+        pid = host.proc.pid
+        save(work / "launched.json", dict(title=title, pid=pid, host_sha256=digest(opts.host),
+                                         argv=list(map(str, args))))
+        await timed(host.send(json.dumps(frame)), REPLY_TIMEOUT, "initial window frame")
+        while True:
+            # A user can leave the window open indefinitely. Notice an AAV crash
+            # even if the user hasn't sent a new event yet.
+            if vm.proc.returncode is not None:
+                raise ValueError(f"AAV exited while the window was open ({vm.proc.returncode})")
+            try:
+                line = await asyncio.wait_for(host.line(), 0.5)
+            except asyncio.TimeoutError:
+                continue
+            if line is None:
+                break
+            if not line.startswith("AACE_EVENT "):
+                continue  # Renderer log, preserved in host.stdout.
+            request = json.loads(line.removeprefix("AACE_EVENT "))
+            seq = len(events) + 1
+            if (not isinstance(request, dict) or type(request.get("seq")) is not int
+                    or request["seq"] != seq or not isinstance(request.get("event"), str)
+                    or request["event"] not in allowed):
+                raise ValueError(f"invalid host request {request!r}")
+            event = request["event"]
+            frame = await timed(next_frame(vm, program, fields, trace, seq, event),
+                                REPLY_TIMEOUT, f"AAV frame {seq}")
+            await timed(host.send(json.dumps(frame)), REPLY_TIMEOUT, f"window frame {seq}")
+            events.append(event)
+        await timed(host.finish(), REPLY_TIMEOUT, "window close")
+    window = json.loads(receipt.read_bytes())
+    if (window["pid"] != pid or window["title"] != title or window["frames"] <= 0
+            or window["errors"] != [] or window["events"] != events
+            or window["answered"] != len(events) or any(window[k] != v for k, v in frame.items())):
+        raise ValueError("renderer receipt mismatch")
+    return frame, events
+
+
+async def run(opts, evidence):
+    work = opts.out
+    scripts = opts.lang / "scripts"
+    if not (scripts / "aace_ui.py").is_file():
+        raise ValueError(f"missing language adapter in {scripts}")
+    sys.path.insert(0, str(scripts))
+    from aace_ui import read_tree
+
+    source = opts.source.read_bytes()
+    args = [opts.aav, opts.source.as_posix(), "--live"]
+    evidence.update(source=str(opts.source), source_sha256=sha256(source).hexdigest(),
+                    aav_sha256=digest(opts.aav), argv=list(map(str, args)))
+    async with process("aav", args, work) as vm:
+        evidence["aav_pid"] = vm.proc.pid
+        report = await timed(ast_report(vm), START_TIMEOUT, "AAV AST")
+        (work / "generated-ast.txt").write_bytes(report.encode("utf-8"))
+        root = read_tree(source, report)
+        program = ViewProgram(root)
+        fields = {n.one(role="field").text(): n.one(role="ty").text()
+                  for n in root.walk() if n.kind == "age-model-field"}
+        if source != opts.source.read_bytes():
+            raise ValueError("source changed during parsing")
+        save(work / "source.json", dict(evidence, component=program.name, inline=program.inline,
+                                       ast_sha256=digest(work / "generated-ast.txt")))
+        events = []
+        with (work / "frames.jsonl").open("w", encoding="utf-8") as trace:
+            frame = await timed(next_frame(vm, program, fields, trace, 0),
+                                REPLY_TIMEOUT, "initial AAV frame")
+            save(work / "view.json", frame)
+            if not opts.no_window:
+                limit = opts.hold_ms / 1000 + 10 if opts.hold_ms else None
+                frame, events = await timed(display(opts, vm, program, fields, trace, frame),
+                                            limit, "window shutdown")
+        await timed(vm.finish(), REPLY_TIMEOUT, "AAV shutdown")
+    if source != opts.source.read_bytes():
+        raise ValueError("source changed during execution")
+    evidence.update(ok=True, window=not opts.no_window, events=events, frames=len(events) + 1)
+    return frame
 
 
 def main():
+    def absolute(value):
+        return Path(value).resolve()
+
     p = argparse.ArgumentParser(description=__doc__)
-    for key in ("source", "profiles", "sdk", "cli", "out", "host"):
-        p.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=key != "host")
-    p.add_argument("--hold-ms", type=int, default=0, help="zero means wait for close")
-    p.add_argument("--no-window", action="store_true", help="verify AAV only")
+    p.add_argument("--lang", type=absolute, default=UI.parent / "auto-lang")
+    for key in ("source", "aav", "out"):
+        p.add_argument("--" + key, type=absolute, required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--host", type=absolute)
+    mode.add_argument("--no-window", action="store_true", help="verify just the initial frame")
+    p.add_argument("--hold-ms", type=int, default=0, help="zero means wait for window close")
     opts = p.parse_args()
-    if opts.hold_ms < 0 or not (opts.host or opts.no_window):
-        p.error("pass --host or --no-window, with nonnegative hold time")
+    if opts.hold_ms < 0:
+        p.error("expected a nonnegative hold time")
+    evidence = {"ok": False}
     try:
-        print(json.dumps(run(opts), ensure_ascii=False))
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
+        opts.out.mkdir(parents=True, exist_ok=False)
+        try:
+            frame = asyncio.run(run(opts, evidence))
+        except (ValueError, KeyError, TypeError, OSError, ImportError) as exc:
+            evidence["error"] = str(exc)
+            raise
+        finally:
+            save(opts.out / "run.json", evidence)
+        print(json.dumps(frame))
+    except (ValueError, KeyError, TypeError, OSError, ImportError) as exc:
         p.exit(1, f"AutoUI: {exc}\n")
 
 
