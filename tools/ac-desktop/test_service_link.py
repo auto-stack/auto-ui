@@ -25,6 +25,25 @@ class Services(unittest.TestCase):
         self.obj.with_suffix('.services.json').write_text(json.dumps(self.meta), 'utf8')
         return link.verify(self.obj, self.back, receipt)
 
+    def test_async_api_is_explicit_and_uses_existing_dispatcher(self):
+        self.meta["constants"] = []
+        self.verify()
+        plain, queued = self.back / "plain", self.back / "queued"
+        original = link.stage(self.obj, self.back, plain)
+        self.assertFalse((plain / "async_service.rs").exists())
+        self.assertNotIn("async_service", original)
+        modules = link.stage(self.obj, self.back, queued, async_services=True)
+        self.assertEqual(modules, original + "pub use desktop_api::async_service;\n")
+        self.assertEqual((queued / "async_service.rs").read_bytes(),
+                         (link.HERE / "async_service.rs").read_bytes())
+        hook = 'pub mod async_service { include!("async_service.rs"); }\n'
+        routes = (queued / "service_routes.rs").read_text("utf8")
+        self.assertIn(hook, routes)
+        self.assertEqual(routes.replace(hook, ""), (plain / "service_routes.rs").read_text("utf8"))
+        source = self.api.replace("/api/save", "/api/v1/save")
+        calendar = link.routes(self.meta, source, True, async_services=True)
+        self.assertEqual(calendar.replace(hook, ""), link.routes(self.meta, source, True))
+
     def test_build_and_host_select_the_same_routes(self):
         sample = self.api.replace("/api/save", "/api/v1/save")
         extra = self.api.replace("save", "other")
