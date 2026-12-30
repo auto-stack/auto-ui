@@ -480,15 +480,16 @@ mod desktop_interactions {
             ..Default::default()
         };
         let bar = project_bar(&mut faces, &proj);
-        press(&mut faces, SHELL, &bar, "＋", MouseButton::Left);
-        assert_eq!(
-            faces.drain_commands(SHELL),
-            ["workspace_add", "chrome_open"]
-        );
+        // 紧凑虚拟桌面图标（44x44 + 角标）替代宽文字胶囊，点击后悬浮展示切换卡片与新建入口。
+        press(&mut faces, SHELL, &bar, "iconfile:desktop-switch", MouseButton::Left);
+        assert_eq!(faces.drain_commands(SHELL), ["chrome_open"]);
+        let menu = faces.render(SHELL).unwrap();
+        press(&mut faces, SHELL, &menu, "＋ 新建桌面", MouseButton::Left);
+        assert_eq!(faces.drain_commands(SHELL), ["workspace_add"]);
 
         proj.workspaces.push(workspace(2));
         let menu = project_bar(&mut faces, &proj);
-        assert!(point(&menu, "桌面 1 ▾").is_some());
+        assert!(point(&menu, "桌面 1").is_some());
         press(&mut faces, SHELL, &menu, "桌面 2", MouseButton::Left);
         assert_eq!(
             faces.drain_commands(SHELL),
@@ -498,7 +499,7 @@ mod desktop_interactions {
         proj.workspaces[0].current = false;
         proj.workspaces[1].current = true;
         let bar = project_bar(&mut faces, &proj);
-        press(&mut faces, SHELL, &bar, "桌面 2 ▾", MouseButton::Left);
+        press(&mut faces, SHELL, &bar, "iconfile:desktop-switch", MouseButton::Left);
         assert_eq!(faces.drain_commands(SHELL), ["chrome_open"]);
         let menu = faces.render(SHELL).unwrap();
         press(&mut faces, SHELL, &menu, "＋ 新建桌面", MouseButton::Left);
@@ -506,6 +507,14 @@ mod desktop_interactions {
         proj.workspaces.push(workspace(3));
         let menu = project_bar(&mut faces, &proj);
         assert!(point(&menu, "桌面 3").is_some());
+        press(&mut faces, SHELL, &menu, "窗口切换", MouseButton::Left);
+        assert_eq!(faces.drain_commands(SHELL), ["chrome_close", "switcher_toggle"]);
+
+        // 再打开并按 Escape 释放 chrome
+        let bar = faces.render(SHELL).unwrap();
+        press(&mut faces, SHELL, &bar, "iconfile:desktop-switch", MouseButton::Left);
+        assert_eq!(faces.drain_commands(SHELL), ["chrome_open"]);
+        let _menu2 = faces.render(SHELL).unwrap();
         faces.on_input(
             SHELL,
             &InputMsg::KeyPressed {
@@ -517,14 +526,6 @@ mod desktop_interactions {
         assert_eq!(faces.drain_commands(SHELL), ["chrome_close"]);
         let bar = faces.render(SHELL).unwrap();
         assert!(point(&bar, "桌面 3").is_none());
-        press(
-            &mut faces,
-            SHELL,
-            &bar,
-            "iconfile:desktop-switch",
-            MouseButton::Left,
-        );
-        assert_eq!(faces.drain_commands(SHELL), ["switcher_toggle"]);
     }
 
     #[test]
@@ -556,7 +557,7 @@ mod desktop_interactions {
         let mut frame = Vec::new();
         project_bar(&mut faces, &proj).encode(&mut frame);
         let bar = DrawList::decode(&mut Reader::new(&frame)).unwrap();
-        let (add, _) = point(&bar, "＋").unwrap();
+        let (ws_btn, _) = point(&bar, "iconfile:desktop-switch").unwrap();
         let (first, first_y) = point(&bar, &proj.wins[0].icon).unwrap();
         let (second, second_y) = point(&bar, &proj.wins[1].icon).unwrap();
         // The host uses this first painted rectangle for shell/window routing.
@@ -571,8 +572,8 @@ mod desktop_interactions {
         // h-11 w-11 图标槽。首枚紧跟启动区，不应随剩余行宽居中漂移。
         let slot = 44.0;
         assert!(
-            (slot / 2.0..=slot * 2.0).contains(&(first - add)),
-            "启动区末端 {add} 与首图标 {first} 脱节"
+            (slot / 2.0..=slot * 2.0).contains(&(first - ws_btn)),
+            "启动区末端 {ws_btn} 与首图标 {first} 脱节"
         );
         assert!(
             second - first >= slot,
@@ -821,31 +822,10 @@ mod desktop_interactions {
         faces.apply_clock(shell_face::SHELL, "11:39", "12/28");
         let bar = faces.render(shell_face::SHELL).unwrap();
         let (bx, by) = point(&bar, "1").expect("bell unread badge '1' must be rendered");
-        eprintln!("[shell-pack] bell badge '1' (with clock) at ({bx:.1}, {by:.1})");
-        // Badge sits at top-right (-top-1 -right-1) of the 44x44 bell button;
-        // click the bell button center (left of the badge, vertically centered on bar).
-        let (click_x, click_y) = (bx - 28.0, by + 24.0);
-        eprintln!("[shell-pack] clicking bell at ({click_x:.1}, {click_y:.1})");
-        faces.on_input(
-            shell_face::SHELL,
-            &InputMsg::PointerPressed {
-                wid: 2,
-                x: click_x,
-                y: click_y,
-                button: MouseButton::Left,
-                modifiers: 0,
-            },
-        );
-        faces.on_input(
-            shell_face::SHELL,
-            &InputMsg::PointerReleased {
-                wid: 2,
-                x: click_x,
-                y: click_y,
-                button: MouseButton::Left,
-                modifiers: 0,
-            },
-        );
+        let (bell_x, bell_y) = point(&bar, "lucide:bell#fdba74").expect("compact tray bell icon rendered");
+        eprintln!("[shell-pack] bell icon at ({bell_x:.1}, {bell_y:.1}), badge '1' at ({bx:.1}, {by:.1})");
+        assert!(bell_x < 1280.0 && bx < 1280.0, "bell must remain inside 1280px viewport");
+        press(&mut faces, shell_face::SHELL, &bar, "lucide:bell#fdba74", MouseButton::Left);
         assert_eq!(faces.drain_commands(shell_face::SHELL), ["notes_toggle"]);
     }
 
@@ -866,15 +846,20 @@ mod desktop_interactions {
         faces.apply_clock(shell_face::SHELL, "12:08", "12/28");
         let bar = faces.render(shell_face::SHELL).unwrap();
 
-        let (ix, iy) = point(&bar, "US").expect("tray input button rendered");
-        let (sx, sy) = point(&bar, "Wi-Fi · 50%").expect("tray status button rendered");
+        let (ix, iy) = point(&bar, "US").expect("compact tray input button rendered");
+        let (sx, sy) = point(&bar, "lucide:shield#6ee7b7").expect("compact tray proxy/status icon rendered");
         let (cx, cy) = point(&bar, "12:08").expect("tray clock rendered");
-        eprintln!("[shell-pack] tray coords: input=({ix:.1},{iy:.1}) status=({sx:.1},{sy:.1}) clock=({cx:.1},{cy:.1})");
+        let (gx, _) = point(&bar, "iconfile:layout-grid").expect("full-size tile grid button rendered");
+        let (tx, _) = point(&bar, "iconfile:layout-stack").expect("full-size tile stack button rendered");
+        eprintln!(
+            "[shell-pack] tray coords: tile=({gx:.1},{tx:.1}) shield=({sx:.1},{sy:.1}) input=({ix:.1},{iy:.1}) clock=({cx:.1},{cy:.1})"
+        );
+        assert!(sx < 1280.0 && ix < 1280.0 && cx < 1280.0, "2-row tray must stay inside 1280px viewport");
 
         press(&mut faces, shell_face::SHELL, &bar, "US", MouseButton::Left);
         assert_eq!(faces.drain_commands(shell_face::SHELL), ["tray_input_cycle"]);
 
-        press(&mut faces, shell_face::SHELL, &bar, "Wi-Fi · 50%", MouseButton::Left);
+        press(&mut faces, shell_face::SHELL, &bar, "lucide:shield#6ee7b7", MouseButton::Left);
         assert_eq!(faces.drain_commands(shell_face::SHELL), ["tray_toggle"]);
 
         press(&mut faces, shell_face::SHELL, &bar, "12:08", MouseButton::Left);

@@ -3089,6 +3089,9 @@ fn layout_view_group<M: Clone + std::fmt::Debug>(
     }
     // PLAN-679 Phase 2ï¼max_width é³å¶ï¼max-w-md å¡çæ¶çªï¼ã
     let avail_w = group_style
+        .fixed_w()
+        .map_or(avail_w, |fw| avail_w.min(fw));
+    let avail_w = group_style
         .box_layout
         .max_width
         .map_or(avail_w, |mw| avail_w.min(mw));
