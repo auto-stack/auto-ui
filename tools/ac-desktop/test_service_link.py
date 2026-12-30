@@ -60,13 +60,28 @@ class Services(unittest.TestCase):
 
     def test_only_contract_routes_are_exposed(self):
         result = link.routes(self.verify(), self.api)
-        self.assertIn('crate::service_runtime::invoke(0,', result)
-        self.assertIn('deny_unknown_fields', result)
+        self.assertIn('call_route(0, post_args(query, payload, &[("text", Param::Str), ("count", Param::Int)])?', result)
+        self.assertIn('crate::service_runtime::invoke(id, args)', result)
+        self.assertIn('unknown API parameter', result)
         self.assertNotIn('api_impl', result)
         with self.assertRaises(ValueError):
             link.routes(self.meta, self.api + self.api)
         with self.assertRaises(ValueError):
             link.routes(self.meta, self.api.replace('count int', 'n int'))
+
+    def test_post_routes_share_one_strict_decoder(self):
+        api = self.api + self.api.replace("save", "other")
+        self.meta['functions']['api.other'] = [1, ["text", "count"]]
+        src = link.routes(self.verify(), api)
+        self.assertEqual(src.count("fn post_args("), 1)
+        self.assertEqual(src.count("fn call_route("), 1)
+        self.assertEqual(src.count("crate::service_runtime::invoke("), 1)
+        self.assertIn('(3, "/api/other") => call_route(1, post_args(', src)
+        with self.assertRaisesRegex(ValueError, "unsupported POST field"):
+            link.routes(self.meta, self.api.replace("text str", "text bytes"))
+        self.meta['functions']['api.save'] = [0, ["text", "text"]]
+        with self.assertRaisesRegex(ValueError, "invalid API signature"):
+            link.routes(self.meta, self.api.replace("count int", "text int"))
 
     def test_unknown_abi_and_mismatched_arity(self):
         for calls in ({"bad.op": [1]}, {"op.Add": [3]}, {"op.set": []}):
