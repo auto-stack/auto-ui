@@ -1,18 +1,24 @@
 """Explicit Windows input test for the original AutoUI counter.
 
-Run scripts/test_aace_click.py --aav AAV --host HOST --out NEW_DIR --live-input
-on an unlocked desktop with Pillow installed. The test moves the pointer.
+Run scripts/test_aace_click.py --out NEW_DIR --live-input with either
+--aav AAV --host HOST or --native EXE on an unlocked desktop with Pillow
+installed. Use --widgets instead of --live-input for widget presses without cursor movement.
 """
 import argparse
 import ctypes
 from ctypes import wintypes
 from hashlib import sha256
 import json
+import http.client
+import re
+import socket
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
+
+from aace_ui_package import official_themes
 
 UI = Path(__file__).resolve().parents[1]
 SOURCE = UI / "examples/ui/002-counter/src/front/app.at"
@@ -20,9 +26,6 @@ SOURCE = UI / "examples/ui/002-counter/src/front/app.at"
 POINTS = {"+": (173, 76), "-": (95, 76), "Reset": (134, 76),
           "Solarized": (123, 120), "Auto": (52, 120), "切换明暗": (205, 120)}
 KEYS = {"ArrowUp": (0x26, "Inc"), "ArrowDown": (0x28, "Dec"), "Home": (0x24, "Reset")}
-# Expected background tokens from packages/themes/themes.at.
-BACKGROUNDS = {("Auto", False): "ffffff", ("Auto", True): "09090b",
-               ("Solarized", False): "fdf6e3", ("Solarized", True): "002b36"}
 STEPS = [
     (None, 0, "Auto", False),
     ("+", 1, "Auto", False), ("+", 2, "Auto", False), ("-", 1, "Auto", False),
@@ -47,14 +50,54 @@ def wait_for(proc, read, label, seconds=5):
             result = read()
             if result is not None:
                 return result
-        except (FileNotFoundError, json.JSONDecodeError, IndexError):
+        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError, IndexError):
             pass  # The driver can be in the middle of appending a record.
-        time.sleep(0.05)
+        time.sleep(0.015)
     raise RuntimeError(f"timeout waiting for {label}")
 
 
+class WidgetActions:
+    """Address actual visible buttons via the runtime's loopback test API."""
+    def __init__(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.actions = []
+        self.buttons = {}
+
+    def call(self, method, **kwargs):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.5)
+        try:
+            payload = dict(jsonrpc="2.0", method="tools/call", id=1,
+                           params=dict(name=method, arguments=kwargs))
+            conn.request("POST", "/mcp", json.dumps(payload), {"Content-Type": "application/json"})
+            reply = json.load(conn.getresponse())
+        finally:
+            conn.close()
+        require("result" in reply, str(reply))
+        result = reply["result"]
+        text = result["content"][0]["text"]
+        require(not result.get("isError"), text)
+        return text
+
+    def click(self, action):
+        if not self.buttons:
+            # Both demo views are static. Resolve button identities once from
+            # the displayed window, then check every response and repaint.
+            snapshot = self.call("autoui_snapshot")
+            buttons = re.findall(r'button #(vnode_[0-9]+) "([^"]+)"', snapshot)
+            require(len(buttons) == 6 and {name for _, name in buttons} == set(POINTS),
+                    "unexpected live widget tree")
+            self.buttons = {name: ident for ident, name in buttons}
+        ident = self.buttons[action]
+        response = self.call("autoui_action", element_id=ident, action="press")
+        require("status: ok" in response, response)
+        self.actions.append(dict(label=action, id=ident, response=response))
+
+
 class Window:
-    def __init__(self, proc, launched):
+    def __init__(self, proc, launched, activate=True):
+        self.actions = None
         self.pid = launched["pid"]
         self.api = api = ctypes.WinDLL("user32", use_last_error=True)
         api.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -67,6 +110,22 @@ class Window:
         self.hwnd = wait_for(proc, lambda: capture_window.find_hwnd(self.pid, 0.1),
                              "visible AutoUI window")
         self.check()
+        def ready():
+            r = wintypes.RECT()
+            if api.GetClientRect(self.hwnd, ctypes.byref(r)) and r.right >= 360 and r.bottom >= 210:
+                return True
+        wait_for(proc, ready, "initial window resize", 1.5)
+        # The initial paint can finish before Windows grants input focus.
+        # A test may activate its own new window, never click through another.
+        if activate and api.GetForegroundWindow() != self.hwnd:
+            api.SetForegroundWindow(self.hwnd)
+            try:
+                wait_for(proc, lambda: True if api.GetForegroundWindow() == self.hwnd else None,
+                         "AutoUI focus", 1.5)
+            except RuntimeError:
+                self.check()
+                api.PostMessageW(self.hwnd, 0x10, 0, 0)
+                raise
         rect = wintypes.RECT()
         require(api.GetClientRect(self.hwnd, ctypes.byref(rect)), "no client bounds")
         self.size = rect.right, rect.bottom
@@ -82,7 +141,10 @@ class Window:
     def input(self, action, seq):
         self.check()
         api, hwnd = self.api, self.hwnd
-        require(api.GetForegroundWindow() == hwnd, "test window lost focus")
+        if self.actions and action not in KEYS:
+            return self.actions.click(action)
+        if not self.actions:
+            require(api.GetForegroundWindow() == hwnd, "test window lost focus")
         if action in KEYS:
             vk, _ = KEYS[action]
             param = 1 | (api.MapVirtualKeyW(vk, 0) << 16) | (1 << 24)
@@ -102,7 +164,7 @@ class Window:
         else:
             old, _ = self.saved
         try:
-            time.sleep(0.10)
+            time.sleep(0.05)
             self.check()
             require(api.GetCursorPos(ctypes.byref(cur)) and (cur.x, cur.y) == (pos.x, pos.y)
                     and api.WindowFromPoint(cur) == hwnd and api.GetForegroundWindow() == hwnd,
@@ -112,18 +174,18 @@ class Window:
                 time.sleep(0.05)
             finally:
                 api.mouse_event(4, 0, 0, 0, 0)
-            time.sleep(0.21)
+            time.sleep(0.09)
         finally:
             if seq != 1 and api.GetCursorPos(ctypes.byref(cur)) and (cur.x, cur.y) == (pos.x, pos.y):
                 api.SetCursorPos(old.x, old.y)
 
-    def capture_frame(self, palette, previous):
+    def capture_frame(self, background, previous):
         self.check()
         ok, image = self.capture(self.hwnd, *self.size)
         if not ok:
             return None
         color = image.getpixel((image.width - 5, image.height - 5))
-        expected = bytes.fromhex(BACKGROUNDS[palette])
+        expected = bytes.fromhex(background.removeprefix("#"))
         if max(abs(a - b) for a, b in zip(color, expected)) > 2:
             return None
         # Only the counter text is inside this band. Verify pixel changes and
@@ -135,13 +197,13 @@ class Window:
         return None
 
 
-def verify(proc, window, out):
+def verify(proc, window, out, backgrounds):
     trace = out / "frames.jsonl"
     results, hashes, previous = [], {}, None
     for seq, (action, count, theme, dark) in enumerate(STEPS):
         if action:
-            if action == "+":
-                time.sleep(0.32)
+            if seq == 2:
+                time.sleep(0.30)
             window.input(action, seq)
         frame = wait_for(proc, lambda: json.loads(trace.read_bytes().splitlines()[seq]),
                          f"frame {seq} after {action}")
@@ -161,7 +223,8 @@ def verify(proc, window, out):
                 and frame["model"] == {"count": count, "theme_name": theme, "dark_mode": dark}
                 and frame["theme"] == theme and frame["dark"] is dark,
                 f"unexpected frame {seq} after {action}: {frame}")
-        image, digest = wait_for(proc, lambda: window.capture_frame((theme, dark), previous),
+        background = backgrounds[theme]["dark" if dark else "light"]
+        image, digest = wait_for(proc, lambda: window.capture_frame(background, previous),
                                  f"updated screenshot {seq}")
         path = out / f"{seq:02d}.png"
         image.save(path)
@@ -175,21 +238,42 @@ def verify(proc, window, out):
     return results
 
 
+def command(args, out):
+    if args.native:
+        return [args.native, "--evidence", out / "window.json", "--hold-ms", "0"]
+    return [sys.executable, "-X", "utf8", "-B", UI / "scripts/aace_hello.py",
+            "--lang", args.lang, "--source", args.source, "--aav", args.aav,
+            "--host", args.host, "--out", out, "--hold-ms", "0"]
+
+
 def run(args):
-    out = args.out
+    out = args.out.resolve()
     require(not out.exists(), f"use a new directory for --out: {out}")
-    cmd = [sys.executable, "-X", "utf8", "-B", UI / "scripts/aace_hello.py",
-           "--lang", args.lang, "--source", args.source, "--aav", args.aav,
-           "--host", args.host, "--out", out, "--hold-ms", "0"]
+    package = official_themes()
+    cmd = command(args, out)
+    if args.native:
+        out.mkdir(parents=True)
     env = dict(os.environ, ICED_BACKEND="tiny-skia", AUTO_VM_WINDOW="360x210")
     env.pop("AUTOUI_MCP_PORT", None)
+    actions = WidgetActions() if args.widgets else None
+    if actions:
+        env["AUTOUI_MCP_PORT"] = str(actions.port)
     window = None
-    with subprocess.Popen(cmd, env=env) as proc:
+    if args.native:
+        from aace_isolated import isolated
+        session = isolated(cmd, out, {k: env[k] for k in ("ICED_BACKEND", "AUTO_VM_WINDOW", "AUTOUI_MCP_PORT")
+                                      if k in env})
+    else:
+        session = subprocess.Popen(cmd, env=env)
+    with session as proc:
         try:
             launch = wait_for(proc, lambda: json.loads((out / "launched.json").read_bytes()),
                               "driver launch record", 25)
-            window = Window(proc, launch)
-            steps = verify(proc, window, out)
+            if args.native:
+                require(launch["pid"] == proc.pid, "native window must belong to launched EXE")
+            window = Window(proc, launch, activate=not actions)
+            window.actions = actions
+            steps = verify(proc, window, out, package["backgrounds"])
         finally:
             if window and hasattr(window, "saved"):
                 old, pos = window.saved
@@ -203,7 +287,7 @@ def run(args):
                 except RuntimeError:
                     pass
             try:
-                proc.wait(timeout=8)
+                proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
@@ -212,25 +296,34 @@ def run(args):
     require(receipt["pid"] == window.pid and receipt["seq"] == len(steps) - 1
             and receipt["events"] == [step["event"] for step in steps[1:]]
             and not receipt["errors"], "unexpected final window receipt")
-    report = dict(pid=window.pid, client=window.size, steps=steps)
+    report = dict(widget_actions=actions.actions if actions else [], pid=window.pid, client=window.size, steps=steps,
+                  mode="native" if args.native else "aav", argv=list(map(str, cmd)),
+                  theme_identity=package["identity_digest"])
     (out / "clicks.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                                     encoding="utf-8")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live-input", action="store_true",
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--widgets", action="store_true", help="click rendered widgets without moving the mouse")
+    action.add_argument("--live-input", action="store_true",
                         help="allow cursor movement and clicks in the test window")
     parser.add_argument("--lang", type=Path, default=UI.parent / "auto-lang")
     parser.add_argument("--source", type=Path, default=SOURCE)
-    for arg in ("aav", "host", "out"):
-        parser.add_argument("--" + arg, type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--aav", type=Path)
+    mode.add_argument("--native", type=lambda s: Path(s).resolve())
+    parser.add_argument("--host", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    if not args.live_input or sys.platform != "win32":
-        parser.error("requires Windows and explicit --live-input")
+    if bool(args.host) != bool(args.aav):
+        parser.error("use --aav with --host, or --native alone")
+    if sys.platform != "win32":
+        parser.error("requires Windows")
     try:
         run(args)
-    except (RuntimeError, OSError, ValueError, ImportError) as exc:
+    except (RuntimeError, OSError, ValueError, KeyError, ImportError) as exc:
         parser.exit(1, f"Counter test failed: {exc}\n")
 
 

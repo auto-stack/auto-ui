@@ -18,6 +18,18 @@ NODE = UI / "examples/ui/ace-node-counter/src/front/app.at"
 CONFIG = None
 
 
+def theme_dependency(directory):
+    package = UI / "packages/themes"
+    try:
+        path = Path(os.path.relpath(package, directory))
+    except ValueError:
+        path = package  # Drive roots differ on Windows.
+    (directory / "pac.at").write_text(
+        'name: "theme-probe"\nversion: "0.1.0"\n'
+        f'dep themes {{ path: {json.dumps(path.as_posix(), ensure_ascii=False)} }}\n',
+        encoding="utf-8")
+
+
 def text_values(node):
     if node["kind"] == "text":
         yield node["text"]
@@ -112,6 +124,7 @@ class Hello(unittest.TestCase):
         })
 
     def test_theme(self):
+        theme_dependency(self.case)
         source = DEMO.read_text(encoding="utf-8").replace('"Auto"', '"Solarized"')
         frame = self.invoke(source.replace("= false", "= true"), "Hello, World!",
                             model=dict(theme_name="Solarized", dark_mode=True))
@@ -192,6 +205,7 @@ class Hello(unittest.TestCase):
     def test_session_transaction(self):
         # Vary the actual source in a scratch file, including the identifier,
         # initial value, increment and UTF-8 template. The original is read-only.
+        theme_dependency(self.case)
         raw = (COUNTER.read_bytes().replace(b"count", b"total")
                .replace(b"total int = 0", b"total int = 7")
                .replace(b" += 1", b" += 3").replace(b"Counter: ", "合计 ".encode()))
@@ -268,12 +282,18 @@ class Hello(unittest.TestCase):
                     reject="expected one age-view-item")
 
     def test_unknown_property(self):
+        theme_dependency(self.case)
         source = DEMO.read_text(encoding="utf-8").replace("selectable: true", "unexpected: true")
         self.invoke(source, reject="unsupported text property")
 
     def test_undeclared_theme(self):
+        theme_dependency(self.case)
         source = DEMO.read_text(encoding="utf-8").replace('"Auto"', '"Absent"')
         self.invoke(source, reject="undeclared theme")
+
+    def test_missing_theme_dependency(self):
+        (self.case / "pac.at").write_text('name: "missing-dep"\n', encoding="utf-8")
+        self.invoke(DEMO.read_text(encoding="utf-8"), reject="requires a pac.at theme dependency")
 
     def test_bad_parse(self):
         self.invoke('node App { view { text "missing } }', reject="parser diagnostics")
