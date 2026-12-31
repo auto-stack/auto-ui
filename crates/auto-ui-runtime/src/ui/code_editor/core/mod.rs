@@ -462,7 +462,7 @@ pub struct CodeEditorCore {
     /// the widget consumes this flag on its next `update` and republishes
     /// on_change/on_cursor. Without it, model bindings (e.g. 041's
     /// `.src_main`) go stale and a subsequent Save persists pre-edit text.
-    external_dirty: std::sync::atomic::AtomicBool,
+    external_dirty: std::sync::atomic::AtomicU8,
     /// LRU stamp for registry sweeping (§5.4 auto-dispose).
     last_used: AtomicU64,
     /// Cached gutter width for `digits` columns.
@@ -708,7 +708,7 @@ impl CodeEditorCore {
             delta_queue: Mutex::new(Vec::new()),
             doc: Mutex::new(rope::Rope::new()),
             paged: Mutex::new(None),
-            external_dirty: std::sync::atomic::AtomicBool::new(false),
+            external_dirty: std::sync::atomic::AtomicU8::new(0),
             last_used: AtomicU64::new(0),
             gutter_width_cache: Mutex::new((0, 0.0)),
             folds: Mutex::new(BTreeSet::new()),
@@ -1237,12 +1237,24 @@ impl CodeEditorCore {
     /// The iced widget consumes this on its next `update` and republishes
     /// on_change/on_cursor so model bindings resync.
     pub fn mark_external_dirty(&self) {
-        self.external_dirty.store(true, Ordering::Release);
+        self.external_dirty.store(EXTERNAL_TEXT, Ordering::Release);
     }
 
-    /// Consume the external-dirty flag (see `mark_external_dirty`).
+    /// Like [`Self::mark_external_dirty`], for a native op that only moved
+    /// the caret or selection: the widget republishes on_cursor alone, so a
+    /// view option change or a selection never reports a text change.
+    pub fn mark_external_cursor(&self) {
+        self.external_dirty.fetch_max(EXTERNAL_CURSOR, Ordering::AcqRel);
+    }
+
+    /// Consume the external-dirty flag: `true` when the text changed.
     pub fn take_external_dirty(&self) -> bool {
-        self.external_dirty.swap(false, Ordering::AcqRel)
+        self.take_external_change() == EXTERNAL_TEXT
+    }
+
+    /// Consume the external-dirty flag (0 none, 1 cursor only, 2 text).
+    pub fn take_external_change(&self) -> u8 {
+        self.external_dirty.swap(0, Ordering::AcqRel)
     }
 
     /// (line_0based, char_col, selection_bytes)
@@ -3318,6 +3330,10 @@ impl CodeEditorCore {
 // Global keyed storage (TEXTAREA_CONTENTS pattern, §1.3 / §5.4)
 // ---------------------------------------------------------------------------
 
+/// `external_dirty` values: 0 none, 1 cursor-only native op, 2 text changed.
+pub(crate) const EXTERNAL_CURSOR: u8 = 1;
+pub(crate) const EXTERNAL_TEXT: u8 = 2;
+
 lazy_static::lazy_static! {
     /// Global editor registry. PLAN-034: entries are `Arc` so explicitly
     /// closed managed documents can actually be released (no leaked
@@ -3648,6 +3664,19 @@ pub fn code_editor_caret_offset_y(key: &str) -> Option<f32> {
 /// PLAN-629 T-03: drain pending follow-scroll requests from ALL editors —
 /// (key, content-space target offset) pairs; the session funnel turns them
 /// into `operation::scroll_to` tasks targeting `editor-scroll-<key>`.
+
+/// Drain outstanding host scroll requests using the mounted widget IDs.
+pub fn drain_caret_follows() -> Vec<(String, f32)> {
+    let map = CODE_EDITORS.lock().unwrap();
+    let mut out = Vec::new();
+    for (storage_k, core) in map.iter() {
+        if let Some(y) = core.take_caret_follow() {
+            let raw_key = storage_k.strip_prefix("__code_editor_").unwrap_or(storage_k);
+            out.push((editor_scroll_handle(raw_key), y));
+        }
+    }
+    out
+}
 
 /// Read the cursor position of an editor: (line 0-based, char column,
 /// selection length in bytes).

@@ -304,9 +304,12 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for CodeEditor<'_, M> {
         // event flow — republish on_change/on_cursor here so model bindings
         // (.src_main etc.) resync. Without this, a menu Cut followed by a
         // Save persists the pre-cut text (041 reads .src_main on save).
-        if self.core.take_external_dirty() {
-            if let Some(f) = &self.on_change {
-                shell.publish(f());
+        let external = self.core.take_external_change();
+        if external != 0 {
+            if external == crate::ui::code_editor::core::EXTERNAL_TEXT {
+                if let Some(f) = &self.on_change {
+                    shell.publish(f());
+                }
             }
             if let Some(f) = &self.on_cursor {
                 shell.publish(f());
