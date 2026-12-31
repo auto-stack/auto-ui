@@ -296,11 +296,15 @@ def resolve_store(root, entry):
     changed_sub = True
     while changed_sub:
         changed_sub = False
-        for mod in list(modules.values()):
-            for target in mod["imports"]:
-                if target in subdir_files and target not in modules:
-                    modules[target] = _module(subdir_files[target])
+        for mod_key, mod in list(modules.items()):
+            prefix = mod_key.rsplit(".", 1)[0] + "." if "." in mod_key and not mod_key.startswith("back.") else ""
+            for target in list(mod["imports"]):
+                qualified = prefix + target if prefix and (prefix + target) in subdir_files else target
+                if qualified in subdir_files and qualified not in modules:
+                    modules[qualified] = _module(subdir_files[qualified])
                     changed_sub = True
+                if qualified != target and qualified in subdir_files:
+                    mod["imports"][qualified] = mod["imports"].pop(target)
     check(entry.stem in modules, "missing Store entry")
     routes = modules[entry.stem]["routes"]
     pages = root / "src/front/pages"
@@ -377,7 +381,7 @@ def resolve_store(root, entry):
     theme_names = []
     for key, module in modules.items():
         for target, names in module["imports"].items():
-            if target == 'auto.json' and not names:
+            if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file', 'auto.image', 'auto.path', 'auto.process'):
                 continue
             if target == 'themes.themes':
                 theme_names.extend(names)

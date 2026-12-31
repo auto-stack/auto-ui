@@ -29,7 +29,8 @@ def params(tokens):
     while r.peek():
         key = r.name()
         r.accept(":")
-        result.append((key, r.typename()))
+        ty = "Val" if r.peek() in ("", ",") else r.typename()
+        result.append((key, ty))
         r.accept(",")
     return result
 
@@ -149,6 +150,7 @@ class Program:
         self.types, self.module_types, self.fields, self.defaults = {}, {}, {}, {}
         self.views, self.widgets, self.recipes, self.fragments = {}, {}, {}, {}
         self.callbacks, self.services, self.design, self.constants = {}, {}, {}, []
+        self.file_bindings, self.storage_bindings, self.key_bindings = {}, [], []
         self.initial = {}
         self.input_fields, self.computed, self.outputs, self.props, self.watches = {}, {}, {}, {}, {}
         self.symbols = {}
@@ -313,9 +315,10 @@ class Program:
             if view_name and not include_named:
                 continue
             types = self.types_for(parent)
-            # Track enclosing `for <var> in <iter> { ... }` scopes by brace depth.
+            # Track enclosing `for <var> in <iter> { ... }` and `if <cond> { ... }` scopes by brace depth.
             depth = 0
             loop_scopes = []
+            cond_scopes = []
             i = 0
             while i < len(body):
                 tok = body[i].text
@@ -323,16 +326,22 @@ class Program:
                     var_name = body[i + 1].text
                     r_iter = Reader(body[i + 3:])
                     iter_expr = expression(r_iter, types)
-                    # Find opening brace of loop body.
                     j = i + 3 + r_iter.at
                     while j < len(body) and body[j].text != "{":
                         j += 1
                     if j < len(body):
                         loop_scopes.append((depth + 1, var_name, iter_expr))
+                elif tok == "if" and (i == 0 or body[i - 1].text != "else"):
+                    r_cond = Reader(body[i + 1:])
+                    cond_expr = expression(r_cond, types)
+                    j = i + 1 + r_cond.at
+                    if j < len(body) and body[j].text == "{":
+                        cond_scopes.append((depth + 1, cond_expr))
                 elif tok == "{":
                     depth += 1
                 elif tok == "}":
                     loop_scopes = [s for s in loop_scopes if s[0] < depth]
+                    cond_scopes = [s for s in cond_scopes if s[0] < depth]
                     depth -= 1
                 paren = self._matches_widget_tag(body, i, key)
                 if paren is not None:
@@ -342,7 +351,10 @@ class Program:
                                       ("binary", ">", ("call", ("member", iexpr, "len"), []), ("lit", 0)),
                                       ("index", iexpr, ("lit", 0)),
                                       ("lit", ""))
-                    owners.append((parent, Reader(Reader(body[paren:]).block("(")), env))
+                    mounted = None
+                    for _, cexpr in cond_scopes:
+                        mounted = cexpr if mounted is None else ("binary", "&&", mounted, cexpr)
+                    owners.append((parent, Reader(Reader(body[paren:]).block("(")), env, mounted))
                 i += 1
         return owners
 
@@ -351,7 +363,7 @@ class Program:
         if not owners:
             owners = self._find_widget_owners(key, include_named=True)
         check(len(owners) == 1, f"expected one instance of {key}")
-        parent, r, env = owners[0]
+        parent, r, env, mounted = owners[0]
         outputs = self.outputs[module]
         while r.peek():
             name = r.name()
@@ -359,7 +371,11 @@ class Program:
             expr = expression(r, self.types_for(parent))
             if env:
                 expr = self._subst_id(expr, env)
-            if name in self.props[module]:
+            if name == "key":
+                pass
+            elif name in self.props[module]:
+                if name == "open" and mounted is not None:
+                    expr = ("binary", "&&", mounted, expr)
                 self.input_fields[self.name(module, name)] = (parent, expr)
             else:
                 target = expr
@@ -554,11 +570,23 @@ class Program:
         if 'bind' in blocks:
             s = Reader(blocks["bind"])
             while s.peek():
-                service = json.loads(s.take())
-                check(service.startswith("service:"), f"unsupported binding {service}")
+                binding = json.loads(s.take())
                 s.take("->")
                 s.take(".")
-                self.services[service.split(":", 1)[1]] = s.name()
+                handler = s.name()
+                if binding.startswith("service:"):
+                    self.services[binding.split(":", 1)[1]] = handler
+                elif binding in ("file:list", "file:root", "file:mutate", "file:open"):
+                    self.file_bindings[binding] = (module, handler)
+                elif binding.startswith("storage:"):
+                    parts = binding.split(":", 2)
+                    check(len(parts) == 3, f"invalid storage binding {binding}")
+                    self.storage_bindings.append((parts[1], parts[2], module, handler))
+                elif binding.startswith("widget:"):
+                    pass
+                else:
+                    self.key_bindings.append((binding, module, handler))
+                s.accept(",")
         s = Reader(blocks.get('model', []))
         while s.peek():
             s.accept("var")
@@ -590,7 +618,11 @@ class Program:
         while s.peek():
             name = s.name()
             s.take('=>')
-            self.computed[module, name] = s.line()
+            expr_tokens = list(s.line())
+            while s.peek() and (expr_tokens[-1].text in ("&&", "||", "+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "??")
+                                or s.peek() == "else"):
+                expr_tokens.extend(s.line())
+            self.computed[module, name] = expr_tokens
         s = Reader(blocks.get('msg', []))
         self.outputs[module] = {}
         declared = {}
@@ -869,7 +901,7 @@ class Lower:
             return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
         if ref[0] == "member" and ref[2] in ("as", "to") and len(node[2]) == 1 and node[2][0][0] == "id":
             target_ty = node[2][0][1]
-            cast_op = {"int": 43, "float": 63, "str": 39, "Str": 39}.get(target_ty)
+            cast_op = {"int": 43, "i64": 43, "u64": 43, "float": 63, "str": 39, "Str": 39}.get(target_ty)
             check(cast_op is not None, f"unsupported cast {target_ty}")
             return api(cast_op, self.value(ref[1]))
         args = [self.value(v) for v in node[2]]
@@ -910,10 +942,13 @@ class Lower:
                 return api({"floor": 49, "cos": 59, "sin": 60}[key], *args)
             elif owner == ("id", "math") and key == "atan2" and len(args) == 2:
                 return api(61, *args)
-            elif owner == ("id", "json") and len(args) == 1:
-                if key == "to_value":
+            elif owner == ("id", "json"):
+                if key == "to_value" and len(args) == 1:
                     return args[0]
-                return api({"parse":17, "stringify":18}[key], *args)
+                if key == "has_key" and len(args) == 2:
+                    return api(71, *args)
+                check(len(args) == 1 and key in ("parse", "stringify"), f"unsupported json.{key}")
+                return api({"parse": 17, "stringify": 18}[key], *args)
             elif owner[0] == "id" and "back." + owner[1] in imports:
                 module = "back." + owner[1]
             elif key == "find" and len(args) in (1, 2):

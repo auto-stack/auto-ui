@@ -494,6 +494,87 @@ class DatabaseWindow(TimerWindow):
     tick = "data_table_view_Tick"
 
 
+class LauncherWindow(TimerWindow):
+    tick = "command_palette_Tick"
+
+    def wait_state(self, predicate, message, timeout=3.5):
+        end = time.monotonic() + min(timeout, self.remaining())
+        while time.monotonic() < end:
+            self.remaining()
+            rows = self.trace.read_bytes().split(b"\n")[:-1] if self.trace.exists() else []
+            while len(rows) > len(self.steps):
+                nxt = json.loads(rows[len(self.steps)])
+                if nxt["event"] != self.tick:
+                    break
+                DemoWindow.verify(self, nxt["event"], nxt["arg"])
+                if predicate(self.last):
+                    return self.last
+            if self.last and predicate(self.last):
+                return self.last
+            time.sleep(0.02)
+        raise AssertionError(message)
+
+
+def launcher(ui):
+    ui.verify("Init", visible="0", mode="palette", cat="all")
+    check(len(ui.last["ranked"]) == 12 and len(ui.last["gridrows"]) == 12, "expected 12 apps")
+    ui.capture("closed", "Open launcher")
+    press(ui, r"Open launcher", "Open", visible="1", mode="palette")
+    st = ui.wait_state(
+        lambda s: s.get("command_palette_phase") == "editing"
+        and len(s.get("command_palette_rows", [])) == 12,
+        "CommandPalette did not settle into 12 rows",
+    )
+    ui.capture("palette", "Launcher", "Calculator", "Grid view")
+    # Category filter rendered inside CommandPalette slot.
+    ui.button("media", "PickCat", "media", cat="media")
+    st = ui.wait_state(
+        lambda s: len(s.get("command_palette_rows", [])) == 1
+        and s["command_palette_rows"][0]["label"] == "Music",
+        "media category did not filter palette to Music",
+    )
+    ui.button("all", "PickCat", "all", cat="all")
+    ui.wait_state(lambda s: len(s.get("command_palette_rows", [])) == 12, "all category did not restore 12 rows")
+    # Search inside CommandPalette input.
+    binding = ui.last["command_palette_binding"]
+    el, _ = ui.inputs()["Search apps…"]
+    ui.call("action", element_id=el, action="type_text", value="calc")
+    ui.verify("command_palette_Edit", [binding, "calc"], q="calc")
+    ui.wait_state(
+        lambda s: len(s.get("command_palette_rows", [])) == 1
+        and s["command_palette_rows"][0]["label"] == "Calculator",
+        "calc query did not filter to Calculator",
+    )
+    # Invoke in standalone mode -> palette receives rejected feedback cleanly.
+    epoch = ui.last["command_palette_result_epoch"]
+    press(ui, r"^Calculator$", "command_palette_Invoke", [binding, epoch, "011-calculator"])
+    ui.wait_state(
+        lambda s: "AutoOS desktop" in s.get("command_palette_rejection", ""),
+        "standalone palette invoke did not surface rejection feedback",
+    )
+    ui.capture("palette-search", "Calculator", "AutoOS desktop")
+    # Switch to Grid view and launch Calculator (persists recent to storage).
+    ui.button("Grid view", "ShowGrid", mode="grid")
+    ui.capture("grid", "All apps", "1 / 12 apps", "Auto Edit")
+    press(ui, r"^Calculator$", "Launch", "011-calculator", last="011-calculator", visible="0")
+    check(ui.last["recent"][0] == "011-calculator", "recent list did not record launch")
+    ui.capture("launched", "Last launched: 011-calculator")
+
+
+def launcher_reopened(ui):
+    ui.verify("Init", visible="0", mode="palette")
+    check(ui.last["recent"] and ui.last["recent"][0] == "011-calculator",
+          f"recent did not persist: {ui.last['recent']}")
+    press(ui, r"Open launcher", "Open", visible="1", mode="palette")
+    ui.wait_state(
+        lambda s: len(s.get("command_palette_rows", [])) == 12
+        and s["command_palette_rows"][0]["heading"] == "Recent"
+        and s["command_palette_rows"][0]["label"] == "Calculator",
+        "reopened launcher did not surface Calculator under Recent",
+    )
+    ui.capture("restored", "Recent", "Calculator")
+
+
 def database(ui):
     ui.verify("Init", activeTab="data", activeTable="customers", filteredCount=15,
               page=1, pageSize=10, showingText="Showing 1 - 10 of 15 rows")
@@ -684,12 +765,13 @@ def video_reopened(ui):
 
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
-           "023": realworld_reopened, "025": sys_monitor_reopened}
+           "023": realworld_reopened, "025": sys_monitor_reopened, "028": launcher_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
-         "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database}
+         "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
+         "028": launcher}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
-           "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow}
+           "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow, "028": LauncherWindow}
 
 
 def main():

@@ -104,7 +104,9 @@ def bindings(p, groups, backend):
         types = p.types_for(mod)
         if ty in types:
             return " && ".join(valid(t, f'&({var})["{k}"]', mod) for k, t in types[ty].items())
-        return dict(str=f'({var}).is_string()', Str=f'({var}).is_string()', int=f'integer({var}).is_some()',
+        return dict(str=f'({var}).is_string()', Str=f'({var}).is_string()',
+                    int=f'integer({var}).is_some()', i64=f'({var}).as_i64().is_some()',
+                    u64=f'({var}).as_u64().is_some()',
                     float=f'({var}).is_number()', bool=f'({var}).is_boolean()')[ty]
 
     for key, (ty, _) in p.fields.items():

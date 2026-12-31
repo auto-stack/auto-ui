@@ -429,6 +429,10 @@ impl Arena {
                 let arr = self.items.get_mut(x as usize)?.as_array_mut()?;
                 arr.pop().unwrap_or(V::Null)
             }
+            71 => {
+                let key = self.get(y)?.as_str()?;
+                V::Bool(self.get(x)?.as_object().is_some_and(|m| m.contains_key(key)))
+            }
             _ => return None,
         };
         Some(self.put(value))

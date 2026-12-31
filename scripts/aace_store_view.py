@@ -28,6 +28,7 @@ class Layout:
         self.has_video = False
         self.sensitive_fields = []
         self.sensitive_messages = []
+        self.slot_stack = []
         for (mod, name), tokens in p.recipes.items():
             check(len(tokens) == 1 and tokens[0].text.startswith('"'), f"invalid style {name}")
             self.styles[mod, name] = tokens[0].text
@@ -384,9 +385,15 @@ class Layout:
             if mod not in self.p.props:
                 args = {k for k in props if self.p.name(mod,k) not in self.p.input_fields}
                 check(args == self.p.callbacks[mod].keys(), f"unexpected widget arguments {kind}")
-            if r.peek() == "{":
-                check(not r.block(), f"unexpected children of {kind}")
-            return self.inline(mod, self.p.views[mod,""], {})
+            slot_tokens = r.block() if r.peek() == "{" else []
+            if slot_tokens:
+                slot_expr = self.group(slot_tokens, "col", '"w-full"')
+                self.slot_stack.append(slot_expr)
+            else:
+                self.slot_stack.append('View::Empty')
+            result = self.inline(mod, self.p.views[mod,""], {})
+            self.slot_stack.pop()
+            return result
         if kind in self.p.fragments:
             mod, params, tokens = self.p.fragments[kind]
             check({name for name,ty in params} == set(props), f"wrong view arguments {kind}")
@@ -397,7 +404,7 @@ class Layout:
             return self.inline(mod, tokens, scope, width="w-auto")
 
         label = None
-        if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description')
+        if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description', 'dialog-title', 'dialog-description')
                 or (kind in ('button', 'alert-dialog-cancel', 'alert-dialog-action')
                     and r.peek() != '{' and not props)):
             if kind == 'text' and r.peek() == '{':
@@ -459,13 +466,22 @@ class Layout:
                 out = f'View::row().style({bstyle}).child(crate::display_text({self.string(btext)}, "text-xs")).build()'
             else:
                 out = self.group(nodes, "row", bstyle)
-        elif kind == "alert-dialog":
+        elif kind == "slot":
+            check(not nodes, "unexpected slot children")
+            out = self.slot_stack[-1] if self.slot_stack else "View::Empty"
+        elif kind in ("alert-dialog", "dialog"):
             open_expr = self.test(props.pop("open"))
+            if "onclose" in props:
+                self.action(props.pop("onclose"))
+            props.pop("closeOnOutside", None)
             inner = self.group(nodes, "col", '"w-full max-w-md rounded-lg border bg-card p-4 gap-3 shadow-lg"')
             out = f'if {open_expr} {{ {inner} }} else {{ View::Empty }}'
-        elif kind in ("alert-dialog-content", "alert-dialog-header", "alert-dialog-footer"):
-            container = "row" if kind == "alert-dialog-footer" else "col"
-            dcls = "w-full gap-2 justify-end" if kind == "alert-dialog-footer" else "w-full gap-2"
+        elif kind in ("alert-dialog-content", "alert-dialog-header", "alert-dialog-footer",
+                      "dialog-content", "dialog-header", "dialog-footer"):
+            props.pop("showCloseButton", None)
+            props.pop("portalToTheme", None)
+            container = "row" if kind.endswith("-footer") else "col"
+            dcls = "w-full gap-2 justify-end" if kind.endswith("-footer") else "w-full gap-2"
             out = self.group(nodes, container, f'&format!("{dcls} {{}}", {style})')
         elif kind in ("table", "table-header", "table-body", "table-row", "table-head", "table-cell"):
             props.pop("key", None)
@@ -737,7 +753,7 @@ class Layout:
             size = self.string(props.pop("size", ("lit",16)))
             out = f'store_icon({icon}, {size}, {style})'
             check(not nodes, "unexpected icon children")
-        elif kind in ("text", "h1", "h2", "alert-dialog-title", "alert-dialog-description") and "onclick" not in props:
+        elif kind in ("text", "h1", "h2", "alert-dialog-title", "alert-dialog-description", "dialog-title", "dialog-description") and "onclick" not in props:
             # Native selectable text draws glyphs only. Keep the selection
             # surface, but paint its background and padding on a content box.
             classes = json.loads(style).split() if style.startswith('"') else []

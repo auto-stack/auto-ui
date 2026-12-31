@@ -122,6 +122,18 @@ class StoreIndex(unittest.TestCase):
         self.assertIn("DataTableView", inv["controls"])
         self.assertIn("PaginationControl", inv["controls"])
 
+    def test_launcher_resolves_command_palette_and_slot(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("028-launcher")
+        self.assertEqual(set(index["modules"]), {"app", "command_palette", "palette_data", "palette_search"})
+        p = Program(index)
+        self.assertTrue(p.key_bindings)
+        component, inv = Layout(p).emit()
+        self.assertEqual(inv["controls"]["CommandPalette"], 1)
+        self.assertEqual(inv["controls"]["slot"], 1)
+        self.assertIn("Grid view", component)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):
