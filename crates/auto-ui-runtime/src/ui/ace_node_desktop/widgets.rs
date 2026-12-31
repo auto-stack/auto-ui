@@ -2359,6 +2359,25 @@ mod tests {
     use super::*;
     use ace_core::source::age_component::project_component_candidates;
 
+    // An authored id adds a selection scope without changing layout (PLAN-293).
+    fn scoped<'a>(view: &'a WidgetView, id: &str) -> &'a WidgetView {
+        let View::SelectionScope { instance_id, child } = view else {
+            panic!("expected selection scope for {id}");
+        };
+        assert_eq!(*instance_id, WidgetView::selection_instance_hash(id));
+        child.as_ref()
+    }
+
+    fn preview_card<'a>(roots: &'a [WidgetView], id: &str) -> &'a [WidgetView] {
+        let View::Container { child, .. } = scoped(&roots[0], id) else {
+            panic!("expected preview card container");
+        };
+        let View::Column { children, .. } = child.as_ref() else {
+            panic!("expected preview card contents");
+        };
+        children
+    }
+
     /// PLAN-132（AC-03）：未写样式的按钮取共用预设；variant 与 size 生效，裸按钮
     /// 保持 chromeless；没有处理器的按钮不再被当作 disabled。
     #[test]
@@ -2422,12 +2441,7 @@ widget Layout {
         let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
             panic!("expected preview view");
         };
-        let View::Container { child, .. } = &children[0] else {
-            panic!("expected preview card");
-        };
-        let View::Column { children, .. } = child.as_ref() else {
-            panic!("expected preview card contents");
-        };
+        let children = preview_card(&children, "layout");
         let View::Overlay { base, content, position } = &children[0] else {
             panic!("expected the close button to float");
         };
@@ -2780,12 +2794,7 @@ widget Preview {
         let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
             panic!("expected frame column");
         };
-        let View::Container { child, .. } = &children[0] else {
-            panic!("expected preview card container");
-        };
-        let View::Column { children: card, .. } = &**child else {
-            panic!("expected card column");
-        };
+        let card = preview_card(&children, "cb");
         let View::Row { children: boxes, .. } = &card[0] else {
             panic!("expected checkbox row");
         };
@@ -2796,14 +2805,14 @@ widget Preview {
             } => Some(action.clone()),
             _ => None,
         };
-        assert!(matches!(&boxes[0], View::Checkbox { is_checked: false, .. }));
-        assert!(matches!(&boxes[1], View::Checkbox { is_checked: true, .. }));
-        assert!(matches!(&boxes[2], View::Checkbox { is_checked: false, .. }));
+        assert!(matches!(scoped(&boxes[0], "terms1"), View::Checkbox { is_checked: false, .. }));
+        assert!(matches!(scoped(&boxes[1], "terms2"), View::Checkbox { is_checked: true, .. }));
+        assert!(matches!(scoped(&boxes[2], "terms3"), View::Checkbox { is_checked: false, .. }));
         assert!(
-            action_of(&boxes[2]).is_none(),
+            action_of(scoped(&boxes[2], "terms3")).is_none(),
             "disabled checkbox must not dispatch"
         );
-        let action = action_of(&boxes[0]).expect("enabled checkbox dispatches");
+        let action = action_of(scoped(&boxes[0], "terms1")).expect("enabled checkbox dispatches");
         let Action::Toggle { key, checked } = action else {
             panic!("expected a toggle action");
         };
@@ -2812,10 +2821,9 @@ widget Preview {
         let View::Column { children, .. } = view(1, 0, tree, &[], &[], &state) else {
             panic!("expected frame column after the toggle");
         };
-        let View::Container { child, .. } = &children[0] else { panic!("expected card") };
-        let View::Column { children: card, .. } = &**child else { panic!("expected card column") };
+        let card = preview_card(&children, "cb");
         let View::Row { children: boxes, .. } = &card[0] else { panic!("expected row") };
-        assert!(matches!(&boxes[0], View::Checkbox { is_checked: true, .. }));
+        assert!(matches!(scoped(&boxes[0], "terms1"), View::Checkbox { is_checked: true, .. }));
         assert_eq!(state.checks.get(&key), Some(&true));
         assert_eq!(state.focus, Some(key));
     }
@@ -2840,10 +2848,10 @@ widget Preview {
             let View::Column { children, .. } = view(1, 0, tree, &[], &[], state) else {
                 panic!("expected frame column");
             };
-            let View::Container { child, .. } = &children[0] else { panic!("expected card") };
-            let View::Column { children: card, .. } = &**child else { panic!("expected card column") };
+            let card = preview_card(&children, "toggles");
             let View::Row { children: controls, .. } = &card[0] else { panic!("expected row") };
-            controls.clone()
+            let [switch, toggle] = controls.as_slice() else { panic!("expected switch and toggle") };
+            vec![scoped(switch, "airplane").clone(), toggle.clone()]
         };
         let labels = |state: &State| {
             controls(state)
@@ -2898,8 +2906,7 @@ widget Preview {
             let View::Column { children, .. } = view(1, 0, tree, &[], &[], state) else {
                 panic!("expected frame column");
             };
-            let View::Container { child, .. } = &children[0] else { panic!("expected card") };
-            let View::Column { children: card, .. } = &**child else { panic!("expected card column") };
+            let card = preview_card(&children, "groups");
             let View::Column { children: inner, .. } = &card[0] else { panic!("expected inner column") };
             let View::Column { children: radios, .. } = &inner[0] else { panic!("expected radio column") };
             let View::Row { children: group, .. } = &inner[1] else { panic!("expected toggle group row") };
@@ -3207,8 +3214,7 @@ widget Preview {
             let View::Column { children, .. } = view(1, 0, tree, &[], &[], state) else {
                 panic!("expected frame column")
             };
-            let View::Container { child, .. } = &children[0] else { panic!("expected card") };
-            let View::Column { children: inner, .. } = &**child else { panic!("expected card column") };
+            let inner = preview_card(&children, "d");
             let mut texts = Vec::new();
             texts_of(inner, &mut texts);
             let labels = labels_of(inner);

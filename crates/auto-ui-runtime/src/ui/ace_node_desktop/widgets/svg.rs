@@ -152,6 +152,7 @@ fn text_count(items: &[ComponentViewItem]) -> usize {
 mod tests {
     use super::*;
     use crate::ui::ace_node_desktop::widgets::{view, State};
+    use crate::ui::ace_node_desktop::{mark_leaf_visibility, package_view};
     use crate::ui::ace_package_bridge::PackageStateEngine;
     use crate::ui::ace_route::package_candidates;
     use ace_core::source::age_h0::LegacyWidgetAlias;
@@ -204,10 +205,37 @@ node Diagram {
         engine
             .mount("instance", Vec::new())
             .expect("mount AV model");
-        let raster = |engine: &PackageStateEngine, active: &str, hidden: &str| {
+        let render = |engine: &PackageStateEngine| {
+            let frame = engine.package_frame("instance").expect("checked AV frame");
+            let checked = package_view::view(
+                1,
+                0,
+                &frame,
+                None,
+                None,
+                false,
+                &mut Vec::new(),
+                &Default::default(),
+            );
+
+            // A checked frame contains only visible labels. The static widget
+            // renderer reserves a text slot for each branch of the source tree.
             let states = engine.read_all("instance").expect("read AV model");
-            let texts = engine.texts("instance").expect("observe SVG label");
-            let rendered = view(
+            let mut active = engine.texts("instance").expect("observe SVG label").into_iter();
+            let mut visible = Vec::new();
+            mark_leaf_visibility(&node.view.tree, &states, true, &mut visible).unwrap();
+            let texts: Vec<_> = visible
+                .into_iter()
+                .map(|shown| {
+                    if shown {
+                        active.next().expect("visible SVG text")
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect();
+            assert_eq!(active.next(), None, "all checked labels must be used");
+            let projected = view(
                 1,
                 0,
                 &node.view.tree,
@@ -215,7 +243,10 @@ node Diagram {
                 &states,
                 &State::new(BTreeMap::new()),
             );
-            let document = svg_image(&rendered).expect("Iced receives inline SVG");
+            [checked, projected]
+        };
+        let raster = |rendered: &WidgetView, active: &str, hidden: &str| {
+            let document = svg_image(rendered).expect("Iced receives inline SVG");
             assert!(document.contains("A &lt; B &amp; C"), "{document}");
             assert!(document.contains(active), "{document}");
             assert!(!document.contains(hidden), "{document}");
@@ -229,16 +260,20 @@ node Diagram {
             );
             pixels
         };
-        let before = raster(&engine, "Short", "Long");
-        assert_eq!(before.pixel(12, 4).unwrap().alpha(), 0);
+        for rendered in render(&engine) {
+            let before = raster(&rendered, "Short", "Long");
+            assert_eq!(before.pixel(12, 4).unwrap().alpha(), 0);
+        }
         engine
             .dispatch("instance", "Extend")
             .expect("dispatch checked handler in AV");
-        let after = raster(&engine, "Long", "Short");
-        let pixel = after.pixel(12, 4).unwrap();
-        assert_eq!(
-            (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()),
-            (0, 0, 255, 255)
-        );
+        for rendered in render(&engine) {
+            let after = raster(&rendered, "Long", "Short");
+            let pixel = after.pixel(12, 4).unwrap();
+            assert_eq!(
+                (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()),
+                (0, 0, 255, 255)
+            );
+        }
     }
 }
