@@ -7,7 +7,7 @@ use std::cell::RefCell;
 struct Arena {
     items: Vec<V>,
     slots: Vec<i32>,
-    more: [i32; 8],
+    more: [i32; 32],
     steps: usize,
     failed: bool,
     focus: Option<String>,
@@ -705,6 +705,78 @@ fn walk_dir_flat(dir: &std::path::Path, out: &mut Vec<String>) {
     }
 }
 
+fn env_overlay() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn env_get_value(key: &str) -> String {
+    if let Some(v) = env_overlay().lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+        return v.clone();
+    }
+    std::env::var(key).unwrap_or_default()
+}
+
+fn local_clock_json_value() -> String {
+    let native = auto_host_runtime::native_std::time::local_clock_json();
+    if !native.is_empty() {
+        return native;
+    }
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let epoch_ms = dur.as_millis() as i64;
+    let secs = dur.as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let hour = tod / 3600;
+    let min = (tod % 3600) / 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    json!({
+        "date": format!("{:04}-{:02}-{:02}", y, m, d),
+        "time": format!("{:02}:{:02}", hour, min),
+        "epoch": epoch_ms.to_string(),
+        "off": 0,
+    }).to_string()
+}
+
+fn http_status_cell() -> &'static std::sync::atomic::AtomicI32 {
+    static ST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    &ST
+}
+
+fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
+    use std::sync::atomic::Ordering;
+    match sub {
+        0 => {
+            let url = a?.as_str()?;
+            let (status, body) = auto_host_runtime::native_std::http::post_bearer_sync(url, "", "");
+            http_status_cell().store(status, Ordering::Relaxed);
+            Some(json!({"status": status, "body": body}))
+        }
+        1 => Some(V::from(http_status_cell().load(Ordering::Relaxed))),
+        2 => {
+            let url = a?.as_str()?;
+            let req_body = b?.as_str()?;
+            let token = c?.as_str()?;
+            let (status, body) = auto_host_runtime::native_std::http::post_bearer_sync(url, req_body, token);
+            http_status_cell().store(status, Ordering::Relaxed);
+            Some(V::String(body))
+        }
+        3 => Some(V::String(a?.get("body").and_then(|v| v.as_str()).unwrap_or("").to_owned())),
+        _ => None,
+    }
+}
+
 fn diff_op(sub: i32, args: &[Option<&V>]) -> Option<V> {
     use auto_ui_runtime::ui::code_editor::diff::envelope::{
         diff_dirs_envelope, diff_files_envelope_from_paths,
@@ -825,6 +897,7 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
         }
         24 => V::Array(auto_host_runtime::native_std::fs::read_bytes_list(a?.as_str()?)),
         25 => V::from(auto_host_runtime::native_std::fs::write_bytes_json(a?.as_str()?, b?)),
+        26 => { let _ = std::fs::create_dir_all(a?.as_str()?); V::Null }
         _ => return None,
     })
 }
@@ -1110,7 +1183,7 @@ impl Arena {
             }
             76 => {
                 let key = self.get(x)?.as_str()?;
-                V::String(std::env::var(key).unwrap_or_default())
+                V::String(env_get_value(key))
             }
             77 => {
                 let a = if y != 0 { self.get(y) } else { None };
@@ -1129,8 +1202,13 @@ impl Arena {
                 V::String(s.chars().nth(idx).map(|c| c.to_string()).unwrap_or_default())
             }
             80 => {
-                let s = self.get(x)?.as_str()?;
-                V::from(s.chars().next().map(|c| c as i32).unwrap_or(0))
+                let v = self.get(x)?;
+                if let Some(n) = integer(v) {
+                    V::from(n)
+                } else {
+                    let s = v.as_str()?;
+                    V::from(s.chars().next().map(|c| c as i32).unwrap_or(0))
+                }
             }
             81 => photo_scan_op(self.get(x)?.as_str()?)?,
             82 => {
@@ -1223,6 +1301,35 @@ impl Arena {
                 ];
                 diff_op(x, &args)?
             }
+            96 => {
+                let k = self.get(x)?.as_str()?.to_owned();
+                let v = self.get(y)?.as_str()?.to_owned();
+                env_overlay().lock().unwrap_or_else(|e| e.into_inner()).insert(k, v);
+                V::Null
+            }
+            97 => match x {
+                0 => self.get(y)?.get(self.get(z)?.as_str()?).cloned().unwrap_or(V::Null),
+                1 => {
+                    let idx = usize::try_from(integer(self.get(z)?)?).ok();
+                    idx.and_then(|i| self.get(y)?.get(i).cloned()).unwrap_or(V::Null)
+                }
+                2 => V::from(match self.get(y)? {
+                    V::Array(a) => a.len() as i32,
+                    V::Object(m) => m.len() as i32,
+                    _ => 0,
+                }),
+                3 => V::String(self.get(y)?.as_str().unwrap_or("").to_owned()),
+                4 => V::from(self.get(y)?.as_i64().unwrap_or(0)),
+                5 => V::Bool(self.get(y)?.as_str().is_some_and(|s| serde_json::from_str::<V>(s).is_ok())),
+                _ => return None,
+            },
+            98 => V::String(local_clock_json_value()),
+            99 => {
+                let a = if y != 0 { self.get(y) } else { None };
+                let b = if z != 0 { self.get(z) } else { None };
+                let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
+                http_op(x, a, b, c)?
+            }
             _ => return None,
         };
         Some(self.put(value))
@@ -1230,7 +1337,7 @@ impl Arena {
 
     fn checked(&mut self, op: i32, x: i32, y: i32, z: i32) -> i32 {
         self.steps += 1;
-        if op == 41 && self.steps <= 1_000_000 {
+        if op == 41 && self.steps <= 20_000_000 {
             if let Some((items, slots, navigate, focus, mark)) = self.checkpoints.pop() {
                 if self.failed {
                     self.items = items;
@@ -1246,7 +1353,7 @@ impl Arena {
             self.failed = true;
             return 1;
         }
-        if !self.failed && self.steps <= 1_000_000 {
+        if !self.failed && self.steps <= 20_000_000 {
             if let Some(result) = self.apply(op, x, y, z) {
                 return result;
             }

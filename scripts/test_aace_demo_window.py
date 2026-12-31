@@ -181,7 +181,7 @@ class DemoWindow(Window):
             dpy.sync()
         finally:
             dpy.close()
-        code = self.process.wait(timeout=max(0.1, self.started + 9.2 - time.monotonic()))
+        code = self.process.wait(timeout=max(0.1, self.deadline + 1.2 - time.monotonic()))
         check(code == 0, f"unexpected window exit {code}")
         return code
 
@@ -212,7 +212,7 @@ class DemoWindow(Window):
         window, = handles
         check(win32process.GetWindowThreadProcessId(window)[1] == self.process.pid, "window changed")
         win32gui.PostMessage(window, win32con.WM_CLOSE, 0, 0)
-        code = self.process.wait(timeout=max(0.1, self.started + 9.2 - time.monotonic()))
+        code = self.process.wait(timeout=max(0.1, self.deadline + 1.2 - time.monotonic()))
         check(code == 0, f"unexpected window exit {code}")
         return code
 

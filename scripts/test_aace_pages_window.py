@@ -897,6 +897,57 @@ def prod_edit_reopened(ui):
     ui.capture("restored", "hello.at", "README.md")
 
 
+class ProdCalendarWindow(DemoWindow):
+    data_dir = None
+
+    def extra_env(self):
+        data = self.data_dir or (self.out / "cal_data")
+        data.mkdir(parents=True, exist_ok=True)
+        return {
+            "AUTO_CALENDAR_DATA": str(data),
+            "AUTO_CALENDAR_TEST_MODE": "1",
+            "AUTO_CALENDAR_FAKE_DATE": "2026-06-15",
+            "AUTO_CALENDAR_FAKE_TIME": "09:30",
+            "AUTO_CALENDAR_FAKE_OFFSET_MIN": "480",
+        }
+
+
+def prod_calendar(ui):
+    ui.verify("Init", calendar_store_year=2026, calendar_store_month=6,
+              calendar_store_today="2026-06-15", calendar_store_selected_date="2026-06-15",
+              calendar_store_view_mode="month", calendar_store_clock_ok=True,
+              calendar_store_store_err="")
+    ui.capture("month", "2026年6月", "＋ 新建", "无事件")
+    # Navigate to next month and back to Today.
+    ui.button(">", "NextMonth", calendar_store_year=2026, calendar_store_month=7)
+    ui.button("Today", "Today", calendar_store_year=2026, calendar_store_month=6,
+              calendar_store_selected_date="2026-06-15")
+    # Switch views: week -> day -> agenda -> month.
+    ui.button("周", "SetView", "week", calendar_store_view_mode="week")
+    ui.button("日", "SetView", "day", calendar_store_view_mode="day")
+    ui.button("日程", "SetView", "agenda", calendar_store_view_mode="agenda")
+    ui.button("月", "SetView", "month", calendar_store_view_mode="month")
+    # Create a real event on 2026-06-15 (persisted to AUTO_CALENDAR_DATA JSON repository).
+    ui.button("＋ 新建", "OpenCreate", calendar_store_form_mode="create")
+    for _ in range(60):
+        if "事件标题" in ui.snapshot():
+            break
+        time.sleep(0.05)
+    ui.type("事件标题", "Spark 评审会", "FormTitle", "calendar_store_f_title")
+    ui.button("保存", "SaveForm", calendar_store_form_open=False, calendar_store_store_err="")
+    check(any(e["title"] == "Spark 评审会" for e in ui.last["calendar_store_day_events"]),
+          f"created event missing from day_events: {ui.last['calendar_store_day_events']!r}")
+    ui.capture("event-created", "2026年6月", "Spark 评审会")
+
+
+def prod_calendar_reopened(ui):
+    ui.verify("Init", calendar_store_year=2026, calendar_store_month=6,
+              calendar_store_selected_date="2026-06-15", calendar_store_store_err="")
+    check(any(e["title"] == "Spark 评审会" for e in ui.last["calendar_store_day_events"]),
+          f"persisted event missing after restart: {ui.last['calendar_store_day_events']!r}")
+    ui.capture("restored", "2026年6月", "Spark 评审会")
+
+
 def photo_gallery(ui):
     ui.verify("Init", mode="grid")
     st = ui.wait_state(
@@ -1326,18 +1377,20 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
            "028": launcher_reopened, "029": photo_gallery_reopened, "030": video_player_missing_root,
-           "031-paint": paint_reopened, "041": auto_edit_reopened, "prod-edit": prod_edit_reopened}
+           "031-paint": paint_reopened, "041": auto_edit_reopened, "prod-edit": prod_edit_reopened,
+           "prod-calendar": prod_calendar_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
          "027": file_manager, "028": launcher, "029": photo_gallery, "030": video_player,
          "031-image-viewer": image_viewer, "031-paint": paint, "038": minesweeper,
-         "041": auto_edit, "prod-edit": prod_edit}
+         "041": auto_edit, "prod-edit": prod_edit, "prod-calendar": prod_calendar}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
            "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
            "030": VideoPlayerWindow, "031-image-viewer": ImageViewerWindow, "031-paint": PaintWindow,
-           "038": MinesweeperWindow, "041": AutoEditWindow, "prod-edit": ProdEditWindow}
+           "038": MinesweeperWindow, "041": AutoEditWindow, "prod-edit": ProdEditWindow,
+           "prod-calendar": ProdCalendarWindow}
 
 
 def main():
@@ -1350,9 +1403,10 @@ def main():
     out = args.out.resolve()
     digest = sha256(exe.read_bytes()).hexdigest()
     window = WINDOWS.get(args.demo, DemoWindow)
-    report = window(exe, out, 8).run(DEMOS[args.demo])
+    budget = 40 if args.demo == "prod-calendar" else 8
+    report = window(exe, out, budget).run(DEMOS[args.demo])
     if report["passed"] and args.demo in RESTORE:
-        second = window(exe, out / "reopened", 8)
+        second = window(exe, out / "reopened", budget)
         second.profile = out / "profile.json"
         if args.demo in ("020", "030"):
             second.missing_root = True
@@ -1360,6 +1414,9 @@ def main():
             second.workspace_dir = out / "workspace"
             second.appdata_dir = out / "appdata"
             check((out / "appdata" / "auto-edit-session.json").is_file(), "no saved auto-edit session")
+        elif args.demo == "prod-calendar":
+            second.data_dir = out / "cal_data"
+            check((out / "cal_data" / "store").is_dir(), "no saved auto-calendar store")
         else:
             check(second.profile.is_file(), "no saved profile")
             if args.demo == "029":

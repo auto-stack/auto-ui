@@ -133,7 +133,7 @@ def bindings(p, groups, backend):
     routes = []
     for i, fn in enumerate(p.functions):
         n = len(fn.params)
-        args = ["x", "y", "z"] + [f"more[{j}]" for j in range(8)]
+        args = ["x", "y", "z"] + [f"more[{j}]" for j in range(32)]
         check(n <= len(args), f"too many parameters {fn.name}")
         lines.append(f"{i} => {call(fn, args[:n])},")
         if fn.name in p.messages:
@@ -276,6 +276,7 @@ impl App {{
         }}
         self.model = model;
         self.db = db;
+        self.query_cache.borrow_mut().clear();
         true
     }}
 
@@ -295,6 +296,7 @@ impl App {{
         if !self.temporary && self.db != db {{ storage_set(DATABASE_KEY, &db.to_string()); }}
         self.model = model;
         self.db = db;
+        self.query_cache.borrow_mut().clear();
         true
     }}
 }}''')

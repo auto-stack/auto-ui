@@ -47,9 +47,9 @@ git -C auto-ui rev-parse HEAD
 
 | 应用与原始输入 | RACE 的 AC | RACE 的 A2R | AACE 的 AAC | AACE 的 AA2R |
 |---|---|---|---|---|
-| Calendar 0.5.2 · `da2bd5ee` · 16 份 | 导航及选定异步读 | 导航 | 待验 | 待验 |
-| Edit 0.5.2 · `5cb23df` 的 `specs/auto-edit` · 12 份 | 切换与会话恢复 | 切换与会话恢复 | 待验 | 待验 |
-| Jade 0.6.1 · `e49aefe` · 58 份 | 查找、阅读与草稿恢复 | 查找、阅读与草稿恢复 | 待验 | 待验 |
+| Calendar 0.5.2 · `2baf180`（原表 `da2bd5ee`）· 11 份 | 导航及选定异步读 | 导航 | **Spark ARM64 已通过**（`44.06 MiB`，自检 `401 ms` / `600` 节点；X11 四视图+跨月+新建落盘+重开恢复 `3197 ms`，与 AAV/AA2R 三图逐像素一致；未测在线 ICS/远端异步） | **Spark ARM64 已通过**（`42.69 MiB`，自检 `382 ms` / `600` 节点；X11 同场景 `2710 ms`，三图逐像素一致；未测在线 ICS/远端异步） |
+| Edit 0.5.2 · `5cb23df` 的 `specs/auto-edit` · 16 份 | 切换与会话恢复 | 切换与会话恢复 | **Spark ARM64 已通过**（`45.06 MiB`，自检 `100` 节点；X11 读盘双标签切换+Console+`auto-edit-session.json` 落盘与重开恢复 `871 ms`，与 AAV/AA2R 三图与会话 JSON 一致） | **Spark ARM64 已通过**（`43.75 MiB`，自检 `100` 节点；X11 同场景 `908 ms`，三图与会话 JSON 一致） |
+| Jade 0.6.1/0.6.2 · `e49aefe` / `3430bde` · 58 份 | 查找、阅读与草稿恢复 | 查找、阅读与草稿恢复 | 待验（含 `rust_sidecar` `jade_windows`） | 待验（含 `rust_sidecar` `jade_windows`） |
 
 每格更新时附运行平台、实现和产物摘要、调用路径、独立预期及报告。原型来源见下节，计量范围见 §3。
 
@@ -81,7 +81,7 @@ Windows x64 原型保存在 `local/desktop-ac-roots`。下表使用该分支的�
 | 原始示例 r7 | [Windows r7 记录](../../plans/local-aace-hello.md#windows-r7)从 001–010 统一验证主题、内联按钮与按键、双向数值编辑、表单校验、跨包样式、只读 FAQ 和受控多行输入。未指定尺寸时使用普通桌面窗口 | 先做宽页缩窗与窄窗内容测量、焦点与 IME，继续多参数事件、时钟调度、可变列表、Store 生命周期。逐项核对三路事件、渲染树和截图，避免漏掉文字溢出或与背景同色 |
 | 原始示例 r8 | [Windows r8 记录](../../plans/local-aace-hello.md#windows-r8)覆盖 011–015 的三路窗口。新增多参数事件、定时器与 SVG 表盘、动态记录、Store、本地服务和受控标签。Notes 另查实际客户区文字，Clock 单独检查无输入走时 | 优先把视图、动作和命名视图的源码位置收进共享组件表示，替代二次分词。验证多个同类组件的状态隔离、取消和过期回调、后台唤醒与定时事件的区别。016–019 见 r9，保留窗口缩放与 IME 回归 |
 | 原始示例 r9 | [Windows r9 记录](../../plans/local-aace-hello.md#windows-r9)覆盖 016–019。三路验证日期组件、输入和重开、路由以及真实 mpv 离线解码。对比截图后补上滚动区域检查，避免仅靠节点树确认可见性 | 从 020 开始检查媒体焦点、播放生命周期、后台恢复和资源释放。继续把兼容前端收敛至共享组件表示，补窗口尺寸、滚动命中、多实例与远程回调测试 |
-| Spark ARM64 r10–r12 | 在 Linux ARM64（Xorg + lavapipe）完成工具链适配与复验（001/002/AutoCalc/016–019），并连续打通 `020–041` 全部 15 个交互多包原源码示例（020–029 + 030 Video Player / 031 Paint / 031 Image Viewer / 038 Minesweeper / 041 AutoEdit，涵盖 libmpv 音视频、多 Store、SVG/Canvas、系统遥测、SQL/事务表格、文件会话、图库/图像会话、DockLayout + TreeView + CodeEditor 与 actions/toolbar）的三路（AAV/AAC/AA2R）真窗与持久化（`032-handler-async-probe` 为外部 65s HTTP 探针单列）；同步完成 AutoCalc 热点宿主下沉（`root` 宿主总调用 `-53.3%`，AAC `1.20×`、AA2R `1.33×`） | 下一步将脚本驱动试点逐步收束进正式 `auto`/`aace` CLI 与 AACE 原生 UTF-8 字符串切片/拼接下沉（剩余热点占 74.8%），推进正式三应用（Calendar/Edit/Jade）整包接入、多实例/远程异步订阅与 Windows/Aunix 双端复测 |
+| Spark ARM64 r10–r13 | 在 Linux ARM64（Xorg + lavapipe）完成工具链适配与复验（001/002/AutoCalc/016–019），连续打通 `020–041` 全部 15 个交互示例与两款正式产品应用（**`auto-edit 0.5.2`** `5cb23df` 与 **`auto-calendar 0.5.2`** `2baf180`，均为原生原源码零修改）的三路（AAV/AAC/AA2R）真窗与持久化；并落地 AutoCalc 热点宿主下沉（`root` 宿主调用 `-53.3%`）与只读视图 `query_cache`（Calendar AAC 相对 AAV 提速 `4.3×`、AA2R 提速 `5.1×`） | 下一步推进 `auto-jade`（含 `rust_sidecar`）、AACE 原生 UTF-8 字符串切片/拼接下沉、将脚本驱动试点收束进正式 `auto`/`aace` CLI，以及 Windows/Aunix 双端复测 |
 | 扩展静态语法和生命周期，依赖类型及布局 | 按[原生生成语义](../../specs/runtime/native-codegen-semantics.md)逐项对照声明、绑定、消息、渲染和销毁。优先可选记录成员插值、可选浮点、直接可选文本、列表字面量赋值和多层含资源记录。普通类型问题回语言仓 | 每项附最小正反例、实际树、事件及诊断位置。按支持、缺失、平台限定分别统计。浏览器 refs、网页拖放等先决定桌面语义，缺失时显式诊断。三个应用通过仍保留独立的语法清单 |
 | 接通三应用的同步路径，依赖静态装配和离线 Rust 工程 | 原源码运行 Calendar 导航、Edit 会话、Jade 查找与阅读、保存冲突和草稿。分别核主窗口、弹窗、重开及长时间重复操作 | 实窗、视图断言、服务与磁盘结果互证。记录常驻和峰值、反复开关后的内存趋势、存活根和后台任务。不能只凭首图或瞬时工作集判定正确性或泄漏 |
 | 两项可以分别试验，依赖同步基线 | 一项分析宿主体积和视图成本，另一项验证 Calendar 只读挂起。共享的根、生成器与服务入口按顺序改动，每个试验都保留关闭方式 | 单项和组合分别复验。通用等待、多次 I/O、与既有 Tick 共存、超时取消、队列满提示、关窗清理和写入确认衔接 M11/M12。写入必须有明确的单次提交点，不得通过重放处理器重复执行 |

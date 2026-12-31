@@ -372,10 +372,7 @@ class Layout:
             pascal = "".join(p.capitalize() for p in parts)
             if kebab == "grid-item":
                 self.controls["grid-item"] += 1
-                content = Reader(r.block())
-                result = self.node(content)
-                check(not content.peek(), "grid-item expects one child")
-                return f'View::row().style("w-full justify-center").child({result}).build()'
+                return self.group(r.block(), "row", '"w-full justify-center"')
             kind = pascal if pascal in self.p.widgets else kebab
         self.controls[kind] += 1
         if kind == "outlet":
@@ -1120,10 +1117,14 @@ class Layout:
         check(used_widgets == expected_widgets, "unresolved Store widget ownership")
         if p.entry in p.design:
             design = Reader(p.design[p.entry])
-            for token in ("theme",":","."):
-                design.take(token)
-            dynamic = design.name()
-            family = json.loads(p.defaults[dynamic][1][0].text)
+            design.take("theme")
+            design.take(":")
+            if design.accept("."):
+                dynamic = design.name()
+                family = json.loads(p.defaults[dynamic][1][0].text)
+            else:
+                dynamic = None
+                family = json.loads(design.take())
             imports = p.package["modules"][p.entry]["imports"]
             check(family in imports["themes.themes"], f"unknown theme {family}")
             for token in ("mode",":","if","."):
@@ -1269,9 +1270,10 @@ class Layout:
         if skip:
             skip = "\n        " + skip
         theme_sync = ""
-        if dynamic and dark:
+        if dark:
+            fam_expr = f'self.model["{dynamic}"].as_str().unwrap()' if dynamic else quote(family)
             theme_sync = f'''
-        let family = self.model["{dynamic}"].as_str().unwrap();
+        let family = {fam_expr};
         let dark = self.model["{dark}"].as_bool().unwrap();
         if theme::theme_name() != family || theme::dark_mode() != dark {{
             if let Some(tree) = theme::lookup_theme_tree(family) {{
@@ -1293,7 +1295,9 @@ pub struct App {{
     #[serde(skip)]
     db: V,
     #[serde(skip)]
-    temporary: bool,{state}
+    temporary: bool,
+    #[serde(skip)]
+    query_cache: std::cell::RefCell<std::collections::HashMap<(&'static str, String), V>>,{state}
 }}
 
 fn store_icon(name: String, size:String, style:&str) -> View<AppMsg> {{
@@ -1338,7 +1342,7 @@ fn label_button(mut button: View<AppMsg>) -> View<AppMsg> {{
 impl App {{
     pub const THEME:&'static str = {quote(family)};
     pub fn new() -> Self {{
-        let mut app = Self{{ model: json!({{}}), db: json!({{}}), temporary: false{defaults} }};
+        let mut app = Self{{ model: json!({{}}), db: json!({{}}), temporary: false, query_cache: Default::default(){defaults} }};
         assert!(app.initialize(), "Store initialization failed, local database left unchanged");
         app.on(AppMsg::Init);
         app

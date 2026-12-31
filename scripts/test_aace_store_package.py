@@ -292,8 +292,9 @@ class StoreFixtures(unittest.TestCase):
     def test_product_auto_edit_resolves_and_lowers_when_present(self):
         import aace_store_ir as ir
         import aace_store_view as sv
-        prod = EXAMPLES.parents[2] / "auto-edit/specs/auto-edit"
-        if not prod.is_dir():
+        candidates = [p / "auto-edit/specs/auto-edit" for p in EXAMPLES.parents]
+        prod = next((c for c in candidates if c.is_dir()), None)
+        if prod is None:
             self.skipTest("sibling auto-edit repo not present")
         pkg = resolve_app(prod)
         self.assertTrue(pkg["store"])
@@ -302,6 +303,22 @@ class StoreFixtures(unittest.TestCase):
         self.assertGreaterEqual(len(prog.units), 600)
         code, _ = sv.Layout(prog).emit()
         self.assertIn("View::CodeEditor", code)
+
+    def test_product_auto_calendar_resolves_and_lowers_when_present(self):
+        import aace_store_ir as ir
+        import aace_store_view as sv
+        candidates = [p / "auto-calendar" for p in EXAMPLES.parents]
+        prod = next((c for c in candidates if c.is_dir()), None)
+        if prod is None:
+            self.skipTest("sibling auto-calendar repo not present")
+        pkg = resolve_app(prod)
+        self.assertTrue(pkg["store"])
+        self.assertIn("back.repository", pkg["modules"])
+        self.assertIn("schedule_tasks_panel", pkg["modules"])
+        prog = ir.Program(pkg)
+        self.assertGreaterEqual(len(prog.units), 500)
+        code, _ = sv.Layout(prog).emit()
+        self.assertIn("query_cache", code)
 
 
 if __name__ == "__main__":

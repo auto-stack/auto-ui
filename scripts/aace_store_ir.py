@@ -283,6 +283,7 @@ class Program:
             r.take(":")
             ty = r.typename()
             if ty == "msg":
+                self.callbacks[module][name] = "msg"
                 r.accept(",")
                 continue
             if r.accept("="):
@@ -448,6 +449,13 @@ class Program:
                     if name == "open" and mounted is not None:
                         expr = ("binary", "&&", mounted, expr)
                     self.input_fields[self.name(module, name)] = (parent, expr)
+                elif name in self.callbacks.get(module, {}) and self.callbacks[module][name] == "msg":
+                    target = expr
+                    if (expr[0] == "call" and expr[1][0] == "model"
+                            and len(expr[2]) == 1 and expr[2][0] in (("id", "$event"), ("id", "$0"))):
+                        target = expr[1]
+                    check(target[0] == "model", f"unknown callback target on {key}: {name}")
+                    self.callbacks[module][name] = self.names[parent, target[1]]
                 else:
                     target = expr
                     if (expr[0] == "call" and expr[1][0] == "model"
@@ -843,6 +851,8 @@ class Program:
     def add(self, module, key, args, ty, body, handler):
         check((module, key) not in self.names, f"duplicate function {module}.{key}")
         start, end = (body[0].start, body[-1].end) if body else (0, 0)
+        if not handler and ty is None and any(t.text == "return" for t in body):
+            ty = "Val"
         from types import SimpleNamespace
         fn = Function(module, self.name(module, key), args, ty or "unit",
                       SimpleNamespace(start=start, end=end), f"au{len(self.functions)}",
@@ -985,6 +995,14 @@ class Lower:
                 self.block(self.f.tokens, tail=True)
             except (ValueError, KeyError) as e:
                 raise ValueError(f"{self.f.name}: {e}") from e
+            if self.f.handler and self.module in self.p.callbacks:
+                cb_key = "on_" + re.sub(r"(?<!^)(?=[A-Z])", "_", self.f.local_name).lower()
+                cb_fn = self.p.callbacks[self.module].get(cb_key)
+                if cb_fn is not None and not isinstance(cb_fn, str):
+                    call_args = [f"x{i}" for i in range(len(cb_fn.params))]
+                    for idx_a, extra in enumerate(call_args[3:]):
+                        self.line(api(50, idx_a, extra))
+                    self.line(api(100 + self.p.functions.index(cb_fn), *(call_args[:3])))
         if not self.lines[-1].startswith("return "):
             self.line("return 0")
         return "\n".join(self.lines) + "\n}\n"
@@ -1142,10 +1160,23 @@ class Lower:
                 module = self.p.resolve_store_call(self.module, owner[1], key)
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
-            elif owner == ("id", "Env") and key == "get" and len(args) == 1:
+            elif owner in (("id", "Env"), ("id", "env")) and key == "get" and len(args) == 1:
                 return api(76, *args)
-            elif owner == ("id", "Time") and key == "now_ms" and not args:
+            elif owner in (("id", "Env"), ("id", "env")) and key == "set" and len(args) == 2:
+                return api(96, *args)
+            elif owner in (("id", "Time"), ("id", "time")) and key == "now_ms" and not args:
                 return api(74)
+            elif owner in (("id", "Time"), ("id", "time")) and key == "local_clock_json" and not args:
+                return api(98)
+            elif owner == ("id", "http"):
+                if key == "get" and len(args) == 1:
+                    return api(99, 0, args[0])
+                if key == "last_status" and not args:
+                    return api(99, 1)
+                if key == "post_bearer" and len(args) == 3:
+                    self.line(api(50, 0, args[2]))
+                    return api(99, 2, args[0], args[1])
+                raise ValueError(f"unsupported http.{key}/{len(args)}")
             elif owner == ("id", "Process") and key == "exit" and len(args) == 1:
                 return api(69, *args)
             elif owner == ("id", "process") and key == "spawn" and len(args) == 1:
@@ -1153,10 +1184,12 @@ class Lower:
             elif owner == ("id", "fs"):
                 fs_ops = {
                     "join": (0, 2), "mtime": (1, 1), "read_dir_names": (2, 1),
-                    "read_dir": (3, 1), "rename": (4, 2), "copy_recursive": (5, 2),
-                    "canonical": (6, 1), "session_root": (7, 0), "session_list": (8, 1),
-                    "session_mutate": (9, 3), "is_dir": (10, 1), "remove_dir": (15, 1),
-                    "delete": (16, 1), "tree": (19, 2), "metadata": (21, 1),
+                    "dir_names": (2, 1), "read_dir": (3, 1), "rename": (4, 2),
+                    "copy_recursive": (5, 2), "canonical": (6, 1), "session_root": (7, 0),
+                    "session_list": (8, 1), "session_mutate": (9, 3), "is_dir": (10, 1),
+                    "file_size": (11, 1), "exists": (12, 1), "mkdir_all": (26, 1),
+                    "write_text": (14, 2), "remove_dir": (15, 1), "delete": (16, 1),
+                    "tree": (19, 2), "read_text": (20, 1), "metadata": (21, 1),
                     "list_dir": (22, 1),
                 }
                 check(key in fs_ops, f"unsupported fs.{key}")
@@ -1243,8 +1276,21 @@ class Lower:
                     return api(72, *args)
                 if key == "object_i32" and len(args) == 3:
                     return api(73, *args)
-                check(len(args) == 1 and key in ("parse", "stringify", "from_value"), f"unsupported json.{key}")
-                return api({"parse": 17, "stringify": 18, "from_value": 18}[key], *args)
+                if key == "get" and len(args) == 2:
+                    return api(97, 0, args[0], args[1])
+                if key == "get_at" and len(args) == 2:
+                    return api(97, 1, args[0], args[1])
+                if key == "len" and len(args) == 1:
+                    return api(97, 2, args[0])
+                if key == "as_string" and len(args) == 1:
+                    return api(97, 3, args[0])
+                if key == "as_int" and len(args) == 1:
+                    return api(97, 4, args[0])
+                if key == "is_valid" and len(args) == 1:
+                    return api(97, 5, args[0])
+                check(len(args) == 1 and key in ("parse", "stringify", "from_value", "encode"),
+                      f"unsupported json.{key}")
+                return api({"parse": 17, "stringify": 18, "from_value": 18, "encode": 18}[key], *args)
             elif owner[0] == "id" and "back." + owner[1] in imports:
                 module = "back." + owner[1]
             elif key == "find" and len(args) in (1, 2):
@@ -1253,6 +1299,10 @@ class Lower:
                 return api(57, self.value(owner), args[0], args[1])
             elif key == "slice" and len(args) == 1:
                 return api(68, self.value(owner), args[0])
+            elif key == "char_at" and len(args) == 1:
+                return api(78 if self.module.startswith("back.") else 79, self.value(owner), args[0])
+            elif key == "body" and not args:
+                return api(99, 3, self.value(owner))
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0), "to_lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
