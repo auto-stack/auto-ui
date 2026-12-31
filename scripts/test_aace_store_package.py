@@ -163,6 +163,16 @@ class StoreIndex(unittest.TestCase):
         self.assertIn("AssetBrowser", inv["controls"])
         self.assertIn("AppMsg::__TickAll", component)
 
+    def test_minesweeper_resolves_dynamic_grid_and_right_click(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("038-minesweeper")
+        p = Program(index)
+        component, inv = Layout(p).emit()
+        self.assertIn("grid", inv["controls"])
+        self.assertIn("on_right_click:Some(AppMsg::Flag(", component)
+        self.assertIn('minesweeper_store_cols', component)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

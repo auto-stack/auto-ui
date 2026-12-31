@@ -511,6 +511,42 @@ def _write_png(path, rgb, size=4):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+class MinesweeperWindow(TimerWindow):
+    tick = "__TickAll"
+
+
+def minesweeper(ui):
+    ui.verify("Init", minesweeper_store_difficulty="beginner",
+              minesweeper_store_rows=9, minesweeper_store_cols=9,
+              minesweeper_store_mine_count=10, minesweeper_store_game_state="ready",
+              minesweeper_store_mines_label="💣 10")
+    check(len(ui.last["minesweeper_store_board"]) == 81, "expected 81 cells on beginner board")
+    ui.capture("ready", "💣 10", "⏱ 0s", "初级 9×9")
+    # Click center cell (4, 4) — guaranteed safe 3x3 zone, deterministic LCG flood-fill.
+    cell_btns = re.findall(r'button #(vnode_\d+) "　"', ui.snapshot())
+    check(len(cell_btns) == 81, f"expected 81 unrevealed cell buttons, got {len(cell_btns)}")
+    ui.call("action", element_id=cell_btns[40], action="press")
+    ui.verify("Reveal", [4, 4], minesweeper_store_game_state="playing")
+    revealed = sum(1 for c in ui.last["minesweeper_store_board"] if c["revealed"])
+    check(revealed >= 9, f"expected safe flood-fill >= 9 cells, got {revealed}")
+    ui.capture("playing", "💣 10")
+    # Switch difficulty intermediate (16x16, 40 mines) -> beginner (9x9, 10 mines) -> Reset.
+    ui.button("中级 16×16", "SetDifficulty", "intermediate",
+              minesweeper_store_difficulty="intermediate", minesweeper_store_cols=16,
+              minesweeper_store_rows=16, minesweeper_store_mine_count=40,
+              minesweeper_store_mines_label="💣 40")
+    check(len(ui.last["minesweeper_store_board"]) == 256, "expected 256 cells on intermediate board")
+    ui.capture("intermediate", "💣 40", "中级 16×16")
+    ui.button("初级 9×9", "SetDifficulty", "beginner",
+              minesweeper_store_difficulty="beginner", minesweeper_store_cols=9,
+              minesweeper_store_mine_count=10, minesweeper_store_mines_label="💣 10")
+    # Click cell (4, 4) again, then Reset via face button 🙂.
+    cell_btns = re.findall(r'button #(vnode_\d+) "　"', ui.snapshot())
+    ui.call("action", element_id=cell_btns[40], action="press")
+    ui.verify("Reveal", [4, 4], minesweeper_store_game_state="playing")
+    ui.button("🙂", "Reset", minesweeper_store_game_state="ready", minesweeper_store_elapsed=0)
+
+
 class FileManagerWindow(TimerWindow):
     tick = "BootTick"
     background = ("BootTick", "__TickAll", "search_field_Tick", "prompt_dialog_Tick", "form_field_layout_Tick")
@@ -1015,10 +1051,11 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
-         "027": file_manager, "028": launcher, "029": photo_gallery}
+         "027": file_manager, "028": launcher, "029": photo_gallery, "038": minesweeper}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
-           "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow}
+           "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
+           "038": MinesweeperWindow}
 
 
 def main():

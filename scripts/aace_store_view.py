@@ -443,14 +443,32 @@ class Layout:
                 label = self.read(r)
         children = Reader(r.block() if r.peek() == '{' else [])
         self.props(children, props)
-        nodes = children.tokens[children.at:]
-        # Allow trailing style: "..." after child elements inside a container/button.
-        if nodes and len(nodes) >= 3 and nodes[-3].text == "style" and nodes[-2].text == ":":
-            tail_r = Reader(nodes[-1:])
-            tail_style = self.read(tail_r)
-            if not tail_r.peek():
-                props["style"] = ("styles", props["style"], tail_style) if "style" in props else tail_style
-                nodes = nodes[:-3]
+        # Collect child nodes while allowing interleaved/trailing properties (e.g.
+        # onclick:, oncontextmenu.prevent:, class:, style:, cols:, gap:) inside `{ ... }`.
+        nodes = []
+        depth = 0
+        rem = children.tokens[children.at:]
+        idx = 0
+        while idx < len(rem):
+            if depth == 0 and rem[idx].text != "svgdoc":
+                # Check if rem[idx:] starts a property `name(.part)*:` (not a control).
+                j = idx
+                if rem[j].text.isidentifier():
+                    j += 1
+                    while j + 1 < len(rem) and rem[j].text in (".", "-") and rem[j + 1].text.isidentifier():
+                        j += 2
+                    if j < len(rem) and rem[j].text == ":":
+                        sub = Reader(rem[idx:])
+                        self.props(sub, props)
+                        idx += sub.at
+                        continue
+            tok = rem[idx]
+            if tok.text in ("{", "(", "["):
+                depth += 1
+            elif tok.text in ("}", ")", "]"):
+                depth -= 1
+            nodes.append(tok)
+            idx += 1
         style = self.style(props.pop('style', props.pop('class', ('lit', ''))))
         if kind == "link" or (kind == "sidebar_menu_button" and "to" in props):
             path = props.pop("to")
@@ -472,9 +490,13 @@ class Layout:
             cols = props.pop("cols", None)
             gap = props.pop("gap", ("lit", 0))
             if cols is not None:
-                check(cols[0] == gap[0] == "lit" and type(cols[1]) is int and cols[1] > 0
-                      and type(gap[1]) is int and gap[1] >= 0, "invalid grid size")
-                out = self.group(nodes, 'grid', style, f'.cols({cols[1]}).spacing({gap[1]})')
+                check(gap[0] == "lit" and type(gap[1]) is int and gap[1] >= 0, "invalid grid gap")
+                if cols[0] == "lit":
+                    check(type(cols[1]) is int and cols[1] > 0, "invalid grid size")
+                    cols_expr = str(cols[1])
+                else:
+                    cols_expr = f"usize::try_from(integer(&({self.expr(cols)})).unwrap_or(1)).unwrap_or(1).max(1)"
+                out = self.group(nodes, 'grid', style, f'.cols({cols_expr}).spacing({gap[1]})')
             else:
                 out = self.group(nodes, 'col', style)
         elif kind == "badge":
@@ -856,8 +878,9 @@ class Layout:
                 content = f'Some(Box::new({self.group(nodes,"row",quote(width + " items-center gap-1"))}))'
             else:
                 content = 'None'
+            on_right = f"Some({self.action(props.pop('oncontextmenu.prevent'))})" if 'oncontextmenu.prevent' in props else "None"
             out = ('View::Button {' + f'label:{self.string(label)}, onclick:{action}, disabled:{disabled}, '
-                   + f'content:{content}, style:Style::parse({style}).ok(), on_right_click:None, keyboard:{keyboard}' + '}')
+                   + f'content:{content}, style:Style::parse({style}).ok(), on_right_click:{on_right}, keyboard:{keyboard}' + '}')
             if content != 'None':
                 out = 'label_button(' + out + ')'
         else:
