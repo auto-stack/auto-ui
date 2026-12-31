@@ -18450,6 +18450,41 @@ fn collect_local_elems(
         self.api_imports.iter().any(|import| import == name).then_some((name, call))
     }
 
+    /// A nested if at a block tail is parsed as Stmt::If even when its
+    /// enclosing expression consumes the value. Only statement-position
+    /// branches go through join_stmt_block, which discards tail values.
+    fn if_value_to_rust(&self, expr: &auto_ui_dialect::ir::If) -> String {
+        use auto_ui_dialect::ir::Stmt;
+        let body = |stmts: &[Stmt]| {
+            stmts.iter().enumerate().map(|(i, stmt)| {
+                let tail = i + 1 == stmts.len();
+                if let Stmt::If(nested) = stmt {
+                    if tail && nested.else_.is_some() {
+                        return self.if_value_to_rust(nested);
+                    }
+                }
+                let out = self.ast_stmt_to_rust(stmt);
+                if tail && out.starts_with("self.")
+                    && out[5..].chars().all(|ch| ch == '_' || ch == '.' || ch.is_alphanumeric())
+                {
+                    format!("{out}.clone()")
+                } else {
+                    out
+                }
+            }).collect::<Vec<_>>().join("; ")
+        };
+        let mut arms: Vec<_> = expr.branches.iter().map(|branch| {
+            let cond = self.cond_expr_rust(&branch.cond);
+            format!("if {cond} {{ {} }}", body(&branch.body.stmts))
+        }).collect();
+        let fallback = expr.else_.as_ref()
+            .map(|block| body(&block.stmts))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "String::new()".to_owned());
+        arms.push(format!("{{ {fallback} }}"));
+        arms.join(" else ")
+    }
+
     fn ast_expr_to_rust(&self, expr: &auto_ui_dialect::ir::Expr) -> String {
         use auto_ui_dialect::ir::Expr;
         use auto_val::Op;
@@ -20636,32 +20671,7 @@ fn collect_local_elems(
                 let inner = self.ast_expr_to_rust(e);
                 format!("Some({})", inner)
             }
-            Expr::If(if_expr) => {
-                // An expression can contain multiple else-if branches. Keep all
-                // conditions lazy and clone borrowed fields only at block tails.
-                let body = |stmts: &[auto_ui_dialect::ir::Stmt]| {
-                    stmts.iter().enumerate().map(|(i, stmt)| {
-                        let out = self.ast_stmt_to_rust(stmt);
-                        if i + 1 == stmts.len() && out.starts_with("self.")
-                            && out[5..].chars().all(|ch| ch == '_' || ch == '.' || ch.is_alphanumeric())
-                        {
-                            format!("{out}.clone()")
-                        } else {
-                            out
-                        }
-                    }).collect::<Vec<_>>().join("; ")
-                };
-                let mut arms: Vec<_> = if_expr.branches.iter().map(|branch| {
-                    let cond = self.cond_expr_rust(&branch.cond);
-                    format!("if {cond} {{ {} }}", body(&branch.body.stmts))
-                }).collect();
-                let fallback = if_expr.else_.as_ref()
-                    .map(|block| body(&block.stmts))
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or_else(|| "String::new()".to_owned());
-                arms.push(format!("{{ {fallback} }}"));
-                arms.join(" else ")
-            }
+            Expr::If(if_expr) => self.if_value_to_rust(if_expr),
             Expr::Block(body) => {
                 // Plan 043 M5 #2: render a multi-statement computed body as a
                 // Rust block `{ stmt; ...; tail }`. The final `return e;` becomes
@@ -20675,6 +20685,9 @@ fn collect_local_elems(
                     match stmt {
                         auto_ui_dialect::ir::Stmt::Return(expr) if is_last => {
                             parts.push(self.ast_expr_to_rust(expr));
+                        }
+                        auto_ui_dialect::ir::Stmt::If(nested) if is_last && nested.else_.is_some() => {
+                            parts.push(self.if_value_to_rust(nested));
                         }
                         _ => parts.push(self.ast_stmt_to_rust(stmt)),
                     }
@@ -21905,6 +21918,32 @@ widget App {
         let code = RustGenerator::new().generate(&widget).unwrap();
         assert_eq!(code.matches(".with_overflow_scroll()").count(), 3, "all plain column paths must lower actual overflow style: {code}");
         assert!(code.contains("if self.scroll"), "dynamic style must survive once");
+    }
+
+    #[test]
+    fn nested_style_if_keeps_both_branch_values() {
+        let src = r#"widget NestedStyle {
+            model {
+                var plain bool = false
+                var dark bool = true
+            }
+            view {
+                text "Icon" {
+                    style: if .plain { "text-xs" } else {
+                        if .dark { "text-white" } else { "text-foreground" }
+                    }
+                }
+            }
+        }"#;
+        let ast = crate::parse_ui(src).expect("parse nested style");
+        let decl = ast.domain_stmts().find_map(|s| match s {
+            auto_ui_dialect::UiStmt::WidgetDecl(d) => Some(d), _ => None,
+        }).unwrap();
+        let widget = crate::aura::extract::extract_widget_from_decl(decl).unwrap();
+        let code = RustGenerator::new().generate(&widget).unwrap();
+        assert!(code.contains(
+            r#"if self.dark { "text-white".to_string() } else { "text-foreground".to_string() }"#
+        ), "the nested style must return a String on both paths: {code}");
     }
 
     #[test]
