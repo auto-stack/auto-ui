@@ -709,6 +709,7 @@ impl Layer {
             );
 
             render_pass.draw_indexed(0..mesh.indices().len() as u32, 0, 0..1);
+            index_offset += mesh.indices().len();
         }
     }
 }
