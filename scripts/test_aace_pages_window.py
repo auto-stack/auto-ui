@@ -512,6 +512,57 @@ def _write_png(path, rgb, size=4):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+class ImageViewerWindow(MusicWindow):
+    tick = "__TickAll"
+    background = ("__TickAll", "SettleTick", "image_viewport_Tick")
+
+    def extra_env(self):
+        fixtures = self.out.parent.parent / "tests" / "fixtures"
+        fixtures.mkdir(parents=True, exist_ok=True)
+        for name, rgb in (("alpha-4x4.png", (60, 180, 120)), ("scenic-320x240.png", (80, 120, 220))):
+            p = fixtures / name
+            if not p.exists():
+                _write_png(p, rgb, size=8)
+        return {}
+
+
+def image_viewer(ui):
+    ui.verify("Init", view_state="empty", image_count=0)
+    ui.capture("empty", "Image Viewer", "No images yet", "Open File", "Open Directory")
+    # Open Directory -> SettleTick loads both PNG fixtures and enters ready view.
+    ui.button("Open Directory", "OpenDirectory")
+    st = ui.wait_state(
+        lambda s: s.get("view_state") == "ready"
+        and s.get("image_count") == 2
+        and s.get("image_viewport_seen_src", "").endswith("alpha-4x4.png"),
+        "031-image-viewer did not settle into ready state with 2 fixture PNGs",
+    )
+    check(st["selected_name"] == "alpha-4x4.png", f"unexpected first image: {st['selected_name']!r}")
+    ui.capture("directory", "Image Viewer", "alpha-4x4.png", "scenic-320x240.png", "Ready")
+    # Controlled ImageViewport transforms: 1:1, More -> RotateRight, Reset.
+    ui.button("1:1", "image_viewport_OneToOne", fit_mode="one-to-one", status="视图已接受")
+    ui.button("更多", "image_viewport_ToggleMore", image_viewport_more_open=True)
+    ui.button("右转90°", "image_viewport_RotateRight", rotation=90, status="视图已接受")
+    # Select second image from sidebar thumbnail list.
+    ui.button("scenic-320x240.png", "SelectImage", 1, selected_index=1)
+    ui.wait_state(
+        lambda s: s.get("view_state") == "ready"
+        and s.get("image_viewport_seen_src", "").endswith("scenic-320x240.png"),
+        "SelectImage(1) did not load scenic-320x240.png",
+    )
+    # Refresh stats + toggle fullscreen + Open File.
+    ui.button("Stats", "RefreshStats")
+    check("img-sess-" in ui.last["stats"], f"missing session stats: {ui.last['stats']!r}")
+    ui.button("Fullscreen", "ToggleFullscreen", is_fullscreen=True)
+    ui.button("Open File", "OpenFile")
+    ui.wait_state(
+        lambda s: s.get("view_state") == "ready"
+        and s.get("image_viewport_seen_src", "").endswith("scenic-320x240.png"),
+        "OpenFile did not settle on scenic-320x240.png",
+    )
+    ui.capture("single-file", "Image Viewer", "Ready", "scenic-320x240.png")
+
+
 class VideoPlayerWindow(MusicWindow):
     def extra_env(self):
         from aace_video_probe import _fixture, _library
@@ -1168,11 +1219,12 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
          "027": file_manager, "028": launcher, "029": photo_gallery, "030": video_player,
-         "031-paint": paint, "038": minesweeper}
+         "031-image-viewer": image_viewer, "031-paint": paint, "038": minesweeper}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
            "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
-           "030": VideoPlayerWindow, "031-paint": PaintWindow, "038": MinesweeperWindow}
+           "030": VideoPlayerWindow, "031-image-viewer": ImageViewerWindow, "031-paint": PaintWindow,
+           "038": MinesweeperWindow}
 
 
 def main():

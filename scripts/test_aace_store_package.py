@@ -195,6 +195,17 @@ class StoreIndex(unittest.TestCase):
         self.assertEqual(inv["controls"]["video"], 1)
         self.assertEqual(inv["controls"]["Playlist"], 1)
 
+    def test_image_viewer_resolves_image_session_and_viewport(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("031-image-viewer")
+        p = Program(index)
+        self.assertIn("tick", p.initial)
+        component, inv = Layout(p).emit()
+        self.assertEqual(inv["controls"]["ImageViewport"], 1)
+        self.assertEqual(inv["controls"]["image_surface"], 1)
+        self.assertIn("AppMsg::__TickAll", component)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

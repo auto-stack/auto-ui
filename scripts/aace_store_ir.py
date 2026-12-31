@@ -1119,6 +1119,18 @@ class Lower:
                 return api(77, 17, args[0])
             elif owner == ("id", "image") and key == "thumb" and len(args) == 2:
                 return api(77, 18, args[0], args[1])
+            elif owner == ("id", "image"):
+                img_ops = {
+                    "open_session": (0, 1), "snapshot": (1, 1), "current_uri": (2, 1),
+                    "names": (3, 1), "navigate": (4, 2), "request_view": (5, 5),
+                    "close_session": (6, 1), "session_stats": (7, 1),
+                }
+                check(key in img_ops, f"unsupported image.{key}")
+                sub, count = img_ops[key]
+                check(count == len(args), f"incorrect argument count image.{key}")
+                for idx_a, extra in enumerate(args[2:]):
+                    self.line(api(50, idx_a, extra))
+                return api(87, sub, *(args[:2]))
             elif owner == ("id", "sys"):
                 sys_ops = {
                     "cpu_usage": (0, 0), "cpu_count": (1, 0), "cpu_brand": (2, 0),
@@ -1382,5 +1394,7 @@ class Lower:
                 else:
                     check(node[0] == "call", f"unexpected expression {node}")
                     self.line(self.value(node))
+            while r.accept(";"):
+                pass
         self.locals = outer
         self.local_types = outer_types

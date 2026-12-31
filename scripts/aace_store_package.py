@@ -242,7 +242,7 @@ def _module(path, back=False):
         if item["kind"] == 'use_web':
             defs.append(item)
         elif item["kind"] == 'use':
-            target = 'back.' + name if back else name
+            target = name if name.startswith(("auto.", "std.")) else ('back.' + name if back else name)
             if target in imports:
                 for arg in args:
                     if arg not in imports[target]:

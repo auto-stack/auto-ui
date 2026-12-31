@@ -260,6 +260,130 @@ fn store_canvas_scene(pts: &V, meta: &V, nodes: &V, edges: &V, labels: &V) -> au
     CanvasScene { strokes, nodes: out_nodes, edges: out_edges, labels: out_labels }
 }
 
+struct ImageSession {
+    files: Vec<std::path::PathBuf>,
+    index: usize,
+    requests: usize,
+}
+
+fn image_sessions() -> &'static std::sync::Mutex<(u64, std::collections::HashMap<String, ImageSession>)> {
+    static SESS: std::sync::OnceLock<std::sync::Mutex<(u64, std::collections::HashMap<String, ImageSession>)>> =
+        std::sync::OnceLock::new();
+    SESS.get_or_init(|| std::sync::Mutex::new((0, std::collections::HashMap::new())))
+}
+
+fn image_session_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
+    let mut guard = image_sessions().lock().unwrap_or_else(|e| e.into_inner());
+    match sub {
+        0 => {
+            let raw = a?.as_str()?;
+            let p = std::path::PathBuf::from(raw);
+            let mut files = Vec::new();
+            let mut start_idx = 0usize;
+            if p.is_dir() {
+                if let Ok(rd) = std::fs::read_dir(&p) {
+                    for ent in rd.flatten() {
+                        let ep = ent.path();
+                        let ext = ep.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                        if ep.is_file() && auto_ui_runtime::ui::photo_service::PHOTO_EXTENSIONS.contains(&ext.as_str()) {
+                            files.push(ep);
+                        }
+                    }
+                }
+                files.sort();
+            } else if p.is_file() {
+                let target_name = p.file_name().map(|n| n.to_os_string());
+                if let Some(parent) = p.parent() {
+                    if let Ok(rd) = std::fs::read_dir(parent) {
+                        for ent in rd.flatten() {
+                            let ep = ent.path();
+                            let ext = ep.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                            if ep.is_file() && auto_ui_runtime::ui::photo_service::PHOTO_EXTENSIONS.contains(&ext.as_str()) {
+                                files.push(ep);
+                            }
+                        }
+                    }
+                    files.sort();
+                    if let Some(tn) = target_name {
+                        if let Some(pos) = files.iter().position(|f| f.file_name() == Some(tn.as_os_str())) {
+                            start_idx = pos;
+                        }
+                    }
+                }
+                if files.is_empty() {
+                    files.push(p);
+                }
+            }
+            guard.0 += 1;
+            let id = format!("img-sess-{}", guard.0);
+            guard.1.insert(id.clone(), ImageSession { files, index: start_idx, requests: 0 });
+            Some(V::String(id))
+        }
+        1 => {
+            let sid = a?.as_str()?;
+            let s = guard.1.get(sid);
+            Some(V::String(serde_json::json!({
+                "session": sid,
+                "count": s.map(|x| x.files.len()).unwrap_or(0),
+                "index": s.map(|x| x.index).unwrap_or(0),
+            }).to_string()))
+        }
+        2 => {
+            let sid = a?.as_str()?;
+            let uri = guard.1.get(sid)
+                .and_then(|s| s.files.get(s.index))
+                .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()).to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Some(V::String(uri))
+        }
+        3 => {
+            let sid = a?.as_str()?;
+            let names: Vec<V> = guard.1.get(sid)
+                .map(|s| s.files.iter()
+                    .map(|p| V::String(p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()))
+                    .collect())
+                .unwrap_or_default();
+            Some(V::Array(names))
+        }
+        4 => {
+            let sid = a?.as_str()?;
+            let delta = integer(b?)?;
+            if let Some(s) = guard.1.get_mut(sid) {
+                if !s.files.is_empty() {
+                    let next = (s.index as i32 + delta).clamp(0, (s.files.len() - 1) as i32) as usize;
+                    s.index = next;
+                }
+                return Some(V::String(format!("ok:{}", s.index)));
+            }
+            Some(V::String(String::new()))
+        }
+        5 => {
+            let sid = a?.as_str()?;
+            let idx = integer(b?)?;
+            let _ = c;
+            if let Some(s) = guard.1.get_mut(sid) {
+                if idx >= 0 && (idx as usize) < s.files.len() {
+                    s.index = idx as usize;
+                }
+                s.requests += 1;
+                return Some(V::String(format!("queued:{}", s.index)));
+            }
+            Some(V::String(String::new()))
+        }
+        6 => {
+            let sid = a?.as_str()?;
+            Some(V::Bool(guard.1.remove(sid).is_some()))
+        }
+        7 => {
+            let sid = a?.as_str()?;
+            let reqs = guard.1.get(sid).map(|s| s.requests).unwrap_or(0);
+            let count = guard.1.get(sid).map(|s| s.files.len()).unwrap_or(0);
+            Some(V::String(serde_json::json!({"session": sid, "count": count, "requests": reqs}).to_string()))
+        }
+        _ => None,
+    }
+}
+
 fn photo_query_service() -> &'static std::sync::Mutex<auto_ui_runtime::ui::photo_service::PhotoQueryService> {
     static SVC: std::sync::OnceLock<std::sync::Mutex<auto_ui_runtime::ui::photo_service::PhotoQueryService>> =
         std::sync::OnceLock::new();
@@ -850,6 +974,12 @@ impl Arena {
                     .and_then(|n| n.to_str())
                     .unwrap_or(p);
                 V::String(base.to_owned())
+            }
+            87 => {
+                let a = if y != 0 { self.get(y) } else { None };
+                let b = if z != 0 { self.get(z) } else { None };
+                let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
+                image_session_op(x, a, b, c)?
             }
             _ => return None,
         };
