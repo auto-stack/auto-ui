@@ -11,6 +11,9 @@
 pub use auto_val;
 
 pub mod component;
+// PLAN-299 (AACE-U1): Pure-Auto AACE AAV multi-instance widget execution engine
+// backed by verified `m8.aace-sdk/1` (`aac1053-compile.exe` + `bin/aav age-dispatch`).
+pub mod aace_aav_engine;
 pub mod desktop_notifications;
 pub mod desktop_surface_client;
 pub mod desktop_tray;

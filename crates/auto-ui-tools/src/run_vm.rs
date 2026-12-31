@@ -477,10 +477,47 @@ pub fn derive_race_desktop_cache_dir(base_root: &Path, engine: &str) -> PathBuf 
         .join(engine.trim().to_ascii_lowercase())
 }
 
-/// PLAN-157 (T-03): Fail-closed AACE desktop execution arm (`AUTO_UI_IMPL=auto`).
-/// Validates the offline `m8.aace-sdk/1` manifest, allocates a RACE-disjoint cache
-/// directory, invokes the SDK compiler with a stripped environment (zero RACE calls),
-/// and records an entry trace asserting `ace_impl = "auto"` & `race_invocations = 0`.
+/// PLAN-299 (AACE-U1 / Root Cause E): Resolve official `packages/themes/themes.at`
+/// when an entry file imports `use themes.themes:` (searches entry ancestors first,
+/// then the `auto-ui` workspace root).
+pub fn discover_aace_theme_package(entry: &Path) -> Option<PathBuf> {
+    let src = std::fs::read_to_string(entry).ok()?;
+    let needs_themes = src.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("use themes.themes") || trimmed.starts_with("use themes:")
+    });
+    if !needs_themes {
+        return None;
+    }
+    let start_dir = auto_ui_runtime::ui::aace_aav_engine::non_empty_parent(entry);
+    for anc in start_dir.ancestors() {
+        let cand = anc.join("packages").join("themes").join("themes.at");
+        if cand.is_file() {
+            return Some(cand);
+        }
+        let sibling = anc
+            .join("auto-ui")
+            .join("packages")
+            .join("themes")
+            .join("themes.at");
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    let repo_cand = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("packages")
+        .join("themes")
+        .join("themes.at");
+    repo_cand.is_file().then_some(repo_cand)
+}
+
+/// PLAN-157 (T-03) + PLAN-299 (AACE-U1): Fail-closed AACE desktop execution arm
+/// (`AUTO_UI_IMPL=auto`). Validates the offline `m8.aace-sdk/1` manifest, allocates
+/// a RACE-disjoint cache directory, invokes the SDK compiler and pure-Auto
+/// `bin/aav age-dispatch` (zero RACE calls), and records an entry trace asserting
+/// `ace_impl = "auto"` & `race_invocations = 0`.
 fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResult<String> {
     let engine = std::env::var("AUTO_UI_ENGINE")
         .unwrap_or_default()
@@ -609,8 +646,109 @@ fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResu
         return Err(err.into());
     }
 
-    // Invoke frozen AACE SDK frontend check in a stripped environment (zero RACE calls).
-    let project_dir = entry.parent().unwrap_or_else(|| Path::new("."));
+    // PLAN-299 (AACE-U1): For `ace` (AAV) lane, try compiling and mounting on pure-Auto
+    // `bin/aav age-dispatch` directly (zero RACE calls, zero leaks).
+    let theme_pkg = discover_aace_theme_package(entry);
+    if engine == "ace" {
+        match auto_ui_runtime::ui::aace_aav_engine::AaceAavEngine::compile_with_validated_sdk(
+            validated.clone(),
+            entry,
+            &cache_dir,
+        ) {
+            Ok(mut aav_engine) => match aav_engine.mount("i0") {
+                Ok(_gen_id) => {
+                    let receipt = aav_engine.receipt();
+                    let summary = format!(
+                        "aace.aav/mounted: sdk={:.12} abc={}B steps={} live_allocs={} race_invocations={}",
+                        receipt.sdk_digest,
+                        receipt.abc_bytes,
+                        receipt.steps,
+                        receipt.live_allocs,
+                        receipt.race_invocations
+                    );
+                    record_ace_entry_trace_with_impl(
+                        entry,
+                        None,
+                        "aace_aav",
+                        &["pure_auto_aav_mounted"],
+                        None,
+                        None,
+                        false,
+                        false,
+                        "aace_aav_mounted",
+                        None,
+                        "auto",
+                        Some(sdk_digest),
+                        Some(&cache_ns),
+                        0,
+                    );
+                    if std::env::var("AUTO_UI_AACE_HEADLESS_VERIFY").as_deref() == Ok("1") {
+                        return Ok(summary);
+                    }
+                    return Err(format!(
+                        "aace.desktop/unsupported: {summary}; shared-window ui980 view projection is pending OS PLAN-157 Phase 2; no RACE fallback"
+                    )
+                    .into());
+                }
+                Err(mount_err) => {
+                    record_ace_entry_trace_with_impl(
+                        entry,
+                        None,
+                        "aace_refused",
+                        &["aace_aav_mount_failed"],
+                        None,
+                        None,
+                        false,
+                        false,
+                        "aace_aav_failed",
+                        Some(&mount_err),
+                        "auto",
+                        Some(sdk_digest),
+                        Some(&cache_ns),
+                        0,
+                    );
+                    return Err(mount_err.into());
+                }
+            },
+            Err(compile_err) => {
+                let err = if let Some(tp) = &theme_pkg {
+                    if compile_err.contains("source.module-missing") {
+                        format!(
+                            "aace.ui/theme-dsl-unsupported: resolved theme package `{}` for `{}` but frozen SDK ({:.12}) does not yet parse `pub theme` declarations ({compile_err}); no RACE fallback",
+                            tp.display(),
+                            entry.display(),
+                            sdk_digest
+                        )
+                    } else {
+                        compile_err
+                    }
+                } else {
+                    compile_err
+                };
+                record_ace_entry_trace_with_impl(
+                    entry,
+                    None,
+                    "aace_refused",
+                    &["aace_checked_fail_closed"],
+                    None,
+                    None,
+                    false,
+                    false,
+                    "aace_unsupported",
+                    Some(&err),
+                    "auto",
+                    Some(sdk_digest),
+                    Some(&cache_ns),
+                    0,
+                );
+                return Err(err.into());
+            }
+        }
+    }
+
+    // Invoke frozen AACE SDK frontend check for `a2r` in a stripped environment (zero RACE calls).
+    // PLAN-299 (Phase 1 review Note #1): normalize bare relative filename empty parent "" -> ".".
+    let project_dir = auto_ui_runtime::ui::aace_aav_engine::non_empty_parent(entry);
     let stem = entry
         .file_stem()
         .and_then(|s| s.to_str())
@@ -639,14 +777,31 @@ fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResu
     let first_line = report.lines().next().unwrap_or("").trim();
 
     let err = if !out.status.success() || first_line.starts_with("ERROR ") || first_line.is_empty() {
-        format!(
-            "aace.desktop/unsupported: AACE SDK ({:.12}) rejected `{}` at check stage ({first_line}); no RACE fallback",
-            sdk_digest,
-            entry.display()
-        )
+        if let Some(tp) = &theme_pkg {
+            if first_line.contains("source.module-missing") {
+                format!(
+                    "aace.ui/theme-dsl-unsupported: resolved theme package `{}` for `{}` but frozen SDK ({:.12}) rejected check ({first_line}); no RACE fallback",
+                    tp.display(),
+                    entry.display(),
+                    sdk_digest
+                )
+            } else {
+                format!(
+                    "aace.desktop/unsupported: AACE SDK ({:.12}) rejected `{}` at check stage ({first_line}); no RACE fallback",
+                    sdk_digest,
+                    entry.display()
+                )
+            }
+        } else {
+            format!(
+                "aace.desktop/unsupported: AACE SDK ({:.12}) rejected `{}` at check stage ({first_line}); no RACE fallback",
+                sdk_digest,
+                entry.display()
+            )
+        }
     } else {
         format!(
-            "aace.desktop/unsupported: AACE SDK ({:.12}) verified `{}` ({first_line}), but widget ui980 host ABI for `{engine}` is pending upstream lowering; no RACE fallback",
+            "aace.desktop/unsupported: AACE SDK ({:.12}) verified `{}` ({first_line}), but AA2R widget ui980 lowering for `{engine}` is pending upstream AACE-L1; no RACE fallback",
             sdk_digest,
             entry.display()
         )
@@ -3806,5 +3961,90 @@ mod plan146_package_entry_tests {
                 && mismatch_err.contains("no RACE fallback"),
             "unexpected digest mismatch err: {mismatch_err}"
         );
+    }
+
+    #[test]
+    fn plan299_discover_aace_theme_package_resolves_counter_themes_at() {
+        let counter = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("ui")
+            .join("002-counter")
+            .join("src")
+            .join("front")
+            .join("app.at");
+        let found = super::discover_aace_theme_package(&counter)
+            .expect("002-counter imports themes.themes and must resolve packages/themes/themes.at");
+        assert!(
+            found.ends_with(Path::new("packages").join("themes").join("themes.at")),
+            "unexpected theme path: {}",
+            found.display()
+        );
+        assert!(found.is_file());
+
+        // Plain widget without theme import returns None.
+        let dir = ScratchDir::new("p299-no-theme");
+        let plain = dir.path().join("app.at");
+        write_file(&plain, "widget App { view { text \"hi\" {} } }\n");
+        assert_eq!(super::discover_aace_theme_package(&plain), None);
+    }
+
+    #[test]
+    fn plan299_live_frozen_sdk_run_vm_headless_aav_mount_records_zero_race() {
+        let Some(sdk_root) = std::env::var_os("AUTO_AACE_SDK_ROOT")
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+        else {
+            eprintln!("SKIP: AUTO_AACE_SDK_ROOT not set; live run_vm AAV mount test skipped");
+            return;
+        };
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_ENGINE",
+            super::ACE_IMPL_ENV,
+            super::AACE_SDK_ROOT_ENV,
+            "AUTO_AACE_SDK_DIGEST",
+            super::AACE_CACHE_ROOT_ENV,
+            super::ACE_ENTRY_TRACE_ENV,
+            "AUTO_UI_AACE_HEADLESS_VERIFY",
+        ]);
+        let dir = ScratchDir::new("p299-live-aav");
+        let entry = dir.path().join("app.at");
+        write_file(
+            &entry,
+            r#"widget App {
+    msg { Inc }
+    model { var count int = 0 }
+    view { col { text f"Counter: ${.count}" {} } }
+    on { .Inc -> { .count += 1 } }
+}
+"#,
+        );
+        let trace = dir.path().join("trace.jsonl");
+        let cache = dir.path().join("cache");
+
+        super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
+        super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
+        super::process_env::EnvGuard::set(super::AACE_SDK_ROOT_ENV, sdk_root.to_str().unwrap());
+        std::env::remove_var("AUTO_AACE_SDK_DIGEST");
+        super::process_env::EnvGuard::set(super::AACE_CACHE_ROOT_ENV, cache.to_str().unwrap());
+        super::process_env::EnvGuard::set(super::ACE_ENTRY_TRACE_ENV, trace.to_str().unwrap());
+        super::process_env::EnvGuard::set("AUTO_UI_AACE_HEADLESS_VERIFY", "1");
+
+        let ok = super::run_ace_entry_file(entry.to_str().unwrap())
+            .expect("pure-Auto AAV compile & mount must succeed on frozen SDK");
+        assert!(
+            ok.contains("aace.aav/mounted:")
+                && ok.contains("live_allocs=0")
+                && ok.contains("race_invocations=0"),
+            "unexpected ok summary: {ok}"
+        );
+
+        let lines = std::fs::read_to_string(&trace).expect("trace written");
+        let rec: serde_json::Value =
+            serde_json::from_str(lines.lines().last().unwrap()).expect("valid json trace");
+        assert_eq!(rec["ace_impl"], "auto");
+        assert_eq!(rec["race_invocations"], 0);
+        assert_eq!(rec["stage"], "aace_aav_mounted");
     }
 }

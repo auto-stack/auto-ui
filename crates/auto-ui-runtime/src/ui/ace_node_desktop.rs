@@ -80,6 +80,10 @@ pub(super) enum BridgeEngine {
     /// `ace-a2x-rust` instead of machine code.
     #[cfg(windows)]
     A2r(super::ace_a2r_guest::A2rGuestEngine),
+    /// PLAN-299 (AACE-U1): Pure-Auto AACE AAV engine backed by verified
+    /// `m8.aace-sdk/1` (`bin/aac1053-compile.exe` + `bin/aav age-dispatch`).
+    #[allow(dead_code)]
+    AaceAav(super::aace_aav_engine::AaceAavEngine),
 }
 
 impl BridgeEngine {
@@ -95,6 +99,10 @@ impl BridgeEngine {
             Self::Ac(e) => e.mount(identity, initials),
             #[cfg(windows)]
             Self::A2r(e) => e.mount(identity, initials),
+            Self::AaceAav(e) => {
+                let _ = initials;
+                e.mount(identity)
+            }
         }
     }
 
@@ -106,6 +114,7 @@ impl BridgeEngine {
             Self::Ac(e) => e.read_all(identity),
             #[cfg(windows)]
             Self::A2r(e) => e.read_all(identity),
+            Self::AaceAav(e) => e.read_all_bridge(identity),
         }
     }
 
@@ -138,6 +147,15 @@ impl BridgeEngine {
             Self::Ac(e) => e.dispatch(identity, msg, args),
             #[cfg(windows)]
             Self::A2r(e) => e.dispatch(identity, msg, args),
+            Self::AaceAav(e) => {
+                if args.is_some_and(|a| !a.is_empty()) {
+                    return Err(
+                        "aace.aav/payload-args-unsupported: parameterized AACE AAV event payloads are pending Wave 2"
+                            .to_string(),
+                    );
+                }
+                e.dispatch_bridge(identity, msg)
+            }
         }
     }
 }
@@ -8138,6 +8156,7 @@ impl NodeDesktopBridge {
             Some(BridgeEngine::A2r(_)) => "a2r",
             Some(BridgeEngine::Component(_)) => "av",
             Some(BridgeEngine::Package(_)) => "package",
+            Some(BridgeEngine::AaceAav(_)) => "aace-aav",
             None => "static",
         };
         #[cfg(windows)]
