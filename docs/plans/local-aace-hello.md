@@ -5,9 +5,9 @@ feature_name: aace-hello
 author: [Codex]
 created_at: 2026-12-30
 updated_at: 2026-12-31
-plan_revision: 9
-current_step: 38
-total_steps: 38
+plan_revision: 10
+current_step: 42
+total_steps: 42
 depends_on: []
 supersedes_spec_components: []
 new_spec_components: []
@@ -121,6 +121,10 @@ AC-07 解析不再超时，原文件未变。AC-08 四种语法完整用于 Calc
 - [x] T-36 018 Book Reader
 - [x] T-37 019 Video App
 - [x] T-38 回归、对照和交接
+- [x] T-39 Spark Linux ARM64 桌面窗口、X11 `WM_DELETE_WINDOW`、隔离进程、`libmpv.so.2` 与 `linux-x11` 适配
+- [x] T-40 Spark Linux ARM64 复验 001、002、AutoCalc、016–019 与 018/019 18 场退出压测
+- [x] T-41 Spark Linux ARM64 逐项打通 020–024 三路构建、真窗交互与对比回归
+- [x] T-42 Spark Linux ARM64 12 应用宏观矩阵与 AutoCalc 微基准性能对比及下沉分析
 
 ## 9. 复审记录
 stage: new · LOCAL-UI-AACE-HELLO r1 · outcome: pass · next: work。用户已授权本地验证。
@@ -262,6 +266,19 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
 ### 2026-12-31 · 主线集成复核
 
 在 `origin/master@f7676b6b1` 上先接入 71 个桌面提交至 `09568c64b`，再重放 `fix-aace-hello@fc296971e` 的 22 个提交。整合代码 `1c355bec7` 的 22 个补丁均与原分支对应。两个涉及共同文件的变动各自保留了运行库标准库绑定与网格缓存特性，以及编辑器和网格的渲染逻辑。复验 AACE 67 项和桌面 55 项 Python 用例通过。以上为脚本复验，Linux 及三路实窗仍按[接续顺序](../design/autoui/desktop-release-roadmap.md#spark-handoff)单独验证。
+
+### 2026-12-31 · Spark Linux ARM64 试点（r10：平台适配 + 020–024 + 三路性能）
+
+在 Spark Linux ARM64（独立工作树 `/home/zpm/autostack/.wt/aace-spark/auto-ui`，分支 `aace-spark-ui`，仅本地验证未推送）完成三阶段任务，未修改任何示例（`examples/ui/*`、`packages/*`、`auto-calc`）或 Cranelift 后端：
+
+- **第一阶段**：`aace_link.py`、`aace_app_window.py`、`aace_isolated.py`、`test_aace_demo_window.py`、`check_aace_app.py`、`check_aace_demos.py`、`aace_video_probe.py`、`aace_perf.rs`、`prepare_aace_perf.py` 适配 Linux ARM64（保留 Windows x64 支持）。在 Xorg `DISPLAY=:1` + `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` 下复验 `001`、`002`、`AutoCalc`（10 场×3 路，零 PNG 差异）、`016`–`019`（零 PNG 差异）全部通过；`018`/`019` 连续 18 场（36 次关窗）全部 `exit=0` 零超时。
+- **第二阶段（020–024 逐项三路真窗实测）**：
+  - **020 Music Player**（17 步）：支持 `AUTO_MEDIA_ROOT` 映射至本地目录扫描（`auto-media-core`）、真实 `libmpv.so.2` 音频解码播放/暂停/定位 1.5s/音量/静音/1.5× 倍速、切曲、收藏、循环模式、队列抽屉、视图与深浅主题切换、缺失目录恢复与关窗释放。三路全通过（AAV 2009ms / AAC 1449ms / AA2R 1415ms）。
+  - **021 Blog Viewer**（22 步）：支持根模块 `use store`、`str.split`、`textarea` 绑定，验分类筛选、详情分段、鼓掌切换、发布校验与草稿保留、两步删除及重启持久化。三路零 PNG 差异 `[]`（1270 / 1322 / 1293 ms）。
+  - **022 Kanban**（9 步）：支持容器拖拽/键属性，验同名双卡片按 ID 独立跨列移动（To Do→In Progress→Done）与删除、深浅主题与重启持久化。三路零 PNG 差异 `[]`（871 / 823 / 838 ms）。
+  - **023 RealWorld**（22 步）：支持多 Store（`AuthStore`+`ArticleStore`）、字符串路由参数、`str.find/slice`、`type="password"` 掩码与脱敏追踪、参数化 `link`，验 7 路由登录鉴权、跨 Store Token 发帖、收藏、评论、资料关注、设置登出与重启恢复。三路零 PNG 差异 `[]`（1261 / 1303 / 1312 ms）。
+  - **024 Charts**（9 步）：支持多组件库按需闭包（`chart-widgets`）、kebab-case 标签、`svgdoc:` 矢量绘制、`View::MouseArea`、`math.{cos,sin,atan2}`、`str.replace`、条件 `when:` 定时器、ADR-19 prop 变更重算 `Init`、`float` 声明/赋值强转与深表达式溢出，验 Line/Bar/Area/Donut 四图几何与流式 `Tick`/Reset。三路零 PNG 差异 `[]`（1155 / 1129 / 1096 ms）。
+- **第三阶段（性能基线，产物位于 `/home/zpm/autostack/plan-artifacts/aace-spark/bench/`）**：完成 12 应用宏观构建/体积/冷启/内存矩阵与 AutoCalc 10 项微基准 + 宿主调用计数归因。
 
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。

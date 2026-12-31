@@ -4,6 +4,7 @@ use auto_ui_runtime::ui::iced::IntoIcedElement;
 use std::hint::black_box;
 use std::time::Instant;
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 struct Counters {
@@ -16,10 +17,12 @@ struct Counters {
     peak_pagefile: usize,
     private_bytes: usize,
 }
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn K32GetProcessMemoryInfo(process: isize, data: *mut Counters, bytes: u32) -> i32;
 }
+#[cfg(windows)]
 fn memory() -> [usize; 4] {
     let mut c = Counters::default();
     let bytes = size_of::<Counters>() as u32;
@@ -27,6 +30,28 @@ fn memory() -> [usize; 4] {
     // SAFETY: -1 is GetCurrentProcess(). Counters is a PROCESS_MEMORY_COUNTERS_EX.
     assert_ne!(unsafe { K32GetProcessMemoryInfo(-1, &mut c, bytes) }, 0);
     [c.ws, c.private_bytes, c.peak_ws, c.peak_pagefile]
+}
+
+#[cfg(target_os = "linux")]
+fn memory() -> [usize; 4] {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mut rss = 0usize;
+    let mut anon = 0usize;
+    let mut hwm = 0usize;
+    let mut peak = 0usize;
+    for line in status.lines() {
+        let kb = |prefix: &str| {
+            line.strip_prefix(prefix)
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|n| n.parse::<usize>().ok())
+                .map(|v| v * 1024)
+        };
+        if let Some(v) = kb("VmRSS:") { rss = v; }
+        else if let Some(v) = kb("RssAnon:") { anon = v; }
+        else if let Some(v) = kb("VmHWM:") { hwm = v; }
+        else if let Some(v) = kb("VmPeak:") { peak = v; }
+    }
+    [rss, anon, hwm, peak]
 }
 
 fn eval(case: &str) -> String {

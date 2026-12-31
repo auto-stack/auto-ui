@@ -1,12 +1,16 @@
 """Prepare timing, counting and isolated A/B binaries from a measured Release."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 import time
 import re
 from aace_link import _build
+
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+LIB_NAME = "app.lib" if os.name == "nt" else "libapp.a"
 
 
 def digest(p):
@@ -58,16 +62,17 @@ def build(original, out, target, mode):
     runtime = original / "code/runtime.rs"
     project = original / "project"
     if not (record["release"] and digest(runtime) == record["runtime_sha256"]
-            and digest(original / "bin/auto-calc.exe") == record["executable_sha256"]
+            and digest(original / ("bin/auto-calc" + EXE_SUFFIX)) == record["executable_sha256"]
             and digest(project / "src/palettes.json") == record["palettes_sha256"]):
         raise ValueError("changed input project")
-    if record["object_sha256"] and digest(original / "code/app.lib") != record["object_sha256"]:
+    if record["object_sha256"] and digest(original / "code" / LIB_NAME) != record["object_sha256"]:
         raise ValueError("changed AAC library")
     folder = out / "project"
     src = folder / "src"
     src.mkdir(parents=True)
-    for file in ("Cargo.lock", "build.rs", "app.rc", "app.ico","src/palette.rs","src/palettes.json"):
-        shutil.copyfile(project / file, folder / file)
+    for file in ("Cargo.lock", "build.rs", "app.rc", "app.ico", "src/palette.rs", "src/palettes.json"):
+        if (project / file).is_file():
+            shutil.copyfile(project / file, folder / file)
     name = "calc-probe-" + sha256(str(folder).encode()).hexdigest()[:16]
     manifest = (project / "Cargo.toml").read_text(encoding="utf8")
     manifest, n = re.subn(r'name = "aace-app-[0-9a-f]+"', f'name = "{name}"', manifest)
@@ -120,8 +125,8 @@ fn ram_store()-> &'static Mutex<std::collections::HashMap<String,String>> {
     if let Ok(case) = std::env::var("AACE_PERF_CASE")""")
     (src / "main.rs").write_bytes(main.encode())
     exe = _build(folder, name, target, True, out, "probe-")
-    result = out / "probe.exe"
-    shutil.copyfile(exe, result)
+    result = out / ("probe" + EXE_SUFFIX)
+    shutil.copy2(exe, result)
     data = dict(mode=mode, original=record["executable_sha256"], runtime=digest(runtime),
                 probe=digest(result), bench=digest(src / "perf.rs"), sec=time.perf_counter()-start)
     if measure_grid:
@@ -133,5 +138,6 @@ fn ram_store()-> &'static Mutex<std::collections::HashMap<String,String>> {
 if __name__ == "__main__":
     original, dest, target = (Path(p).resolve() for p in sys.argv[1:4])
     for mode in sys.argv[4:]:
-        for key in ("AAC", "AA2R", "AAV"):
-            build(original / key, dest / mode / key, target, mode)
+        for key in ("aac", "aa2r", "aav"):
+            src_dir = original / key if (original / key).is_dir() else original / key.upper()
+            build(src_dir, dest / mode / key, target, mode)
