@@ -1,7 +1,7 @@
 ---
 roadmap_id: AACE-U1
 plan_id: PLAN-299
-status: execution_done
+status: reviewed
 feature_name: aace-u1-pure-auto-aav-engine-and-theme-resolution
 author: [Antigravity]
 created_at: 2026-12-31
@@ -93,6 +93,7 @@ total_steps: 4
 |---|---|---|---|---|---|
 | 2026-12-31 | `new` | `PLAN-299 r1` | `pass` | `work` | 基于 `auto-ui@5a84e46b` 与 `OS PLAN-157` 阶段 1 复审结论立项，`.next-id` 推进至 `300`。 |
 | 2026-12-31 | `work` | `PLAN-299 r1` | `pass` (`execution_done`) | `review`（独立终审） | 专树 `/home/zpm/autostack/.wt/ui-299/auto-ui`（`plan-299-dev`，基线 `5a84e46b`），只读依赖 `auto-lang@8fa5460e5f`、冻结 SDK `plan-artifacts/plan-1526/sdk-v1`（`d44380cd6153ec87...`）。`T-01`～`T-03` 全部完成，8 项单测与冻结 M8.5 SDK 实跑用例全绿（最慢 `3.93s` 墙钟 / `3.52s` 用例耗时，远低于 `10s` 红线）。 |
+| 2026-12-31 | `review (final)` | `PLAN-299 r1` | `final pass` (`reviewed`) | `merge` | 独立终审绑定实现提交 `fdfd038bc741a72ba809af5c5269d105333fa425`（基线 `5a84e46b`，冻结 SDK `d44380cd6153ec87...`）。`AC-01`～`AC-04` 全部实证通过：4 个新增 `plan299_*` 用例 `0.007s`～`2.527s`（均 `<=10.000s`），无 SDK 干净跳过，4 个 `plan157_*` 与 12 个默认 `rust` 轨用例全绿，零 symlink / 零 `specs.json` 写入 / 零 RACE 调用。详见 [独立终审记录](../reviews/plan-299.md)。 |
 
 ### 本阶段实测记录（2026-12-31，debug/test profile）
 
