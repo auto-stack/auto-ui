@@ -1,7 +1,7 @@
 ---
 roadmap_id: AACE-U2
 plan_id: PLAN-300
-status: execution_done
+status: reviewed
 feature_name: aace-u2-live-aav-desktop-projection
 author: [Antigravity]
 created_at: 2026-12-31
@@ -81,3 +81,4 @@ total_steps: 4
 |---|---|---|---|---|---|
 | 2026-12-31 | `new` | `PLAN-300 r1` | `pass` | `work` | 基于 `auto-ui@f7676b6b`（`UI-299` 已归档）立项，`.next-id` 推进至 `301`。 |
 | 2026-12-31 | `work` | `PLAN-300 r1` | `execution_done` | `review` | T-01～T-03 全部实现并在冻结 M8.5 SDK 下零 RACE 实测通过（全部用例 `<=2.50s`），待独立终审。 |
+| 2026-12-31 | `review (final)` | `PLAN-300 r1` | `final pass` (`reviewed`) | `merge` | 独立终审绑定实现提交 `f96e62113ca4c857981584c2ac3e7999c6768421`（基线 `f7676b6b`，冻结 SDK `d44380cd6153ec87...`），并同步抽查 `auto-os@693a74c3`。`AC-01`～`AC-03` 全部实证通过：全部新增与加固用例 `0.007s`～`2.475s`（均 `<=10.000s`），无 SDK 优雅跳过，默认 `rust` 轨与 `auto-os` 4 项 `p157_*` 全绿，零 `av_call`/零 `install_ui980_lane`/零 symlink/零 `specs.json` 写入。详见 [独立终审记录](../reviews/plan-300.md)。 |
