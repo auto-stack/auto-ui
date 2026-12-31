@@ -20,6 +20,53 @@ def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def sidecars(pac):
+    """Read literal rust_sidecar module lists without admitting unrelated Rust files."""
+    tokens = [m[0] for m in re.finditer(
+        r'"(?:\\.|[^"\\])*"|//[^\n]*|#[^\n]*|/\*.*?\*/|\w+|\S',
+        pac.read_text("utf8"), re.S) if not m[0].startswith(("//", "#", "/*"))]
+    if "rust_sidecar" not in tokens:
+        return {}
+    rest = iter(tokens[tokens.index("rust_sidecar") + 1:])
+    first = next(rest, None)
+    if (next(rest, None) if first == ":" else first) != "{":
+        raise ValueError("expected a literal rust_sidecar block")
+    result = {}
+    for token in rest:
+        if token == "}":
+            return result
+        if token != "modules":
+            continue
+        if (next(rest, None), next(rest, None)) != (":", "["):
+            raise ValueError("expected a literal rust_sidecar.modules list")
+        for entry in rest:
+            if entry == "]":
+                break
+            if entry == ",":
+                continue
+            if not entry.startswith('"'):
+                raise ValueError("expected a literal sidecar path")
+            name, _, rel = json.loads(entry).partition(":")
+            name, rel = name.strip(), rel.strip().replace("\\", "/")
+            if (not re.fullmatch(r"[a-z_][a-zA-Z_0-9]*", name) or name in result
+                    or not rel.endswith(".rs") or ":" in rel
+                    or any(part in ("", ".", "..") for part in rel.split("/"))):
+                raise ValueError(f"invalid Rust sidecar {entry}")
+            result[name] = rel
+    raise ValueError("unterminated rust_sidecar block")
+
+
+def stage_native_modules(project, out):
+    # rustc builds out/native.rs, not generated/src/main.rs. Its mod declarations
+    # therefore need the generator's named module files next to the new crate root.
+    for name, rel in sidecars(project / "pac.at").items():
+        source = project / "generated/src" / (name + ".rs")
+        if digest(source) != digest(project / rel):
+            raise ValueError(f"generated sidecar changed: {name}")
+        with (out / source.name).open("xb") as dst:
+            dst.write(source.read_bytes())
+
+
 def stage(root, out, name):
     project = Path("auto-edit/specs/auto-edit" if name == "edit" else "auto-jade")
     modules = [project, Path("auto-lang/packages/blueprints")]
@@ -33,10 +80,18 @@ def stage(root, out, name):
         entries = subprocess.check_output(
             ["git", "-C", origin, "ls-files", "-z", "--", "."]
         ).decode("utf8").split("\0")
+        rust = set()
+        if module == project:
+            rust = set(sidecars(origin / "pac.at").values())
+            for rel in rust:
+                src = origin / rel
+                if (rel not in entries or not src.is_file()
+                        or not src.resolve().is_relative_to(origin.resolve())):
+                    raise ValueError(f"sidecar must be a tracked file in the package: {rel}")
         for rel in entries:
-            if not rel or not rel.endswith((".at", "theme-package.json")):
+            if rel not in rust and not rel.endswith((".at", "theme-package.json")):
                 continue
-            if module == project and not rel.startswith(("src/", "vendor/")) and rel != "pac.at":
+            if module == project and rel not in rust and not rel.startswith(("src/", "vendor/")) and rel != "pac.at":
                 continue
             src, dst = origin / rel, out / module / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -141,6 +196,7 @@ def build(o):
         source = link_app_root(o.ac_surface, o.ac_bridge, out, controls(o.root, project, o.app),
                                source, allow_native=o.app == "jade")
     code = out / "native.rs"
+    stage_native_modules(project, out)
     code.write_text(sync_entry(source, o.app), encoding="utf8")
     shutil.copyfile(o.icon, out / "app.ico")
     (out / "app.rc").write_text('1 ICON "app.ico"\n', encoding="ascii")
