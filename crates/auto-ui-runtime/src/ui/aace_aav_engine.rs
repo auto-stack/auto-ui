@@ -101,6 +101,8 @@ pub struct AaceAavEngine {
     abc_bytes: usize,
     /// Ordered `(field_name, init_abc_symbol)` matching cell indices `0..N`.
     globals: Vec<(String, String)>,
+    /// Ordered view text templates extracted from `view { ... text ... }` leaves.
+    text_templates: Vec<String>,
     /// Map from semantic message name (e.g. `Inc`), HIR name (`__age_handler_414`),
     /// and ABC symbol (`d414`) to canonical ABC handler symbol (`d414`).
     handler_map: BTreeMap<String, String>,
@@ -217,11 +219,14 @@ impl AaceAavEngine {
             }
         }
 
+        let text_templates = extract_view_text_templates(&src);
+
         Ok(Self {
             sdk,
             abc_path,
             abc_bytes,
             globals: parsed.globals,
+            text_templates,
             handler_map,
             instances: Vec::new(),
             next_generation: 1,
@@ -261,7 +266,10 @@ impl AaceAavEngine {
     }
 
     /// Mount a named widget instance and initialize all model cells inside pure-Auto `bin/aav`.
+    /// PLAN-300 (UI-299 review note #1): snapshots prior instances and rolls back atomically on failure.
     pub fn mount(&mut self, identity: &str) -> Result<u64, String> {
+        let prev_instances = self.instances.clone();
+        let prev_gen = self.next_generation;
         let gen_id = self.next_generation;
         self.next_generation += 1;
         if let Some(slot) = self.instances.iter_mut().find(|s| s.identity == identity) {
@@ -276,8 +284,30 @@ impl AaceAavEngine {
                 state: Vec::new(),
             });
         }
-        self.sync_all_instances()?;
+        if let Err(err) = self.sync_all_instances() {
+            self.instances = prev_instances;
+            self.next_generation = prev_gen;
+            return Err(err);
+        }
         Ok(gen_id)
+    }
+
+    /// Render view text leaves by interpolating `${.field}` / `${field}` directly from
+    /// pure-Auto `AaceValue` state (zero RACE calls).
+    pub fn render_texts(&self, identity: &str) -> Option<Vec<String>> {
+        let state = self.read_all(identity)?;
+        Some(self.render_texts_from_state(&state))
+    }
+
+    pub fn render_texts_from_state(&self, state: &[(String, AaceValue)]) -> Vec<String> {
+        self.text_templates
+            .iter()
+            .map(|tpl| interpolate_template(tpl, state))
+            .collect()
+    }
+
+    pub fn text_template_count(&self) -> usize {
+        self.text_templates.len()
     }
 
     /// Read back the current scalar/string model state of a mounted instance.
@@ -345,13 +375,18 @@ impl AaceAavEngine {
             ));
         }
         let state = self.dispatch(identity, msg)?;
+        let texts = if self.text_templates.is_empty() {
+            None
+        } else {
+            Some(self.render_texts_from_state(&state))
+        };
         let converted = state
             .into_iter()
             .map(|(k, v)| (k, v.to_ace_state_value()))
             .collect();
         Ok((
             super::ace_state_bridge::DispatchOutcome::Delivered(converted),
-            None,
+            texts,
         ))
     }
 
@@ -541,29 +576,176 @@ pub fn decode_aac_global_field_name(hir_init_name: &str) -> String {
 }
 
 /// Parse verified HIR declarations emitted by `aac1053-compile.exe` (`AAC1047_HIR=verify`).
+/// PLAN-300 (UI-299 review note #2): aligns global cell order with `module.global.get:`
+/// intrinsic declarations when present so cell indices remain accurate even if `__aac_init_*`
+/// functions are emitted in a different order.
 pub fn parse_widget_hir(hir_text: &str) -> Result<ParsedWidgetHir, String> {
-    let mut globals = Vec::new();
+    let mut init_by_field = BTreeMap::<String, String>::new();
+    let mut init_order = Vec::<String>::new();
+    let mut global_get_order = Vec::<String>::new();
     let mut handlers = Vec::new();
     for line in hir_text.lines() {
         let trimmed = line.trim();
-        if !trimmed.starts_with("function ") {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let _kw = parts.next();
-        let Some(abc_id) = parts.next() else { continue };
-        let Some(name_start) = trimmed.find("name: \"") else { continue };
-        let after = &trimmed[name_start + 7..];
-        let Some(name_end) = after.find('"') else { continue };
-        let hir_name = &after[..name_end];
-        if hir_name.starts_with("__aac_init_") {
-            let field = decode_aac_global_field_name(hir_name);
-            globals.push((field, abc_id.to_string()));
-        } else if hir_name.starts_with("__age_handler_") {
-            handlers.push((hir_name.to_string(), abc_id.to_string()));
+        if trimmed.starts_with("function ") {
+            let mut parts = trimmed.split_whitespace();
+            let _kw = parts.next();
+            let Some(abc_id) = parts.next() else { continue };
+            let Some(name_start) = trimmed.find("name: \"") else { continue };
+            let after = &trimmed[name_start + 7..];
+            let Some(name_end) = after.find('"') else { continue };
+            let hir_name = &after[..name_end];
+            if hir_name.starts_with("__aac_init_") {
+                let field = decode_aac_global_field_name(hir_name);
+                if !init_by_field.contains_key(&field) {
+                    init_order.push(field.clone());
+                }
+                init_by_field.insert(field, abc_id.to_string());
+            } else if hir_name.starts_with("__age_handler_") {
+                handlers.push((hir_name.to_string(), abc_id.to_string()));
+            }
+        } else if trimmed.starts_with("intrinsic ") {
+            if let Some(sym_start) = trimmed.find("symbol: \"module.global.get:") {
+                let after = &trimmed[sym_start + "symbol: \"module.global.get:".len()..];
+                if let Some(sym_end) = after.find('"') {
+                    let mangled = &after[..sym_end];
+                    let field = decode_aac_global_field_name(mangled);
+                    if !global_get_order.contains(&field) {
+                        global_get_order.push(field);
+                    }
+                }
+            }
         }
     }
+    let ordered_fields: Vec<String> = if !global_get_order.is_empty() {
+        let mut out = Vec::new();
+        for f in global_get_order {
+            if init_by_field.contains_key(&f) {
+                out.push(f);
+            }
+        }
+        for f in init_order {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        out
+    } else {
+        init_order
+    };
+    let globals = ordered_fields
+        .into_iter()
+        .filter_map(|f| init_by_field.remove(&f).map(|id| (f, id)))
+        .collect();
     Ok(ParsedWidgetHir { globals, handlers })
+}
+
+/// Extract ordered `text f"..."` / `text "..."` / `` text `...` `` leaf templates from `view { ... }`.
+pub fn extract_view_text_templates(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_view = false;
+    let mut depth: i32 = 0;
+    for raw_line in src.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !in_view {
+            if line == "view {" || line.starts_with("view {") {
+                in_view = true;
+                depth = 1;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("text ") {
+            let rest = rest.trim_start();
+            if let Some(tpl) = extract_quoted_template(rest) {
+                out.push(tpl);
+            }
+        } else if let Some(rest) = line.strip_prefix("text(") {
+            let rest = rest.trim_start();
+            if let Some(tpl) = extract_quoted_template(rest) {
+                out.push(tpl);
+            }
+        }
+        for ch in line.chars() {
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+            }
+        }
+        if depth <= 0 {
+            break;
+        }
+    }
+    out
+}
+
+fn extract_quoted_template(rest: &str) -> Option<String> {
+    let (delim, after) = if let Some(s) = rest.strip_prefix("f\"") {
+        ('"', s)
+    } else if let Some(s) = rest.strip_prefix('"') {
+        ('"', s)
+    } else if let Some(s) = rest.strip_prefix('`') {
+        ('`', s)
+    } else {
+        return None;
+    };
+    let mut buf = String::new();
+    let mut chars = after.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                match next {
+                    'n' => buf.push('\n'),
+                    't' => buf.push('\t'),
+                    other => buf.push(other),
+                }
+            }
+            continue;
+        }
+        if c == delim {
+            return Some(buf);
+        }
+        buf.push(c);
+    }
+    None
+}
+
+fn format_aace_value(v: &AaceValue) -> String {
+    match v {
+        AaceValue::Int(i) => i.to_string(),
+        AaceValue::Bool(b) => b.to_string(),
+        AaceValue::Str(s) => s.clone(),
+        AaceValue::F32(f) => format!("{f}"),
+        AaceValue::F64(f) => format!("{f}"),
+    }
+}
+
+/// Interpolate `${.field}` and `${field}` placeholders from pure-Auto `AaceValue` state.
+pub fn interpolate_template(template: &str, state: &[(String, AaceValue)]) -> String {
+    let mut out = String::with_capacity(template.len() + 16);
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            if let Some(close_rel) = template[i + 2..].find('}') {
+                let expr = template[i + 2..i + 2 + close_rel].trim();
+                let key = expr.strip_prefix('.').unwrap_or(expr);
+                if let Some((_, val)) = state.iter().find(|(n, _)| n == key) {
+                    out.push_str(&format_aace_value(val));
+                } else {
+                    out.push_str(&template[i..i + 2 + close_rel + 1]);
+                }
+                i += 2 + close_rel + 1;
+                continue;
+            }
+        }
+        let ch = template[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// Extract ordered `.MsgName ->` arm names from a widget's `on { ... }` block.
@@ -708,6 +890,46 @@ widget App {
             non_empty_parent(Path::new("/tmp/x/app.at")),
             Path::new("/tmp/x")
         );
+
+        // PLAN-300: text template extraction, interpolation, and module.global.get cell alignment.
+        let view_src = r#"
+widget App {
+    view {
+        col {
+            text f"Counter: ${.count} (${.theme_name})" {}
+            text "Static label" {}
+        }
+    }
+}
+"#;
+        let tpls = extract_view_text_templates(view_src);
+        assert_eq!(
+            tpls,
+            vec!["Counter: ${.count} (${.theme_name})", "Static label"]
+        );
+        let state = vec![
+            ("count".to_string(), AaceValue::Int(7)),
+            ("theme_name".to_string(), AaceValue::Str("Solarized".into())),
+        ];
+        assert_eq!(
+            interpolate_template(&tpls[0], &state),
+            "Counter: 7 (Solarized)"
+        );
+
+        let reordered_hir = r#"
+ function d1772 s1772 { name: "__aac_init_g7_counterm3_app_theme_name"; body: "b1" }
+ function d1745 s1745 { name: "__aac_init_g7_counterm3_app_count"; body: "b2" }
+ intrinsic d1743 s1743 { symbol: "module.global.get:g7_counterm3_app_count"; effect: pure }
+ intrinsic d1770 s1770 { symbol: "module.global.get:g7_counterm3_app_theme_name"; effect: pure }
+"#;
+        let aligned = parse_widget_hir(reordered_hir).unwrap();
+        assert_eq!(
+            aligned.globals,
+            vec![
+                ("count".to_string(), "d1745".to_string()),
+                ("theme_name".to_string(), "d1772".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -822,6 +1044,21 @@ widget App {
         assert_eq!(receipt.live_allocs, 0);
         assert!(receipt.steps > 0);
         assert!(receipt.abc_bytes > 0);
+
+        // PLAN-300 / UI-299 Note #1: failed mount rolls back instances & next_generation atomically.
+        let before_next_gen = engine.next_generation;
+        let before_count = engine.instances.len();
+        let saved_aav = engine.sdk.aav_path.clone();
+        engine.sdk.aav_path = scratch.join("nonexistent-aav-bin");
+        let mount_err = engine.mount("i_fail").unwrap_err();
+        assert!(
+            mount_err.contains("aace.aav/spawn"),
+            "expected spawn refusal on missing aav bin, got: {mount_err}"
+        );
+        assert_eq!(engine.instances.len(), before_count);
+        assert_eq!(engine.next_generation, before_next_gen);
+        assert!(engine.read_all("i_fail").is_none());
+        engine.sdk.aav_path = saved_aav;
 
         let _ = fs::remove_dir_all(&scratch);
     }

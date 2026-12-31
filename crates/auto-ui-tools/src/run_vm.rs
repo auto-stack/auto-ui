@@ -646,85 +646,129 @@ fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResu
         return Err(err.into());
     }
 
-    // PLAN-299 (AACE-U1): For `ace` (AAV) lane, try compiling and mounting on pure-Auto
-    // `bin/aav age-dispatch` directly (zero RACE calls, zero leaks).
+    // PLAN-299 / PLAN-300 (AACE-U1 / AACE-U2): For `ace` (AAV) lane, compile and execute
+    // directly on pure-Auto `bin/aav age-dispatch` (zero RACE calls, zero leaks).
     let theme_pkg = discover_aace_theme_package(entry);
     if engine == "ace" {
-        match auto_ui_runtime::ui::aace_aav_engine::AaceAavEngine::compile_with_validated_sdk(
-            validated.clone(),
-            entry,
-            &cache_dir,
-        ) {
-            Ok(mut aav_engine) => match aav_engine.mount("i0") {
-                Ok(_gen_id) => {
-                    let receipt = aav_engine.receipt();
-                    let summary = format!(
-                        "aace.aav/mounted: sdk={:.12} abc={}B steps={} live_allocs={} race_invocations={}",
-                        receipt.sdk_digest,
-                        receipt.abc_bytes,
-                        receipt.steps,
-                        receipt.live_allocs,
-                        receipt.race_invocations
+        let wrap_aace_err = |compile_err: String| -> String {
+            if let Some(tp) = &theme_pkg {
+                if compile_err.contains("source.module-missing") {
+                    return format!(
+                        "aace.ui/theme-dsl-unsupported: resolved theme package `{}` for `{}` but frozen SDK ({:.12}) does not yet parse `pub theme` declarations ({compile_err}); no RACE fallback",
+                        tp.display(),
+                        entry.display(),
+                        sdk_digest
                     );
-                    record_ace_entry_trace_with_impl(
-                        entry,
-                        None,
-                        "aace_aav",
-                        &["pure_auto_aav_mounted"],
-                        None,
-                        None,
-                        false,
-                        false,
-                        "aace_aav_mounted",
-                        None,
-                        "auto",
-                        Some(sdk_digest),
-                        Some(&cache_ns),
-                        0,
-                    );
-                    if std::env::var("AUTO_UI_AACE_HEADLESS_VERIFY").as_deref() == Ok("1") {
+                }
+            }
+            compile_err
+        };
+
+        if std::env::var("AUTO_UI_AACE_HEADLESS_VERIFY").as_deref() == Ok("1") {
+            match auto_ui_runtime::ui::aace_aav_engine::AaceAavEngine::compile_with_validated_sdk(
+                validated.clone(),
+                entry,
+                &cache_dir,
+            ) {
+                Ok(mut aav_engine) => match aav_engine.mount("i0") {
+                    Ok(_gen_id) => {
+                        let receipt = aav_engine.receipt();
+                        let summary = format!(
+                            "aace.aav/mounted: sdk={:.12} abc={}B steps={} live_allocs={} race_invocations={}",
+                            receipt.sdk_digest,
+                            receipt.abc_bytes,
+                            receipt.steps,
+                            receipt.live_allocs,
+                            receipt.race_invocations
+                        );
+                        record_ace_entry_trace_with_impl(
+                            entry,
+                            None,
+                            "aace_aav",
+                            &["pure_auto_aav_mounted"],
+                            None,
+                            None,
+                            false,
+                            false,
+                            "aace_aav_mounted",
+                            None,
+                            "auto",
+                            Some(sdk_digest),
+                            Some(&cache_ns),
+                            0,
+                        );
                         return Ok(summary);
                     }
-                    return Err(format!(
-                        "aace.desktop/unsupported: {summary}; shared-window ui980 view projection is pending OS PLAN-157 Phase 2; no RACE fallback"
-                    )
-                    .into());
-                }
-                Err(mount_err) => {
+                    Err(mount_err) => {
+                        record_ace_entry_trace_with_impl(
+                            entry,
+                            None,
+                            "aace_refused",
+                            &["aace_aav_mount_failed"],
+                            None,
+                            None,
+                            false,
+                            false,
+                            "aace_aav_failed",
+                            Some(&mount_err),
+                            "auto",
+                            Some(sdk_digest),
+                            Some(&cache_ns),
+                            0,
+                        );
+                        return Err(mount_err.into());
+                    }
+                },
+                Err(compile_err) => {
+                    let err = wrap_aace_err(compile_err);
                     record_ace_entry_trace_with_impl(
                         entry,
                         None,
                         "aace_refused",
-                        &["aace_aav_mount_failed"],
+                        &["aace_checked_fail_closed"],
                         None,
                         None,
                         false,
                         false,
-                        "aace_aav_failed",
-                        Some(&mount_err),
+                        "aace_unsupported",
+                        Some(&err),
                         "auto",
                         Some(sdk_digest),
                         Some(&cache_ns),
                         0,
                     );
-                    return Err(mount_err.into());
+                    return Err(err.into());
                 }
-            },
-            Err(compile_err) => {
-                let err = if let Some(tp) = &theme_pkg {
-                    if compile_err.contains("source.module-missing") {
-                        format!(
-                            "aace.ui/theme-dsl-unsupported: resolved theme package `{}` for `{}` but frozen SDK ({:.12}) does not yet parse `pub theme` declarations ({compile_err}); no RACE fallback",
-                            tp.display(),
-                            entry.display(),
-                            sdk_digest
-                        )
-                    } else {
-                        compile_err
-                    }
-                } else {
-                    compile_err
-                };
+            }
+        }
+
+        // PLAN-300 (AACE-U2): Launch the live zero-RACE AACE AAV desktop window directly.
+        match auto_ui_runtime::run_ace_node_desktop_aace_aav_entry(
+            validated.clone(),
+            entry,
+            &cache_dir,
+        ) {
+            Ok(summary) => {
+                record_ace_entry_trace_with_impl(
+                    entry,
+                    None,
+                    "aace_aav",
+                    &["pure_auto_aav_window"],
+                    None,
+                    None,
+                    false,
+                    false,
+                    "aace_aav_window_closed",
+                    None,
+                    "auto",
+                    Some(sdk_digest),
+                    Some(&cache_ns),
+                    0,
+                );
+                return Ok(summary);
+            }
+            Err(window_err) => {
+                let err = wrap_aace_err(window_err);
                 record_ace_entry_trace_with_impl(
                     entry,
                     None,

@@ -80,9 +80,8 @@ pub(super) enum BridgeEngine {
     /// `ace-a2x-rust` instead of machine code.
     #[cfg(windows)]
     A2r(super::ace_a2r_guest::A2rGuestEngine),
-    /// PLAN-299 (AACE-U1): Pure-Auto AACE AAV engine backed by verified
-    /// `m8.aace-sdk/1` (`bin/aac1053-compile.exe` + `bin/aav age-dispatch`).
-    #[allow(dead_code)]
+    /// PLAN-299 / PLAN-300 (AACE-U1 / AACE-U2): Pure-Auto AACE AAV engine backed by
+    /// verified `m8.aace-sdk/1` (`bin/aac1053-compile.exe` + `bin/aav age-dispatch`).
     AaceAav(super::aace_aav_engine::AaceAavEngine),
 }
 
@@ -4694,6 +4693,190 @@ impl NodeDesktopBridge {
         })
     }
 
+    /// PLAN-300 (AACE-U2): Load a widget source directly on pure-Auto AACE AAV
+    /// (`bin/aac1053-compile.exe` + `bin/aav age-dispatch`) with ZERO RACE invocations
+    /// (`race_invocations == 0`, zero `ace_core`/`ace_av`/`ui980` DLL compilation).
+    pub fn load_aace_aav(
+        sdk: auto_host_runtime::aace_cli::ValidatedAaceSdk,
+        entry_path: &std::path::Path,
+        cache_dir: &std::path::Path,
+        instances: usize,
+    ) -> Result<Self, String> {
+        super::ace_app_storage::bind(entry_path);
+        if instances == 0 {
+            return Err("instances must be >= 1".to_string());
+        }
+        let mut aav = super::aace_aav_engine::AaceAavEngine::compile_with_validated_sdk(
+            sdk,
+            entry_path,
+            cache_dir,
+        )?;
+        let src = std::fs::read_to_string(entry_path)
+            .map_err(|e| format!("aace.aav/read-source {}: {e}", entry_path.display()))?;
+        let fallback_name = entry_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("App");
+        let (node_name, buttons) = extract_aace_view_descriptor(&src, fallback_name);
+
+        let identities: Vec<String> = (0..instances).map(|i| format!("i{i}")).collect();
+        let mut last_states = Vec::with_capacity(instances);
+        let mut last_texts = Vec::with_capacity(instances);
+        for id in &identities {
+            aav.mount(id)?;
+            last_states.push(aav.read_all_bridge(id).unwrap_or_default());
+            last_texts.push(aav.render_texts(id).unwrap_or_default());
+        }
+        let field_names = last_states
+            .first()
+            .map(|row| row.iter().map(|(n, _)| n.clone()).collect())
+            .unwrap_or_default();
+        let text_leaf_count = aav.text_template_count();
+        Ok(Self {
+            path: entry_path.display().to_string(),
+            node_name,
+            engine: Some(BridgeEngine::AaceAav(aav)),
+            identities,
+            session: None,
+            owned_sessions: Vec::new(),
+            instances,
+            buttons,
+            inputs: Vec::new(),
+            pending_texts: VecDeque::new(),
+            deferred_snapshot: false,
+            text_leaf_count,
+            last_texts,
+            last_states,
+            checked_toast_watermark: std::collections::BTreeMap::new(),
+            desktop_cmd_watermark: std::collections::BTreeMap::new(),
+            field_names,
+            dispatch_log: Vec::new(),
+            tick_accum_ms: Vec::new(),
+            errors: Vec::new(),
+            script: Vec::new(),
+            awaited_script_actions: VecDeque::new(),
+            enqueued_awaited_events: 0,
+            tick_no: 0,
+            surface: None,
+            streams: None,
+            stream_routes: Vec::new(),
+            view_items: Vec::new(),
+            widget_initial_bools: Default::default(),
+            design: None,
+            public_assets: None,
+            expanded_static: false,
+            literal_navigation_menu: false,
+            routes: None,
+            route_actions: Default::default(),
+            route_button_spans: Vec::new(),
+            control_events: 0,
+            package_route_handlers: None,
+            shortcuts: Default::default(),
+            actions: Default::default(),
+            pending_shortcuts: VecDeque::new(),
+            route_requests: VecDeque::new(),
+            route_activation: None,
+            sqlite_bridge: None,
+            package_units: None,
+            package_entry: None,
+            #[cfg(windows)]
+            a2r_overlay: None,
+            #[cfg(windows)]
+            ac_file_bindings: None,
+            #[cfg(windows)]
+            checked_package_view_source: false,
+        })
+    }
+
+    /// PLAN-300: Execution receipt for an active pure-Auto AACE AAV bridge (`race_invocations == 0`).
+    pub fn aace_aav_receipt(&self) -> Option<super::aace_aav_engine::AaceAavExecutionReceipt> {
+        match &self.engine {
+            Some(BridgeEngine::AaceAav(e)) => Some(e.receipt()),
+            _ => None,
+        }
+    }
+
+    fn is_aace_aav(&self) -> bool {
+        matches!(self.engine, Some(BridgeEngine::AaceAav(_)))
+    }
+
+    fn lane_open(&self) -> Result<i32, String> {
+        if self.is_aace_aav() {
+            Ok(unsafe { hook_open(b"open".as_ptr(), 4, self.instances as i32, 0) })
+        } else {
+            av_call(&format!("ui_open(\"open\", {}, 0)", self.instances))
+        }
+    }
+
+    fn lane_apply_text(&self, text: &str, packed: usize) -> Result<i32, String> {
+        if self.is_aace_aav() {
+            Ok(unsafe {
+                hook_apply_text(text.as_ptr(), text.len() as i32, packed as i32, 0)
+            })
+        } else {
+            av_call(&format!("ui_apply_text({}, {packed}, 0)", escape(text)))
+        }
+    }
+
+    fn lane_apply_int(&self, packed: usize, value: i32) -> Result<i32, String> {
+        if self.is_aace_aav() {
+            Ok(unsafe {
+                hook_apply_int(
+                    b"apply-int".as_ptr(),
+                    b"apply-int".len() as i32,
+                    packed as i32,
+                    value,
+                )
+            })
+        } else {
+            av_call(&format!("ui_apply_int(\"apply-int\", {packed}, {value})"))
+        }
+    }
+
+    fn lane_apply_bool(&self, packed: usize, value: bool) -> Result<i32, String> {
+        if self.is_aace_aav() {
+            Ok(unsafe {
+                hook_apply_bool(
+                    b"apply-bool".as_ptr(),
+                    b"apply-bool".len() as i32,
+                    packed as i32,
+                    value as i32,
+                )
+            })
+        } else {
+            av_call(&format!(
+                "ui_apply_bool(\"apply-bool\", {packed}, {})",
+                value as i32
+            ))
+        }
+    }
+
+    fn lane_apply_str(&self, packed: usize, value: &str) -> Result<i32, String> {
+        if self.is_aace_aav() {
+            Ok(unsafe {
+                hook_apply_str(value.as_ptr(), value.len() as i32, packed as i32, 0)
+            })
+        } else {
+            av_call(&format!("ui_apply_str({}, {packed}, 0)", escape(value)))
+        }
+    }
+
+    fn lane_poll_event(&self, session: i32) -> Result<i32, String> {
+        if self.is_aace_aav() {
+            Ok(unsafe { hook_poll_event(b"poll".as_ptr(), 4, session, 0) })
+        } else {
+            av_call(&format!("ui_poll_event(\"poll\", {session}, 0)"))
+        }
+    }
+
+    fn lane_close(&self, session: i32) -> Result<i32, String> {
+        if self.is_aace_aav() {
+            Ok(unsafe { hook_close(b"close".as_ptr(), 5, session, 0) })
+        } else {
+            av_call(&format!("ui_close(\"close\", {session}, 0)"))
+        }
+    }
+
     /// 事件引擎面（静态面源 → false——Hello 类无事件）。
     pub fn engine_face(&self) -> bool {
         self.engine.is_some()
@@ -5501,7 +5684,9 @@ impl NodeDesktopBridge {
     }
 
     fn open_lane(&mut self, deferred_snapshot: bool) -> Result<i32, String> {
-        install_ui980_lane()?;
+        if !self.is_aace_aav() {
+            install_ui980_lane()?;
+        }
         let (frames, mounted_here) = self.mount_package_views()?;
         let mut initial_navigation = VecDeque::new();
         if mounted_here && self.package_route_handlers.is_some() {
@@ -5511,7 +5696,7 @@ impl NodeDesktopBridge {
                     .flat_map(|frame| frame.navigation_requests.iter().map(route_navigation)),
             );
         }
-        let session = match av_call(&format!("ui_open(\"open\", {}, 0)", self.instances)) {
+        let session = match self.lane_open() {
             Ok(session) => session,
             Err(error) => {
                 if mounted_here {
@@ -5710,11 +5895,7 @@ impl NodeDesktopBridge {
                     .get(i)
                     .and_then(|row| row.get(leaf))
                     .map_or("", String::as_str);
-                let rc = av_call(&format!(
-                    "ui_apply_text({}, {}, 0)",
-                    escape(text),
-                    i * 1000 + leaf
-                ))?;
+                let rc = self.lane_apply_text(text, i * 1000 + leaf)?;
                 if rc != ui980_status::OK {
                     return Err(format!("initial text apply leaf {leaf} refused: {rc}"));
                 }
@@ -5736,38 +5917,56 @@ impl NodeDesktopBridge {
         value: &AceStateValue,
     ) -> Result<(), String> {
         let packed = instance * 1000 + slot;
-        let body = match value {
-            AceStateValue::Int(v) => {
-                format!("ui_apply_int(\"apply-int\", {packed}, {v})")
-            }
-            AceStateValue::Bool(v) => {
+        let (rc, body) = match value {
+            AceStateValue::Int(v) => (
+                self.lane_apply_int(packed, *v)?,
+                format!("ui_apply_int(\"apply-int\", {packed}, {v})"),
+            ),
+            AceStateValue::Bool(v) => (
                 // 0/1 标量（provider 面也是 i32；见上方 provider 声明注释）。
-                format!("ui_apply_bool(\"apply-bool\", {packed}, {})", *v as i32)
-            }
-            AceStateValue::Str(v) => {
-                format!("ui_apply_str({}, {packed}, 0)", escape(v))
-            }
+                self.lane_apply_bool(packed, *v)?,
+                format!("ui_apply_bool(\"apply-bool\", {packed}, {})", *v as i32),
+            ),
+            AceStateValue::Str(v) => (
+                self.lane_apply_str(packed, v)?,
+                format!("ui_apply_str({}, {packed}, 0)", escape(v)),
+            ),
             // PLAN-1167: lists and record elements are state, not provider
             // scalars — the provider display channel has neither form.
             AceStateValue::List(_) | AceStateValue::Record(_) => return Ok(()),
-            // PLAN-981 F32 消费同窗：呈现=Rust 32 Display（可往返、与地区无关）；
+            // PLAN-981 F32 消费同窗：呈现=Rust f32 Display（可往返、与地区无关）；
             // 宿主显示模型只有 str 车道，故 F32 以格式化串提交（值语义仍在引擎）。
             AceStateValue::F32(v) => {
-                format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
+                let s = format!("{v}");
+                (
+                    self.lane_apply_str(packed, &s)?,
+                    format!("ui_apply_str({}, {packed}, 0)", escape(&s)),
+                )
             }
             // PLAN-131 T-18：f64 同走显示车道（宿主显示模型只有 str 车道），
             // 值语义仍在引擎里按 f64 执行。
             AceStateValue::F64(v) => {
-                format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
+                let s = format!("{v}");
+                (
+                    self.lane_apply_str(packed, &s)?,
+                    format!("ui_apply_str({}, {packed}, 0)", escape(&s)),
+                )
             }
             AceStateValue::I64(v) => {
-                format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
+                let s = format!("{v}");
+                (
+                    self.lane_apply_str(packed, &s)?,
+                    format!("ui_apply_str({}, {packed}, 0)", escape(&s)),
+                )
             }
             AceStateValue::U64(v) => {
-                format!("ui_apply_str({}, {packed}, 0)", escape(&format!("{v}")))
+                let s = format!("{v}");
+                (
+                    self.lane_apply_str(packed, &s)?,
+                    format!("ui_apply_str({}, {packed}, 0)", escape(&s)),
+                )
             }
         };
-        let rc = av_call(&body)?;
         if rc != ui980_status::OK {
             return Err(format!("apply `{body}` refused: {rc}"));
         }
@@ -6093,7 +6292,7 @@ impl NodeDesktopBridge {
         if let Some(message) = self.pending_shortcuts.pop_front() {
             return self.dispatch_event(0, &message, None);
         }
-        let code = match av_call(&format!("ui_poll_event(\"poll\", {session}, 0)")) {
+        let code = match self.lane_poll_event(session) {
             Ok(c) => c,
             Err(e) => {
                 self.errors.push(e);
@@ -6807,7 +7006,8 @@ impl NodeDesktopBridge {
     pub(crate) fn can_dispatch_to_current_lane(&self) -> bool {
         self.session.is_some()
             && current_session(|s| s.id) == self.session
-            && auto_lang_ace_host::provider_is_admitted(UI980_PROVIDER_NAME)
+            && (self.is_aace_aav()
+                || auto_lang_ace_host::provider_is_admitted(UI980_PROVIDER_NAME))
     }
 
     fn dispatch_event(
@@ -7147,11 +7347,7 @@ impl NodeDesktopBridge {
             if same {
                 continue;
             }
-            let rc = av_call(&format!(
-                "ui_apply_text({}, {}, 0)",
-                escape(text),
-                instance * 1000 + leaf
-            ))?;
+            let rc = self.lane_apply_text(text, instance * 1000 + leaf)?;
             if rc != ui980_status::OK {
                 return Err(format!("refresh text leaf {leaf} refused: {rc}"));
             }
@@ -7290,7 +7486,7 @@ impl NodeDesktopBridge {
         }
         self.route_requests.clear();
         self.route_activation = None;
-        let rc = av_call(&format!("ui_close(\"close\", {session}, 0)"))?;
+        let rc = self.lane_close(session)?;
         if rc != ui980_status::OK {
             return Err(format!("ui_close refused: {rc}"));
         }
@@ -9565,6 +9761,149 @@ fn render_host_frame(
     root.build()
 }
 
+/// PLAN-300 (AACE-U2): Lightweight zero-RACE view descriptor extractor for AACE AAV
+/// widget sources. Extracts the top-level widget/node/app name and `button "..." { ... onclick: Msg ... }`
+/// specs inside `view { ... }` without touching any RACE compiler crate.
+fn extract_aace_view_descriptor(src: &str, fallback_name: &str) -> (String, Vec<ButtonSpec>) {
+    let mut node_name = fallback_name.to_string();
+    for line in src.lines() {
+        let trimmed = line.trim();
+        for kw in ["widget ", "node ", "app "] {
+            if let Some(rest) = trimmed.strip_prefix(kw) {
+                let ident: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !ident.is_empty() {
+                    node_name = ident;
+                    break;
+                }
+            }
+        }
+        if node_name != fallback_name {
+            break;
+        }
+    }
+
+    let mut buttons = Vec::new();
+    let mut in_view = false;
+    let mut view_depth: i32 = 0;
+    let mut pending_button_label: Option<String> = None;
+    let mut button_depth: i32 = 0;
+
+    for raw_line in src.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let opens = line.chars().filter(|&c| c == '{').count() as i32;
+        let closes = line.chars().filter(|&c| c == '}').count() as i32;
+
+        if !in_view {
+            if (line.starts_with("fn view") || line.starts_with("view ") || line.starts_with("view{"))
+                && opens > 0
+            {
+                in_view = true;
+                view_depth = opens - closes;
+            }
+            continue;
+        }
+
+        if let Some(rest) = line
+            .strip_prefix("button ")
+            .or_else(|| line.strip_prefix("button("))
+        {
+            let label = extract_first_quoted_string(rest).unwrap_or_default();
+            if let Some(msg) = extract_onclick_message(rest) {
+                buttons.push(ButtonSpec {
+                    label,
+                    msg,
+                    payload: None,
+                });
+            } else if opens > closes {
+                pending_button_label = Some(label);
+                button_depth = opens - closes;
+            }
+        } else if let Some(label) = pending_button_label.clone() {
+            if let Some(msg) = extract_onclick_message(line) {
+                buttons.push(ButtonSpec {
+                    label,
+                    msg,
+                    payload: None,
+                });
+                pending_button_label = None;
+                button_depth = 0;
+            } else {
+                button_depth += opens - closes;
+                if button_depth <= 0 {
+                    pending_button_label = None;
+                    button_depth = 0;
+                }
+            }
+        }
+
+        view_depth += opens - closes;
+        if view_depth <= 0 {
+            in_view = false;
+            pending_button_label = None;
+            button_depth = 0;
+        }
+    }
+
+    (node_name, buttons)
+}
+
+fn extract_first_quoted_string(input: &str) -> Option<String> {
+    let start = input.find('"')?;
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in input[start + 1..].chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn extract_onclick_message(input: &str) -> Option<String> {
+    let idx = input.find("onclick")?;
+    let after = input[idx + "onclick".len()..].trim_start();
+    let after = after.strip_prefix(':')?.trim_start();
+    let after = after.strip_prefix('.').unwrap_or(after);
+    let msg: String = after
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!msg.is_empty()).then_some(msg)
+}
+
+/// PLAN-300 (AACE-U2): Pure-Auto AACE AAV desktop window entry (`AUTO_UI_IMPL=auto`,
+/// `AUTO_UI_ENGINE=ace`). Compiles & mounts via `NodeDesktopBridge::load_aace_aav` and
+/// runs the shared Iced window loop with ZERO RACE invocations.
+pub fn run_ace_node_desktop_aace_aav_ui(
+    sdk: auto_host_runtime::aace_cli::ValidatedAaceSdk,
+    entry_path: &std::path::Path,
+    cache_dir: &std::path::Path,
+    instances: usize,
+) -> Result<(), String> {
+    let effective_instances = std::env::var("AUTO_UI_INSTANCES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(instances);
+    let bridge =
+        NodeDesktopBridge::load_aace_aav(sdk, entry_path, cache_dir, effective_instances)?;
+    run_node_desktop_window(bridge, None)
+}
+
 /// MIN-A-UI 入口（`AUTO_UI_ENGINE=ace` 消费）：装载→open（FFI 实效果）→
 /// run_app 真窗（tick 驱动受控事件循环）。窗口阻塞至关闭。
 pub fn run_ace_node_desktop_ui(src: &str, path: &str, instances: usize) -> Result<(), String> {
@@ -11259,5 +11598,148 @@ mod ui980_tls_isolation_tests {
         assert!(allows_revision_revalidation("onkeydown.down", true));
         assert!(allows_revision_revalidation("onclick", true));
         assert!(!allows_revision_revalidation("oninput", true));
+    }
+
+    #[test]
+    fn plan300_extract_aace_view_descriptor_parses_single_and_multiline_buttons() {
+        let src = r#"
+widget Counter {
+    model { var count int = 0 }
+    view {
+        col {
+            text f"Counter: ${.count}" {}
+            row {
+                button "+" { onclick: .Inc }
+                button "-" {
+                    onclick: .Dec
+                }
+                button "Reset" { style: "btn", onclick: Reset }
+            }
+        }
+    }
+}
+"#;
+        let (name, buttons) = extract_aace_view_descriptor(src, "fallback");
+        assert_eq!(name, "Counter");
+        assert_eq!(buttons.len(), 3);
+        assert_eq!((buttons[0].label.as_str(), buttons[0].msg.as_str()), ("+", "Inc"));
+        assert_eq!((buttons[1].label.as_str(), buttons[1].msg.as_str()), ("-", "Dec"));
+        assert_eq!((buttons[2].label.as_str(), buttons[2].msg.as_str()), ("Reset", "Reset"));
+    }
+
+    #[test]
+    fn plan300_node_desktop_bridge_aace_aav_open_click_refresh_close_zero_race() {
+        let Some(sdk_root) = std::env::var_os("AUTO_AACE_SDK_ROOT") else {
+            eprintln!("skipping live AACE AAV bridge test: AUTO_AACE_SDK_ROOT unset");
+            return;
+        };
+        let sdk = auto_host_runtime::aace_cli::validate_sdk_manifest(std::path::Path::new(
+            &sdk_root,
+        ))
+        .expect("validate frozen M8.5 AACE SDK");
+
+        let uniq = format!(
+            "plan300-bridge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("counter.at");
+        let cache_dir = dir.join("cache");
+        let src = r#"widget Counter {
+    msg { Inc, Dec, Reset, UseAuto, UseSolarized, ToggleMode }
+    model {
+        var count int = 0
+        var theme_name str = "Auto"
+        var dark_mode bool = false
+    }
+    view {
+        col {
+            text f"Counter: ${.count}" {}
+            text f"Theme: ${.theme_name}" {}
+            row {
+                button "+" { onclick: .Inc }
+                button "-" { onclick: .Dec }
+                button "Reset" { onclick: .Reset }
+                button "Mode" { onclick: .ToggleMode }
+                button "Solarized" { onclick: .UseSolarized }
+            }
+        }
+    }
+    on {
+        .Inc -> { .count += 1 }
+        .Dec -> { .count -= 1 }
+        .Reset -> { .count = 0 }
+        .UseAuto -> { .theme_name = "Auto" }
+        .UseSolarized -> { .theme_name = "Solarized" }
+        .ToggleMode -> { .dark_mode = !.dark_mode }
+    }
+}
+"#;
+        std::fs::write(&entry, src).unwrap();
+
+        let mut bridge = NodeDesktopBridge::load_aace_aav(sdk, &entry, &cache_dir, 1)
+            .expect("load_aace_aav");
+        assert!(bridge.is_aace_aav());
+        assert_eq!(bridge.node_name, "Counter");
+        assert_eq!(bridge.buttons.len(), 5);
+        assert_eq!(bridge.text_leaf_count, 2);
+
+        let session = bridge.open().expect("open zero-RACE AACE AAV session");
+        assert!(session > 0);
+        assert!(bridge.can_dispatch_to_current_lane());
+        assert_eq!(bridge.evidence()["engine"], "aace-aav");
+        let (texts0, states0) = host_session_display(session).expect("initial host display");
+        assert_eq!(texts0, vec![vec!["Counter: 0".to_string(), "Theme: Auto".to_string()]]);
+        assert!(states0[0].contains(&("count".to_string(), "0".to_string())));
+        assert!(states0[0].contains(&("dark_mode".to_string(), "false".to_string())));
+        assert!(states0[0].contains(&("theme_name".to_string(), "Auto".to_string())));
+
+        // Click "+", "+", "Mode", "Solarized", "Reset" via real host event queue + bridge.step().
+        let expected_sequence: &[(usize, &str, &str)] = &[
+            (0, "Counter: 1", "Theme: Auto"),
+            (0, "Counter: 2", "Theme: Auto"),
+            (3, "Counter: 2", "Theme: Auto"),
+            (4, "Counter: 2", "Theme: Solarized"),
+            (2, "Counter: 0", "Theme: Solarized"),
+        ];
+        for &(btn_idx, exp_t0, exp_t1) in expected_sequence {
+            push_event(0, btn_idx);
+            let outcome = bridge.step();
+            assert!(
+                matches!(outcome, StepOutcome::Dispatched { .. }),
+                "expected Dispatched for btn {btn_idx}, got {outcome:?}"
+            );
+            let (texts, _) = host_session_display(session).expect("post-click host display");
+            assert_eq!(
+                texts[0],
+                vec![exp_t0.to_string(), exp_t1.to_string()],
+                "live text mismatch after btn {btn_idx}"
+            );
+        }
+
+        let (_, states_final) = host_session_display(session).expect("final host display");
+        assert!(states_final[0].contains(&("count".to_string(), "0".to_string())));
+        assert!(states_final[0].contains(&("dark_mode".to_string(), "true".to_string())));
+        assert!(states_final[0].contains(&("theme_name".to_string(), "Solarized".to_string())));
+
+        let receipt = bridge.aace_aav_receipt().expect("aace aav receipt");
+        assert_eq!(receipt.race_invocations, 0);
+        assert_eq!(receipt.live_allocs, 0);
+        assert!(receipt.abc_bytes > 0);
+        assert!(receipt.steps > 0);
+
+        bridge.close_session().expect("close zero-RACE AACE AAV session");
+        let stats = host_session_stats(session).expect("session stats");
+        assert!(stats.closed);
+        assert!(stats.applies > 0);
+        assert!(stats.polled >= expected_sequence.len() as u64);
+        assert!(bridge.errors.is_empty(), "unexpected errors: {:?}", bridge.errors);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

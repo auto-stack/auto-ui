@@ -130,6 +130,33 @@ pub fn run_ace_node_desktop_entry_with_access(
     }
 }
 
+/// PLAN-300 (AACE-U2): Pure-Auto AACE AAV desktop window entry (`AUTO_UI_IMPL=auto`,
+/// `AUTO_UI_ENGINE=ace`). Executes on verified `m8.aace-sdk/1` with ZERO RACE invocations.
+pub fn run_ace_node_desktop_aace_aav_entry(
+    sdk: auto_host_runtime::aace_cli::ValidatedAaceSdk,
+    entry_path: &std::path::Path,
+    cache_dir: &std::path::Path,
+) -> Result<String, String> {
+    #[cfg(feature = "ace-bridge")]
+    {
+        crate::ui::ace_node_desktop::run_ace_node_desktop_aace_aav_ui(
+            sdk,
+            entry_path,
+            cache_dir,
+            1,
+        )
+        .map(|_| "aace aav desktop window closed".to_string())
+    }
+    #[cfg(not(feature = "ace-bridge"))]
+    {
+        let _ = (sdk, entry_path, cache_dir);
+        Err(
+            "AUTO_UI_IMPL=auto AUTO_UI_ENGINE=ace requires the ace-bridge feature (build auto-ui-runtime with --features ace-bridge)"
+                .to_string(),
+        )
+    }
+}
+
 /// PLAN-1134（T-03，G-01）：产品多单元入口——带兄弟单元的工程经 `load_app`
 /// 装载（入口 + 兄弟单元 + store 预处理 + 后端契约），再跑同一真窗。
 pub fn run_ace_node_desktop_app_entry_with_access(
