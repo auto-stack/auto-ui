@@ -6759,7 +6759,8 @@ fn delivery_crates(
 }
 
 /// 随包发行的本地 patch（相对 crates/patches/）。
-pub const DELIVERY_PATCHES: [&str; 1] = ["iced_widget"];
+// Cargo validates the runtime's retained-grid feature even when it is inactive.
+pub const DELIVERY_PATCHES: [&str; 2] = ["iced_widget", "iced_wgpu"];
 
 /// 仓库根级编译期输入（auto-lang include_str! 越界引用面：stdlib_assembly
 /// 的 loader/manifest/providers + native_registry + aura/schema_loader——
@@ -7514,6 +7515,11 @@ fn generate_delivery_root_manifest(
         members.push(format!("    \"crates/{c}\""));
     }
     let members_toml = members.join(",\n");
+    let patches = DELIVERY_PATCHES
+        .iter()
+        .map(|name| format!(r#"{name} = {{ path = "crates/patches/{name}" }}"#))
+        .collect::<Vec<_>>()
+        .join("\n");
     // PLAN-901（T-04b 实际消费验证发现）：仓根级冻结快照树（如 vendor/
     // autodown-test-parser）是独立 Cargo workspace 根——producer 根对其
     // [workspace] exclude 同款排除，否则交付根 fresh 解析判
@@ -7545,10 +7551,10 @@ resolver = "2"
 
 {exclude_block}{ws_package_block}{ws_deps}
 {profile_dev}
-# 顶层 patch（PLAN-043 走查 2026-09-25）：iced_widget 本地补丁随包发行——
+# 顶层 patch：iced_widget 和 iced_wgpu 的本地补丁随包发行。
 # patch 写在消费根，不写在依赖包内；删此段则 --locked 重放确定性红。
 [patch.crates-io]
-iced_widget = {{ path = "crates/patches/iced_widget" }}
+{patches}
 "#
     ))
 }
@@ -9055,7 +9061,7 @@ fn generate_rust_ui_delivery_inner(
             "total_files": total_files,
             "total_bytes": total_bytes,
             "includes_language_source": true,
-            "note": "受管包含语言源码依赖（auto-lang 全库等 10 crate——语言尚未拆完，非纯 core/独立 UI 仓）；iced_widget 为本地 patch 单源（消费根 [patch.crates-io]）",
+            "note": "受管包含语言源码依赖（auto-lang 全库等 10 crate——语言尚未拆完，非纯 core/独立 UI 仓）；iced_widget 和 iced_wgpu 为本地 patch 单源（消费根 [patch.crates-io]）",
         },
     });
     let manifest_path = delivery_root.join("delivery-manifest.json");
@@ -13258,6 +13264,11 @@ pub fn f2(names: Vec<String>) -> String {
             ),
             "消费根 patch 就位"
         );
+        let parsed: toml::Value = toml::from_str(&manifest).unwrap();
+        assert_eq!(
+            parsed["patch"]["crates-io"]["iced_wgpu"]["path"].as_str(),
+            Some("crates/patches/iced_wgpu")
+        );
         assert!(
             manifest.contains("default-members = [\"app\"]"),
             "plain cargo build 只建 app"
@@ -13754,6 +13765,9 @@ test-cases = []
             .join("crates/patches/iced_widget/src/lib.rs")
             .is_file());
         let runtime = delivery_crate_source(&producer, "auto-ui-runtime").unwrap();
+        let wgpu = std::fs::read_to_string(delivery.join("crates/patches/iced_wgpu/Cargo.toml")).unwrap();
+        let wgpu: toml::Value = toml::from_str(&wgpu).unwrap();
+        assert!(wgpu["features"].get("retained-grid").is_some());
         let input = "patches/iced_widget/src/text_input.rs";
         assert_eq!(
             std::fs::read(delivery.join("crates").join(input)).unwrap(),
