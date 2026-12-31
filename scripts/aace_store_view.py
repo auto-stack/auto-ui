@@ -171,7 +171,7 @@ class Layout:
         raise ValueError(f"unsupported style {value}")
 
     def props(self, r, props):
-        while r.peek() and (r.peek(1) == ':' or r.peek() == 'onkeydown'):
+        while r.peek() and (r.peek(1) == ':' or (r.peek(1) == '.' and r.peek().startswith('on'))):
             name = r.name()
             while r.accept("."):
                 name += "." + r.name()
@@ -381,6 +381,11 @@ class Layout:
                 # Iced shrinks it to zero if its only child is a fill-width menu.
                 style = re.sub(r'(?<=[\s"])w-auto(?=[\s"])', 'w-full', style)
             container = 'row' if kind == 'row' else 'col'
+            props.pop('key', None)
+            props.pop('draggable', None)
+            for drag_ev in ('ondragstart', 'ondragover.prevent', 'ondrop'):
+                if drag_ev in props:
+                    self.action(props.pop(drag_ev))
             if 'onclick' in props:
                 action = self.action(props.pop('onclick'))
                 self.button_content += 1

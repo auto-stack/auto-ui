@@ -338,6 +338,85 @@ def blog_reopened(ui):
     ui.capture("restored", "Spark ARM64 Blog")
 
 
+def kanban(ui):
+    ui.verify("Init", board_store_loading=False)
+    initial_count = len(ui.last["board_store_cards"])
+    check(initial_count >= 3, f"expected seeded kanban cards, got {initial_count}")
+    ui.capture("board", "Project Board", "To Do", "In Progress", "Done")
+    # Add two duplicate-named cards to verify ID-based disambiguation on move/delete.
+    ui.type("Add a card…", "Duplicate Task", "pages_board_Input_new_title", "pages_board_new_title")
+    ui.button("+ Add Card", "pages_board_AddCard", pages_board_new_title="")
+    ui.type("Add a card…", "Duplicate Task", "pages_board_Input_new_title", "pages_board_new_title")
+    ui.button("+ Add Card", "pages_board_AddCard", pages_board_new_title="")
+    dups = [c for c in ui.last["board_store_cards"] if c["title"] == "Duplicate Task"]
+    check(len(dups) == 2 and dups[0]["id"] != dups[1]["id"]
+          and all(c["column"] == "todo" for c in dups), "duplicate cards must have distinct ids")
+    first_id, second_id = dups[0]["id"], dups[1]["id"]
+    # Move only the first duplicate card todo -> doing -> done via the rendered ">" buttons.
+    todo_moves = re.findall(r'button #(vnode_\d+) ">"', ui.snapshot())
+    check(len(todo_moves) >= 2, "missing move buttons")
+    # Locate the move button right next to the first Duplicate Task card in snapshot order.
+    lines = ui.snapshot().splitlines()
+    dup_move_ids = []
+    dup_del_ids = []
+    for idx, line in enumerate(lines):
+        if 'text #' in line and '"Duplicate Task"' in line:
+            window_lines = "\n".join(lines[idx:idx + 6])
+            m = re.search(r'button #(vnode_\d+) ">"', window_lines)
+            d = re.search(r'button #(vnode_\d+) "×"', window_lines)
+            if m:
+                dup_move_ids.append(m.group(1))
+            if d:
+                dup_del_ids.append(d.group(1))
+    check(len(dup_move_ids) == 2 and len(dup_del_ids) == 2, "expected 2 duplicate card button pairs")
+    ui.call("action", element_id=dup_move_ids[0], action="press")
+    ui.verify("pages_board_MoveCard", [first_id, "doing"])
+    by_id = {c["id"]: c for c in ui.last["board_store_cards"]}
+    check(by_id[first_id]["column"] == "doing" and by_id[second_id]["column"] == "todo",
+          "move affected wrong duplicate card")
+    # Move first_id from doing -> done.
+    lines = ui.snapshot().splitlines()
+    doing_move = None
+    for idx, line in enumerate(lines):
+        if 'text #' in line and '"Duplicate Task"' in line:
+            window_lines = "\n".join(lines[idx:idx + 6])
+            m = re.search(r'button #(vnode_\d+) ">"', window_lines)
+            if m:
+                doing_move = m.group(1)
+    check(doing_move is not None, "missing doing move button")
+    ui.call("action", element_id=doing_move, action="press")
+    ui.verify("pages_board_MoveCard", [first_id, "done"])
+    by_id = {c["id"]: c for c in ui.last["board_store_cards"]}
+    check(by_id[first_id]["column"] == "done" and by_id[second_id]["column"] == "todo",
+          "second move failed")
+    # Delete only the second duplicate card (still in To Do).
+    lines = ui.snapshot().splitlines()
+    todo_del = None
+    for idx, line in enumerate(lines):
+        if 'text #' in line and '"Duplicate Task"' in line:
+            window_lines = "\n".join(lines[idx:idx + 6])
+            if '">' in window_lines:
+                m = re.search(r'button #(vnode_\d+) "×"', window_lines)
+                if m:
+                    todo_del = m.group(1)
+                    break
+    check(todo_del is not None, "missing todo delete button")
+    ui.call("action", element_id=todo_del, action="press")
+    ui.verify("pages_board_RemoveCard", second_id)
+    by_id = {c["id"]: c for c in ui.last["board_store_cards"]}
+    check(first_id in by_id and by_id[first_id]["column"] == "done" and second_id not in by_id,
+          "delete removed wrong duplicate card")
+    ui.button("🌙", "ToggleDarkMode", dark_mode=False)
+    ui.capture("updated", "Duplicate Task")
+
+
+def kanban_reopened(ui):
+    ui.verify("Init", board_store_loading=False)
+    dups = [c for c in ui.last["board_store_cards"] if c["title"] == "Duplicate Task"]
+    check(len(dups) == 1 and dups[0]["column"] == "done", "kanban persistence mismatch")
+    ui.capture("restored", "Duplicate Task")
+
+
 def chat_reopened(ui):
     ui.verify("Init", chat_store_loading=False)
     sent, reply = ui.last["chat_store_messages"][-2:]
@@ -363,9 +442,9 @@ def video_reopened(ui):
 
 
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
-           "020": music_missing_root, "021": blog_reopened}
+           "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened}
 
-DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog}
+DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog, "022": kanban}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow}
 
 

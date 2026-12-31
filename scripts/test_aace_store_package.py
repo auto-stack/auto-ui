@@ -78,6 +78,11 @@ class StoreIndex(unittest.TestCase):
         self.assertEqual(index["store"]["module"], "blog_store")
         self.assertIn("store", index["modules"]["app"]["imports"])
 
+    def test_kanban_resolves_board_store_and_drag_props(self):
+        index = self.package("022-kanban")
+        self.assertEqual(index["routes"], {"/": "pages.board"})
+        self.assertEqual(index["store"]["module"], "board_store")
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):
