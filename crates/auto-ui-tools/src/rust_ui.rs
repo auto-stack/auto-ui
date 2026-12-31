@@ -5046,9 +5046,8 @@ fn wrap_example(
 
 use auto_ui_runtime::ui::{{Component, View}};
 
-// PLAN-006/auto-pacs: legacy Auto sources use these bare aliases. They used
-// to arrive via auto_lang::a2r_std's prelude; emit them once at the assembled
-// main.rs root (child modules inherit them via `use super::*`).
+// PLAN-006/auto-pacs: define the aliases used by legacy Auto sources
+// once at the crate root (child modules inherit them via `use super::*`).
 type List = Vec<serde_json::Value>;
 type list = Vec<serde_json::Value>;
 
