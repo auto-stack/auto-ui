@@ -536,6 +536,33 @@ fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResu
             return Err(err.into());
         }
     };
+    // PLAN-157 (TOCTOU guard): if host pinned `AUTO_AACE_SDK_DIGEST`, require exact match.
+    if let Ok(expected_digest) = std::env::var("AUTO_AACE_SDK_DIGEST") {
+        let expected_digest = expected_digest.trim();
+        if !expected_digest.is_empty() && expected_digest != validated.manifest.sdk_digest {
+            let err = format!(
+                "aace.sdk/digest-mismatch: host expected `{:.16}` but SDK validated `{:.16}`; no RACE fallback",
+                expected_digest, validated.manifest.sdk_digest
+            );
+            record_ace_entry_trace_with_impl(
+                entry,
+                None,
+                "aace_refused",
+                &[],
+                None,
+                None,
+                false,
+                false,
+                "sdk_digest_mismatch",
+                Some(&err),
+                "auto",
+                Some(&validated.manifest.sdk_digest),
+                None,
+                0,
+            );
+            return Err(err.into());
+        }
+    }
 
     let cache_base = std::env::var_os(AACE_CACHE_ROOT_ENV)
         .filter(|v| !v.to_string_lossy().trim().is_empty())
@@ -3642,6 +3669,7 @@ mod plan146_package_entry_tests {
             "AUTO_UI_ENGINE",
             super::ACE_IMPL_ENV,
             super::AACE_SDK_ROOT_ENV,
+            "AUTO_AACE_SDK_DIGEST",
             super::AACE_CACHE_ROOT_ENV,
             super::ACE_ENTRY_TRACE_ENV,
         ]);
@@ -3763,5 +3791,20 @@ mod plan146_package_entry_tests {
         let ns = rec["cache_namespace"].as_str().expect("cache_namespace");
         assert!(ns.contains("cache/aace/"), "expected aace cache ns: {ns}");
         assert!(!ns.contains("cache/race/"), "must not overlap race cache: {ns}");
+
+        // TOCTOU digest pin mismatch must also fail closed with zero RACE calls.
+        super::process_env::EnvGuard::set(
+            "AUTO_AACE_SDK_DIGEST",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        );
+        let mismatch_err = super::run_ace_entry_file(entry.to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        std::env::remove_var("AUTO_AACE_SDK_DIGEST");
+        assert!(
+            mismatch_err.contains("aace.sdk/digest-mismatch")
+                && mismatch_err.contains("no RACE fallback"),
+            "unexpected digest mismatch err: {mismatch_err}"
+        );
     }
 }
