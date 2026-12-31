@@ -26,6 +26,8 @@ class Layout:
         self.media_pages = set()
         self.has_no_action = False
         self.has_video = False
+        self.sensitive_fields = []
+        self.sensitive_messages = []
         for (mod, name), tokens in p.recipes.items():
             check(len(tokens) == 1 and tokens[0].text.startswith('"'), f"invalid style {name}")
             self.styles[mod, name] = tokens[0].text
@@ -40,7 +42,7 @@ class Layout:
             key = self.p.name(self.module, node[1])
         else:
             check(node[:2] == ("member", ("model", "store")), f"expected a model binding {node}")
-            key = self.p.name(self.p.store, node[2])
+            key = self.p.resolve_store_field(self.module, node[2])
         check(key in self.p.fields, f"unknown field {key}")
         return key
 
@@ -76,6 +78,8 @@ class Layout:
             return f'V::from(size(&({sequence})).unwrap())'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "to_string" and not node[2]:
             return f'V::String({self.string(node[1][1])})'
+        if kind == "call" and node[1][0] == "member" and node[1][2] == "contains" and len(node[2]) == 1:
+            return f'V::Bool({self.string(node[1][1])}.contains(&{self.string(node[2][0])}))'
         if kind == "call" and node[1][0] == "id":
             name = node[1][1]
             imports = self.p.package["modules"][self.module]["imports"]
@@ -218,6 +222,16 @@ class Layout:
     def font_size(cls):
         return re.fullmatch(r"text-(?:xs|sm|base|lg|\d*xl|\[[\d.]+(?:px|rem)\])", cls)
 
+    def route_matches(self, path):
+        parts = path.split("/")
+        for pattern, _ in self.p.routes:
+            segs = pattern.split("/")
+            if len(segs) != len(parts):
+                continue
+            if all((s.startswith(":") and p) or s == p for s, p in zip(segs, parts)):
+                return True
+        return False
+
     def conditional(self, r, parent):
         test = self.test(self.read(r))
         yes = self.children(Reader(r.block()), parent)
@@ -349,7 +363,7 @@ class Layout:
         style = self.style(props.pop('style', props.pop('class', ('lit', ''))))
         if kind == "link" or (kind == "sidebar_menu_button" and "to" in props):
             path = props.pop("to")
-            check(path[0] == "lit" and path[1] in dict(self.p.routes), "unknown route link")
+            check(path[0] == "lit" and self.route_matches(path[1]), f"unknown route link {path}")
             exact = props.pop("exact", ("lit", False))
             check(exact[0] == "lit" and type(exact[1]) is bool, "invalid exact link")
             is_current = f"self.route == {quote(path[1])}" if exact[1] else (
@@ -397,19 +411,48 @@ class Layout:
             else:
                 out = self.group(nodes, container, style)
         elif kind in ("input", "textarea"):
-            binding = props.pop("value")
-            field = self.field(binding)
-            self.inputs.add(field)
+            binding = props.pop("value", None)
+            input_type = props.pop("type", None)
+            password = False
+            if input_type is not None:
+                check(input_type in (("lit", "password"), ("lit", "text")), f"unsupported input type {input_type}")
+                password = input_type == ("lit", "password")
+                check(not password or kind == "input", "password requires single-line input")
             placeholder = self.string(props.pop("placeholder", ("lit", "")))
-            target = props.pop("oninput") if "oninput" in props else props.pop("onchange")
-            implicit = getattr(self.p, "inline_inputs", {}).get((self.module, binding[-1]))
-            callback = f'AppMsg::{implicit}' if implicit else self.action(target, True)
-            if "id" in props:
+            target = props.pop("oninput", None)
+            if target is None:
+                target = props.pop("onchange", None)
+            field = None
+            if binding is not None and (binding[0] == "model" or binding[:2] == ("member", ("model", "store"))):
+                field = self.field(binding)
+                self.inputs.add(field)
+                val_expr = f'text(&self.model["{field}"])'
+            elif binding is not None:
+                val_expr = self.string(binding)
+            else:
+                val_expr = 'String::new()'
+            out = f'View::{kind}({placeholder}).value({val_expr})'
+            if password:
+                out += '.password()'
+            if target is not None:
+                implicit = (getattr(self.p, "inline_inputs", {}).get((self.module, binding[-1]))
+                            if binding is not None and binding[0] == "model" else None)
+                callback = f'AppMsg::{implicit}' if implicit else self.action(target, True)
+                if "id" in props:
+                    props.pop("id")
+                    self.focus_inputs[callback.split("::")[-1].removeprefix(self.module + "_")] = placeholder
+                out += f'.on_text({callback})'
+                if password and field is not None:
+                    if field not in self.sensitive_fields:
+                        self.sensitive_fields.append(field)
+                    msg_name = callback.split("::")[-1]
+                    if msg_name not in self.sensitive_messages:
+                        self.sensitive_messages.append(msg_name)
+            elif "id" in props:
                 props.pop("id")
-                self.focus_inputs[callback.split("::")[-1].removeprefix(self.module + "_")] = placeholder
-            out = f'View::{kind}({placeholder}).value(text(&self.model["{field}"])).on_text({callback})'
             if kind == 'textarea':
-                out += f'.controlled("{field}".into())'
+                ctrl_key = field or f"{self.module}_ro_{self.controls[kind]}"
+                out += f'.controlled("{ctrl_key}".into())'
             if 'label' in props or 'validationMessage' in props:
                 label = self.string(props.pop("label", ("lit", "")))
                 validation = self.string(props.pop("validationMessage", ("lit", "")))
@@ -619,7 +662,9 @@ class Layout:
         inventory = dict(controls=self.controls, inputs=sorted(self.inputs), messages=p.messages,
                          types=p.types, fields=fields, projections=list(projections),
                          widgets=p.widgets, fragments=list(p.fragments), services=p.services,
-                         theme=family, theme_field=dynamic, dark_field=dark, sensitive_fields=[])
+                         theme=family, theme_field=dynamic, dark_field=dark,
+                         sensitive_fields=self.sensitive_fields,
+                         inline_inputs={p.name(m, f): h for (m, f), h in p.inline_inputs.items()})
         tick = ''
         timers = [f for f in p.functions if f.handler and f.local_name == "Tick"]
         if getattr(p, "timers", None):
@@ -681,8 +726,8 @@ class Layout:
             skip = "\n        " + skip
         app = f'''
 use auto_ui_runtime::ui::{{Component, View, style::Style}};
-pub const SENSITIVE_FIELDS: &[&str] = &[];
-pub const SENSITIVE_MESSAGES: &[&str] = &[];
+pub const SENSITIVE_FIELDS: &[&str] = &[{",".join(quote(f) for f in self.sensitive_fields)}];
+pub const SENSITIVE_MESSAGES: &[&str] = &[{",".join(quote(m) for m in self.sensitive_messages)}];
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[allow(non_camel_case_types)]
 pub enum AppMsg {{ {",".join(variants)} }}

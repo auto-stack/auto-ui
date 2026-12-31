@@ -142,6 +142,8 @@ class Program:
         self.routes = list(package.get("routes", {}).items())
         self.entry = package["entry_module"]
         self.store = package["store"]["module"]
+        self.stores = {}
+        self.store_by_name = {}
         self.store_name = None
         self.functions, self.names, self.messages = [], {}, {}
         self.types, self.fields, self.defaults = {}, {}, {}
@@ -175,6 +177,8 @@ class Program:
                 elif kind in ('widget', 'store'):
                     if kind == 'store':
                         self.store_name = key
+                        self.stores[module] = key
+                        self.store_by_name[key] = module
                     if kind == 'widget':
                         self.widgets[key] = module
                         if item.get("dependency"):
@@ -343,6 +347,29 @@ class Program:
                 self.messages[fn.name] = ["str"]
                 self.inline_inputs[module, field] = fn.name
 
+    def imported_stores(self, module):
+        imports = self.package["modules"].get(module, {}).get("imports", {})
+        found = [m for m in imports if m in self.stores]
+        if "store" in imports and self.store not in found:
+            found.append(self.store)
+        return found or list(self.stores)
+
+    def resolve_store_field(self, module, field_name):
+        candidates = []
+        for mod in self.imported_stores(module):
+            full = self.name(mod, field_name)
+            if full in self.fields:
+                candidates.append(full)
+        check(len(candidates) == 1, f"ambiguous or unknown store field {module}.{field_name}: {candidates}")
+        return candidates[0]
+
+    def resolve_store_call(self, module, owner_name, key):
+        if owner_name in self.store_by_name:
+            return self.store_by_name[owner_name]
+        candidates = [mod for mod in self.imported_stores(module) if (mod, key) in self.names]
+        check(len(candidates) == 1, f"ambiguous or unknown store handler {module}.{owner_name}.{key}: {candidates}")
+        return candidates[0]
+
     def name(self, module, local):
         if module == self.entry:
             return local
@@ -457,7 +484,7 @@ class Program:
                 expected = [ty for _, ty in args]
             s.take("->")
             fn = self.add(module, name, args, None, s.block(), True)
-            if module != self.store:
+            if module not in self.stores:
                 self.messages[fn.name] = expected
         if declared and module in {m for _, m in self.routes}:
             # A page may retain a declared but unreachable message. It gets
@@ -543,7 +570,9 @@ class Lower:
 
     def field(self, node):
         if node[:2] in (("member", ("model", "store")), ("member", ("id", "store"))):
-            return self.slot(self.p.name(self.p.store, node[2]))
+            return self.slot(self.p.resolve_store_field(self.module, node[2]))
+        if node[0] == "member" and node[1][0] == "id" and node[1][1] in self.p.store_by_name:
+            return self.slot(self.p.name(self.p.store_by_name[node[1][1]], node[2]))
         if node[0] == "model" or (node[0] == "id" and node[1] not in self.locals):
             return self.slot(self.p.name(self.module, node[1]))
 
@@ -638,8 +667,8 @@ class Lower:
         key = ref[-1]
         if ref[0] == "member":
             owner = ref[1]
-            if owner == ("id", "store") or (self.p.store_name and owner == ("id", self.p.store_name)):
-                module = self.p.store
+            if owner == ("id", "store") or (owner[0] == "id" and owner[1] in self.p.store_by_name):
+                module = self.p.resolve_store_call(self.module, owner[1], key)
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
             elif owner == ("id", "router") and key in ("push", "param") and len(args) == 1:
@@ -659,11 +688,15 @@ class Lower:
                 return api({"parse":17, "stringify":18}[key], *args)
             elif owner[0] == "id" and "back." + owner[1] in imports:
                 module = "back." + owner[1]
+            elif key == "find" and len(args) in (1, 2):
+                if len(args) == 1:
+                    return api(56, self.value(owner), args[0])
+                return api(57, self.value(owner), args[0], args[1])
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
                              "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0),
-                             "parse_float": (52, 0), "split": (55, 1)}[key]
+                             "parse_float": (52, 0), "split": (55, 1), "slice": (58, 2)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -798,7 +831,13 @@ class Lower:
                 if r.peek() in ("=", "-=", "+="):
                     op = r.take()
                     rhs = expression(r, self.p.types)
-                    self.assign(node, self.value(rhs if op == "=" else ("binary", op[0], node, rhs)))
+                    if (op == "=" and node[0] == "model"
+                            and self.p.fields.get(self.p.name(self.module, node[1]), (None,))[0] == "str"
+                            and rhs[:2] == ("call", ("member", ("id", "router"), "param"))
+                            and len(rhs[2]) == 1):
+                        self.assign(node, api(45, self.value(rhs[2][0]), 1))
+                    else:
+                        self.assign(node, self.value(rhs if op == "=" else ("binary", op[0], node, rhs)))
                 else:
                     check(node[0] == "call", f"unexpected expression {node}")
                     self.line(self.value(node))

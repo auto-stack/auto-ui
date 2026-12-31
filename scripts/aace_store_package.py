@@ -302,7 +302,7 @@ def resolve_store(root, entry):
             modules[key] = widget
             pending.extend(name for name in widget["imports"] if name in available)
     stores = [k for k, m in modules.items() if any(d["kind"] == "store" for d in m["declarations"])]
-    check(len(stores) == 1 and entry.stem in modules, "expected one Store and one root")
+    check(len(stores) >= 1 and entry.stem in modules, "expected at least one Store and one root")
     theme_names = []
     for key, module in modules.items():
         for target, names in module["imports"].items():
@@ -349,6 +349,6 @@ def resolve_store(root, entry):
                 root=str(root), entry=str(entry), entry_module=entry.stem, modules=modules,
                 routes=routes, endpoints=endpoints, order=order, media_root=media_root,
                 unreferenced=sorted(filenames.keys() - modules.keys()),
-                store={"module": stores[0]}, dependencies=deps, themes=themes,
+                store={"module": stores[0], "modules": stores}, dependencies=deps, themes=themes,
                 summary=dict(modules=len(modules), source_bytes=sum(m["bytes"] for m in modules.values())),
                 package_sha256=stamp)

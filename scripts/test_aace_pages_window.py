@@ -417,6 +417,79 @@ def kanban_reopened(ui):
     ui.capture("restored", "Duplicate Task")
 
 
+def realworld(ui):
+    ui.verify("Init", article_store_loading=False)
+    check(ui.last["auth_store_me"]["id"] == 0, "expected logged-out initial state")
+    seed_count = len(ui.last["article_store_articles"])
+    check(seed_count >= 2, f"expected seeded realworld articles, got {seed_count}")
+    ui.capture("home", "conduit", "Global Feed", "Popular Tags")
+    ui.button("React", "pages_home_SetTag", "React", article_store_active_tag="React")
+    ui.button("Global Feed", "pages_home_ClearTag", article_store_active_tag="")
+    # Sign in: first verify wrong default password fails, then enter real credential.
+    ui.button("Sign in", "__Navigate", "/login")
+    btns = re.findall(r'button #(vnode_\d+) "Sign in"', ui.snapshot())
+    check(len(btns) >= 2, f"expected nav + submit Sign in buttons, got {len(btns)}")
+    ui.call("action", element_id=btns[-1], action="press")
+    ui.verify("pages_login_Submit", pages_login_error="email or password is invalid")
+    pw_el, _ = ui.inputs()["Password"]
+    ui.call("action", element_id=pw_el, action="type_text", value="sarah-secret")
+    ui.verify("pages_login_Input_password", None)
+    check(ui.last["pages_login_password"] is None, "password leaked into trace")
+    btns = re.findall(r'button #(vnode_\d+) "Sign in"', ui.snapshot())
+    ui.call("action", element_id=btns[-1], action="press")
+    ui.verify("pages_login_Submit")
+    check(ui.last["auth_store_me"]["id"] != 0
+          and ui.last["auth_store_me"]["username"] == "Sarah Chen"
+          and ui.last["auth_store_me"]["token"] == "tok-1", "login failed")
+    # Create article using cross-store AuthStore.me.token.
+    ui.button("New Post", "__Navigate", "/editor/new", pages_editor_editing=False)
+    ui.type("Article Title", "Spark RealWorld Post", "pages_editor_Input_title", "pages_editor_title")
+    ui.type("url-slug (lowercase, dashes)", "spark-realworld-post",
+            "pages_editor_Input_slug", "pages_editor_slug")
+    ui.type("What's this article about?", "AACE multi-store demo",
+            "pages_editor_Input_description", "pages_editor_description")
+    body_el, _ = ui.inputs()["Write your article (markdown supported in stage 3)"]
+    ui.call("action", element_id=body_el, action="type_text", value="Hello from Spark ARM64!")
+    ui.verify("pages_editor_Input_body", "Hello from Spark ARM64!",
+              pages_editor_body="Hello from Spark ARM64!")
+    ui.type("Tags (comma-separated)", "AutoUI,Rust", "pages_editor_Input_tagList", "pages_editor_tagList")
+    ui.button("Publish Article", "pages_editor_Publish")
+    posts = {a["slug"]: a for a in ui.last["article_store_articles"]}
+    check("spark-realworld-post" in posts and posts["spark-realworld-post"]["author"] == "Sarah Chen",
+          "published article missing or wrong author")
+    ui.capture("feed", "Spark RealWorld Post")
+    # Open article detail, favorite, and post a comment.
+    press(ui, "Spark RealWorld Post", "pages_home_OpenArticle", "spark-realworld-post",
+          pages_article_detail_slug="spark-realworld-post")
+    ui.button("♥ 0", "pages_article_detail_Favorite")
+    check(ui.last["article_store_current_article"]["favoritesCount"] == 1, "favorite count mismatch")
+    c_el, _ = ui.inputs()["Write a comment..."]
+    ui.call("action", element_id=c_el, action="type_text", value="Awesome post!")
+    ui.verify("pages_article_detail_Input_new_comment", "Awesome post!",
+              pages_article_detail_new_comment="Awesome post!")
+    ui.button("Post Comment", "pages_article_detail_SubmitComment", pages_article_detail_new_comment="")
+    check(len(ui.last["article_store_comments"]) == 1
+          and ui.last["article_store_comments"][0]["body"] == "Awesome post!", "comment missing")
+    ui.capture("detail", "Spark RealWorld Post", "Awesome post!")
+    # Profile & Follow.
+    ui.button("Sarah Chen", "GoProfile", "Sarah Chen", pages_profile_username="Sarah Chen")
+    check(ui.last["article_store_viewed_profile"]["username"] == "Sarah Chen", "profile load failed")
+    ui.button("+ Follow", "pages_profile_Follow")
+    check("Sarah Chen" in ui.last["article_store_following"], "follow state missing")
+    # Settings & Logout.
+    ui.button("Settings", "__Navigate", "/settings")
+    ui.button("Or click here to logout.", "pages_settings_Logout")
+    check(ui.last["auth_store_me"]["id"] == 0, "logout failed")
+
+
+def realworld_reopened(ui):
+    ui.verify("Init", article_store_loading=False)
+    posts = {a["slug"]: a for a in ui.last["article_store_articles"]}
+    check("spark-realworld-post" in posts and posts["spark-realworld-post"]["favoritesCount"] == 1,
+          "realworld persistence mismatch")
+    ui.capture("restored", "Spark RealWorld Post")
+
+
 def chat_reopened(ui):
     ui.verify("Init", chat_store_loading=False)
     sent, reply = ui.last["chat_store_messages"][-2:]
@@ -442,9 +515,11 @@ def video_reopened(ui):
 
 
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
-           "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened}
+           "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
+           "023": realworld_reopened}
 
-DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog, "022": kanban}
+DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
+         "022": kanban, "023": realworld}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow}
 
 

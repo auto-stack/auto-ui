@@ -83,6 +83,11 @@ class StoreIndex(unittest.TestCase):
         self.assertEqual(index["routes"], {"/": "pages.board"})
         self.assertEqual(index["store"]["module"], "board_store")
 
+    def test_realworld_resolves_multi_store_and_seven_routes(self):
+        index = self.package("023-realworld")
+        self.assertEqual(set(index["store"]["modules"]), {"auth_store", "article_store"})
+        self.assertEqual(len(index["routes"]), 7)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

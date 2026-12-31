@@ -265,7 +265,16 @@ impl Arena {
                 self.navigate = Some(path.to_owned());
                 return Some(0);
             }
-            45 => V::from(self.route_param(self.get(x)?.as_str()?)?.parse::<i32>().ok()?),
+            45 => {
+                let raw = self.route_param(self.get(x)?.as_str()?)?;
+                if y == 1 {
+                    V::String(raw)
+                } else if let Ok(n) = raw.parse::<i32>() {
+                    V::from(n)
+                } else {
+                    V::String(raw)
+                }
+            }
             46 => {
                 let key = self.get(x)?.as_str()?;
                 let value = self.writes.iter().rev().find(|(k, _)| k == key)
@@ -304,6 +313,33 @@ impl Arena {
                 let s = self.get(x)?.as_str()?;
                 let sep = self.get(y)?.as_str()?;
                 V::Array(s.split(sep).map(|p| V::String(p.to_owned())).collect())
+            }
+            56 => {
+                let s = self.get(x)?.as_str()?;
+                let needle = self.get(y)?.as_str()?;
+                let idx = s.find(needle).map(|b| s[..b].chars().count() as i32).unwrap_or(-1);
+                V::from(idx)
+            }
+            57 => {
+                let s = self.get(x)?.as_str()?;
+                let needle = self.get(y)?.as_str()?;
+                let start = usize::try_from(integer(self.get(z)?)?).ok()?;
+                let byte_start = s.char_indices().nth(start).map(|(b, _)| b).unwrap_or(s.len());
+                let idx = s[byte_start..].find(needle)
+                    .map(|rel| (start + s[byte_start..byte_start + rel].chars().count()) as i32)
+                    .unwrap_or(-1);
+                V::from(idx)
+            }
+            58 => {
+                let s = self.get(x)?.as_str()?;
+                let start = usize::try_from(integer(self.get(y)?)?).ok()?;
+                let end = usize::try_from(integer(self.get(z)?)?).ok()?;
+                let out: String = if end >= start {
+                    s.chars().skip(start).take(end - start).collect()
+                } else {
+                    String::new()
+                };
+                V::String(out)
             }
             _ => return None,
         };
