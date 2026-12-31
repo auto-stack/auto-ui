@@ -787,7 +787,7 @@ class Layout:
             src = self.string(props.pop("src"))
             for opt in ("cache_identity", "alt", "fit", "zoom", "offset_x", "offset_y", "rotation"):
                 props.pop(opt, None)
-            for ev in ("onload", "onerror", "onwheel", "ondragstart", "ondrag", "ondragend"):
+            for ev in ("onload", "onerror", "onwheel", "onpan", "ondblclick", "ondragstart", "ondrag", "ondragend"):
                 props.pop(ev, None)
             check(not nodes, "unexpected image_surface children")
             out = f'View::image_styled({src}, {style})'
@@ -926,48 +926,69 @@ class Layout:
                          sensitive_fields=self.sensitive_fields,
                          inline_inputs={p.name(m, f): h for (m, f), h in p.inline_inputs.items()})
         tick = ''
-        timers = [f for f in p.functions if f.handler and f.local_name == "Tick"]
+        timers = [f for f in p.functions
+                  if f.handler and f.local_name == "Tick" and (f.module, f.local_name) not in getattr(p, "timers", {})]
         if getattr(p, "timers", None) or timers:
-            msg_arms, ms_arms = [], []
-            for (module, msg), spec in getattr(p, "timers", {}).items():
-                period, cond = spec if isinstance(spec, tuple) else (spec, None)
-                check(p.messages[p.name(module, msg)] == [] and int(period) > 0, "invalid timer")
-                mname = p.name(module, msg)
-                if cond is not None:
-                    saved_mod = self.module
-                    self.module = module
-                    guard = self.test(cond)
-                    self.module = saved_mod
-                    msg_arms.append(f"if {guard} {{ return Some(AppMsg::{mname}); }}")
-                    ms_arms.append(f"if {guard} {{ return Some({int(period)}); }}")
-                else:
-                    msg_arms.append(f"return Some(AppMsg::{mname});")
-                    ms_arms.append(f"return Some({int(period)});")
-            if timers:
-                if len(timers) == 1 and not getattr(p, "timers", None):
+            if "tick" in p.initial:
+                variants.append("__TickAll")
+                conds = []
+                ms_lines = ["let mut best: Option<u32> = None;"]
+                for (module, msg), spec in getattr(p, "timers", {}).items():
+                    period, cond = spec if isinstance(spec, tuple) else (spec, None)
+                    check(p.messages[p.name(module, msg)] == [] and int(period) > 0, "invalid timer")
+                    if cond is not None:
+                        saved_mod = self.module
+                        self.module = module
+                        guard = self.test(cond)
+                        self.module = saved_mod
+                        conds.append(guard)
+                        ms_lines.append(f"if {guard} {{ best = Some(best.map_or({int(period)}, |b| b.min({int(period)}))); }}")
+                    else:
+                        conds.append("true")
+                        ms_lines.append(f"best = Some(best.map_or({int(period)}, |b| b.min({int(period)})));")
+                if timers:
+                    conds.append("true")
+                    for t in timers:
+                        if p.name(t.module, "interval") in p.fields:
+                            iv = f'u32::try_from(integer(&self.model["{p.name(t.module, "interval")}"]).unwrap_or(0)).ok().filter(|v| *v != 0)'
+                            ms_lines.append(f"if let Some(v) = {iv} {{ best = Some(best.map_or(v, |b| b.min(v))); }}")
+                        else:
+                            ms_lines.append("best = Some(best.map_or(100, |b| b.min(100)));")
+                ms_lines.append("best")
+                any_active = "true" if "true" in conds else (" || ".join(f"({c})" for c in conds) if conds else "false")
+                tick = (f"fn tick_msg(&self) -> Option<Self::Msg> {{\n    "
+                        + f"if {any_active} {{ Some(AppMsg::__TickAll) }} else {{ None }}\n}}\n"
+                        + "fn tick_interval_ms(&self) -> Option<u32> {\n    "
+                        + "\n    ".join(ms_lines) + "\n}")
+            else:
+                msg_arms, ms_arms = [], []
+                for (module, msg), spec in getattr(p, "timers", {}).items():
+                    period, cond = spec if isinstance(spec, tuple) else (spec, None)
+                    check(p.messages[p.name(module, msg)] == [] and int(period) > 0, "invalid timer")
+                    mname = p.name(module, msg)
+                    if cond is not None:
+                        saved_mod = self.module
+                        self.module = module
+                        guard = self.test(cond)
+                        self.module = saved_mod
+                        msg_arms.append(f"if {guard} {{ return Some(AppMsg::{mname}); }}")
+                        ms_arms.append(f"if {guard} {{ return Some({int(period)}); }}")
+                    else:
+                        msg_arms.append(f"return Some(AppMsg::{mname});")
+                        ms_arms.append(f"return Some({int(period)});")
+                if timers:
                     timer, = timers
                     interval = p.name(timer.module, "interval")
                     msg_arms.append(f"Some(AppMsg::{timer.name})")
                     ms_arms.append(f'u32::try_from(integer(&self.model["{interval}"])?).ok().filter(|v| *v != 0)')
                 else:
-                    variants.append("__TickAll")
-                    msg_arms.append("Some(AppMsg::__TickAll)")
-                    iv_exprs = [
-                        f'u32::try_from(integer(&self.model["{p.name(t.module, "interval")}"])?).ok().filter(|v| *v != 0)'
-                        for t in timers if p.name(t.module, "interval") in p.fields
-                    ]
-                    if iv_exprs:
-                        ms_arms.append("[" + ", ".join(iv_exprs) + "].into_iter().flatten().min()")
-                    else:
-                        ms_arms.append("Some(100)")
-            else:
-                if not any(a.startswith("return Some") for a in msg_arms):
-                    msg_arms.append("None")
-                    ms_arms.append("None")
-            tick = (f"fn tick_msg(&self) -> Option<Self::Msg> {{\n    "
-                    + "\n    ".join(msg_arms) + "\n}\n"
-                    + "fn tick_interval_ms(&self) -> Option<u32> {\n    "
-                    + "\n    ".join(ms_arms) + "\n}")
+                    if not any(a.startswith("return Some") for a in msg_arms):
+                        msg_arms.append("None")
+                        ms_arms.append("None")
+                tick = (f"fn tick_msg(&self) -> Option<Self::Msg> {{\n    "
+                        + "\n    ".join(msg_arms) + "\n}\n"
+                        + "fn tick_interval_ms(&self) -> Option<u32> {\n    "
+                        + "\n    ".join(ms_arms) + "\n}")
         state, defaults, skip = '', '', ''
         if self.has_no_action and not getattr(p, "routes", []):
             variants.append("__NoAction")

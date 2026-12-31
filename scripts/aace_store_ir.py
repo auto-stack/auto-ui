@@ -219,6 +219,10 @@ class Program:
             self.initial[kind] = self.add(self.entry, "__init_" + kind, [], None, [], False)
         if self.input_fields:
             self.initial["inputs"] = self.add(self.entry, "__sync_props", [], None, [], False)
+        extra_ticks = [f for f in self.functions
+                       if f.handler and f.local_name == "Tick" and (f.module, f.local_name) not in self.timers]
+        if len(extra_ticks) + len(self.timers) > 1:
+            self.initial["tick"] = self.add(self.entry, "__tick_all", [], None, [], False)
         self.units = [Lower(self, f).emit() for f in self.functions]
         self.floats, self.strings = {}, {}
 
@@ -325,6 +329,7 @@ class Program:
             depth = 0
             loop_scopes = []
             cond_scopes = []
+            else_chain = {}
             i = 0
             while i < len(body):
                 tok = body[i].text
@@ -343,11 +348,24 @@ class Program:
                     j = i + 1 + r_cond.at
                     if j < len(body) and body[j].text == "{":
                         cond_scopes.append((depth + 1, cond_expr))
+                        else_chain[depth + 1] = cond_expr
                 elif tok == "{":
                     depth += 1
                 elif tok == "}":
+                    closed_cond = else_chain.pop(depth, None)
                     loop_scopes = [s for s in loop_scopes if s[0] < depth]
                     cond_scopes = [s for s in cond_scopes if s[0] < depth]
+                    if closed_cond is not None and i + 1 < len(body) and body[i + 1].text == "else":
+                        neg = ("unary", "!", closed_cond)
+                        if i + 2 < len(body) and body[i + 2].text == "{":
+                            cond_scopes.append((depth, neg))
+                        elif i + 2 < len(body) and body[i + 2].text == "if":
+                            r_cond = Reader(body[i + 3:])
+                            cond_expr = expression(r_cond, types)
+                            j = i + 3 + r_cond.at
+                            if j < len(body) and body[j].text == "{":
+                                cond_scopes.append((depth, ("binary", "&&", neg, cond_expr)))
+                                else_chain[depth] = ("binary", "||", closed_cond, cond_expr)
                     depth -= 1
                 paren = self._matches_widget_tag(body, i, key)
                 if paren is not None:
@@ -388,35 +406,75 @@ class Program:
                 del self.widgets[key]
                 del self.props[module]
                 return
-        check(len(owners) == 1, f"expected one instance of {key}")
-        parent, r, env, mounted = owners[0]
         outputs = self.outputs[module]
-        while r.peek():
-            name = r.name()
-            r.take(":")
-            expr = expression(r, self.types_for(parent))
-            if env:
-                expr = self._subst_id(expr, env)
-            if name == "key":
-                pass
-            elif name in self.props[module]:
-                if name == "open" and mounted is not None:
-                    expr = ("binary", "&&", mounted, expr)
-                self.input_fields[self.name(module, name)] = (parent, expr)
-            else:
-                target = expr
-                if (expr[0] == "call" and expr[1][0] == "model"
-                        and len(expr[2]) == 1 and expr[2][0] in (("id", "$event"), ("id", "$0"))):
-                    target = expr[1]
-                event_key = name[2:].lstrip("_") if name.startswith("on") else ""
-                check(name.startswith("on") and event_key in outputs and target[0] == "model",
-                      f"unknown property on {key}: {name}")
-                fn = self.names[parent, target[1]]
-                check(len(outputs[event_key]) == len(fn.params)
-                      and all(a == b or b == "Val" for a, (_, b) in zip(outputs[event_key], fn.params)),
-                      f"wrong event type {name}")
-                outputs[event_key] = fn
-            r.accept(",")
+        if len(owners) == 1:
+            parent, r, env, mounted = owners[0]
+            while r.peek():
+                name = r.name()
+                r.take(":")
+                expr = expression(r, self.types_for(parent))
+                if env:
+                    expr = self._subst_id(expr, env)
+                if name == "key":
+                    pass
+                elif name in self.props[module]:
+                    if name == "open" and mounted is not None:
+                        expr = ("binary", "&&", mounted, expr)
+                    self.input_fields[self.name(module, name)] = (parent, expr)
+                else:
+                    target = expr
+                    if (expr[0] == "call" and expr[1][0] == "model"
+                            and len(expr[2]) == 1 and expr[2][0] in (("id", "$event"), ("id", "$0"))):
+                        target = expr[1]
+                    event_key = name[2:].lstrip("_") if name.startswith("on") else ""
+                    check(name.startswith("on") and event_key in outputs and target[0] == "model",
+                          f"unknown property on {key}: {name}")
+                    fn = self.names[parent, target[1]]
+                    check(len(outputs[event_key]) == len(fn.params)
+                          and all(a == b or b == "Val" for a, (_, b) in zip(outputs[event_key], fn.params)),
+                          f"wrong event type {name}")
+                    outputs[event_key] = fn
+                r.accept(",")
+        else:
+            prop_branches = {name: [] for name in self.props[module]}
+            event_branches = {ekey: [] for ekey in outputs}
+            for parent, r, env, mounted in owners:
+                while r.peek():
+                    name = r.name()
+                    r.take(":")
+                    expr = expression(r, self.types_for(parent))
+                    if env:
+                        expr = self._subst_id(expr, env)
+                    if name == "key":
+                        pass
+                    elif name in self.props[module]:
+                        if name == "open" and mounted is not None:
+                            expr = ("binary", "&&", mounted, expr)
+                        prop_branches[name].append((parent, mounted, expr))
+                    else:
+                        target = expr
+                        if (expr[0] == "call" and expr[1][0] == "model"
+                                and len(expr[2]) == 1 and expr[2][0] in (("id", "$event"), ("id", "$0"))):
+                            target = expr[1]
+                        event_key = name[2:].lstrip("_") if name.startswith("on") else ""
+                        check(name.startswith("on") and event_key in outputs and target[0] == "model",
+                              f"unknown property on {key}: {name}")
+                        fn = self.names[parent, target[1]]
+                        expected_types = outputs[event_key]
+                        check(len(expected_types) == len(fn.params)
+                              and all(a == b or b == "Val" for a, (_, b) in zip(expected_types, fn.params)),
+                              f"wrong event type {name}")
+                        event_branches[event_key].append((parent, mounted, fn))
+                    r.accept(",")
+            for name, branches in prop_branches.items():
+                if branches:
+                    fkey = self.name(module, name)
+                    dmod, dtoks = self.defaults[fkey]
+                    dexpr = expression(Reader(dtoks), self.types_for(dmod))
+                    self.input_fields[fkey] = ("multi", branches, (dmod, dexpr))
+            for event_key, branches in event_branches.items():
+                if branches:
+                    outputs[event_key] = ("multi", branches)
         # Unbound widget outputs still have their emit argument counts checked
         # during lowering and execute as checked no-ops at runtime.
 
@@ -465,13 +523,14 @@ class Program:
             while remaining:
                 progressed = False
                 next_rem = []
-                for field, (parent, expr) in remaining:
-                    if parent in placed:
-                        ordered[field] = (parent, expr)
+                for field, spec in remaining:
+                    parents = [p for p, _, _ in spec[1]] if spec[0] == "multi" else [spec[0]]
+                    if all(p in placed for p in parents):
+                        ordered[field] = spec
                         placed.add(owner_of[field])
                         progressed = True
                     else:
-                        next_rem.append((field, (parent, expr)))
+                        next_rem.append((field, spec))
                 if not progressed:
                     for field, item in next_rem:
                         ordered[field] = item
@@ -767,9 +826,67 @@ class Lower:
         self.line(f"fn {self.f.symbol}({args}) int {{")
         self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
         if self.f == self.p.initial.get("inputs"):
-            for key, (parent, expr) in self.p.input_fields.items():
-                self.module = parent
-                self.line(api(3, self.slot(key), self.value(expr)))
+            for key, spec in self.p.input_fields.items():
+                if spec[0] == "multi":
+                    _, branches, (dmod, dexpr) = spec
+                    closes = 0
+                    for idx, (parent, mounted, expr) in enumerate(branches):
+                        self.module = parent
+                        if idx > 0:
+                            self.line("else {")
+                            closes += 1
+                        cond = api(10, self.value(mounted)) if mounted is not None else "1"
+                        self.line(f"if {cond} != 0 {{")
+                        val = self.value(expr)
+                        if self.p.fields[key][0] == "float":
+                            val = api(63, val)
+                        self.line(api(3, self.slot(key), val))
+                        self.line("}")
+                    self.line("else {")
+                    self.module = dmod
+                    val = self.value(dexpr)
+                    if self.p.fields[key][0] == "float":
+                        val = api(63, val)
+                    self.line(api(3, self.slot(key), val))
+                    self.line("}")
+                    for _ in range(closes):
+                        self.line("}")
+                else:
+                    parent, expr = spec
+                    self.module = parent
+                    val = self.value(expr)
+                    if self.p.fields[key][0] == "float":
+                        val = api(63, val)
+                    self.line(api(3, self.slot(key), val))
+        elif self.f == self.p.initial.get("tick"):
+            entry_timers = [(k, v) for k, v in self.p.timers.items() if k[0] == self.p.entry]
+            other_timers = [(k, v) for k, v in self.p.timers.items() if k[0] != self.p.entry]
+            extra_ticks = [f for f in self.p.functions
+                           if f.handler and f.local_name == "Tick" and (f.module, f.local_name) not in self.p.timers]
+            for (module, msg), spec in entry_timers:
+                _, cond = spec if isinstance(spec, tuple) else (spec, None)
+                fn = self.p.names[module, msg]
+                if cond is not None:
+                    self.module = module
+                    self.line(f"if {api(10, self.value(cond))} != 0 {{")
+                    self.line(f"{fn.symbol}()")
+                    self.line("}")
+                else:
+                    self.line(f"{fn.symbol}()")
+            if "inputs" in self.p.initial:
+                self.line(f'{self.p.initial["inputs"].symbol}()')
+            for (module, msg), spec in other_timers:
+                _, cond = spec if isinstance(spec, tuple) else (spec, None)
+                fn = self.p.names[module, msg]
+                if cond is not None:
+                    self.module = module
+                    self.line(f"if {api(10, self.value(cond))} != 0 {{")
+                    self.line(f"{fn.symbol}()")
+                    self.line("}")
+                else:
+                    self.line(f"{fn.symbol}()")
+            for fn in extra_ticks:
+                self.line(f"{fn.symbol}()")
         elif self.f in self.p.initial.values():
             db = self.f == self.p.initial['database']
             for key, (module, tokens) in self.p.defaults.items():
@@ -781,6 +898,20 @@ class Lower:
                     if self.p.fields[key][0] == "float":
                         value = api(63, value)
                     self.line(api(3, self.slot(key), value))
+        elif self.module == "back.api" and any(
+                e["function"] == self.f.local_name and e["path"] in ("/api/photos/window", "/api/photos/neighbors")
+                for e in self.p.package.get("endpoints", [])):
+            ep = next(e for e in self.p.package["endpoints"] if e["function"] == self.f.local_name)
+            if ep["path"] == "/api/photos/window":
+                check(len(self.f.params) == 6, "photo_window expects 6 args")
+                self.line(api(50, 0, "x3"))
+                self.line(api(50, 1, "x4"))
+                self.line(api(50, 2, "x5"))
+                self.line(f"return {api(82, 'x0', 'x1', 'x2')}")
+            else:
+                check(len(self.f.params) == 4, "photo_neighbors expects 4 args")
+                self.line(api(50, 0, "x3"))
+                self.line(f"return {api(83, 'x0', 'x1', 'x2')}")
         else:
             for (module, field), handler in self.p.inline_inputs.items():
                 if self.f.name == handler:
@@ -924,8 +1055,13 @@ class Lower:
                     and not any(e["path"] == "/api/media/scan" for e in self.p.package["endpoints"])):
                 return api(54)
             from aace_store_service import local_call
-            fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
-            return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
+            try:
+                fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
+                return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
+            except ValueError:
+                if ref[2] == "get_json" and len(node[2]) == 1:
+                    return api(81, self.value(node[2][0]))
+                raise
         if ref[0] == "member" and ref[2] in ("as", "to") and len(node[2]) == 1 and node[2][0][0] == "id":
             target_ty = node[2][0][1]
             cast_op = {"int": 43, "i64": 43, "u64": 43, "float": 63, "str": 39, "Str": 39}.get(target_ty)
@@ -1048,6 +1184,24 @@ class Lower:
                         module = origin.split(".", 1)[1] if "." in origin and origin not in self.p.package["modules"] else origin
         elif ref[0] == "emit" or (ref[0] == "model" and (module, key) not in self.p.names and key in self.p.outputs.get(module, {})):
             event = self.p.outputs[module][key]
+            if isinstance(event, tuple) and event[0] == "multi":
+                arg_temps = [self.temp(a) for a in args]
+                saved_mod = self.module
+                closes = 0
+                for idx, (parent, mounted, fn) in enumerate(event[1]):
+                    check(len(fn.params) == len(arg_temps), f"incorrect argument count {fn.name}")
+                    self.module = parent
+                    if idx > 0:
+                        self.line("else {")
+                        closes += 1
+                    cond = api(10, self.value(mounted)) if mounted is not None else "1"
+                    self.line(f"if {cond} != 0 {{")
+                    self.line(f"{fn.symbol}(" + ", ".join(arg_temps) + ")")
+                    self.line("}")
+                for _ in range(closes):
+                    self.line("}")
+                self.module = saved_mod
+                return api(37)
             if not isinstance(event, Function):
                 check(len(args) == len(event), f"incorrect argument count {key}")
                 for arg in args:

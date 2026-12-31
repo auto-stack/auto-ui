@@ -198,6 +198,145 @@ fn sys_op(sub: i32, arg: Option<&V>) -> Option<V> {
     })
 }
 
+fn photo_query_service() -> &'static std::sync::Mutex<auto_ui_runtime::ui::photo_service::PhotoQueryService> {
+    static SVC: std::sync::OnceLock<std::sync::Mutex<auto_ui_runtime::ui::photo_service::PhotoQueryService>> =
+        std::sync::OnceLock::new();
+    SVC.get_or_init(|| {
+        let root = auto_ui_runtime::ui::photo_service::resolve_root(None);
+        std::sync::Mutex::new(auto_ui_runtime::ui::photo_service::PhotoQueryService::new(root))
+    })
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn photo_entry_value(root: &std::path::Path, e: &auto_ui_runtime::ui::photo_service::PhotoEntry) -> V {
+    let abs = auto_ui_runtime::ui::photo_service::rel_to_path(root, &e.relative_path)
+        .to_string_lossy()
+        .to_string();
+    serde_json::json!({
+        "id": e.id,
+        "title": auto_ui_runtime::ui::photo_service::display_title(&e.name),
+        "name": e.name,
+        "rel_dir": e.rel_dir,
+        "relative_path": e.relative_path,
+        "extension": e.extension,
+        "bytes": e.bytes,
+        "size_str": auto_ui_runtime::ui::photo_service::human_size(e.bytes),
+        "width": e.width,
+        "height": e.height,
+        "date": auto_ui_runtime::ui::photo_service::date_label(e.mtime),
+        "sort_key": e.mtime,
+        "thumb_url": abs,
+        "full_url": abs,
+    })
+}
+
+fn photo_scan_op(url: &str) -> Option<V> {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    if path != "/api/photos/scan" {
+        return None;
+    }
+    let mut dir = String::new();
+    let mut summary = false;
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == "dir" {
+            dir = percent_decode(v);
+        } else if k == "entries" && v == "0" {
+            summary = true;
+        }
+    }
+    let Some(root) = auto_ui_runtime::ui::photo_service::resolve_root(None) else {
+        return Some(serde_json::json!({"entries": [], "dirs": [], "root_missing": true}));
+    };
+    if !root.exists() {
+        return Some(serde_json::json!({"entries": [], "dirs": [], "root_missing": true}));
+    }
+    let listing = auto_ui_runtime::ui::photo_service::list_directory(&root, &dir).ok()?;
+    let entries: Vec<V> = if summary {
+        Vec::new()
+    } else {
+        listing.images.iter().map(|e| photo_entry_value(&root, e)).collect()
+    };
+    let dirs: Vec<V> = listing.dirs.iter().map(|d| serde_json::json!({
+        "name": d.name,
+        "rel_path": d.rel_path,
+        "image_count": d.image_count,
+    })).collect();
+    Some(serde_json::json!({
+        "dir": listing.dir_rel,
+        "entries": entries,
+        "dirs": dirs,
+        "root_missing": false,
+    }))
+}
+
+fn photo_window_op(dir: &str, search: &str, sort: &str, start: i32, limit: i32, snapshot: &str) -> Option<V> {
+    let root = auto_ui_runtime::ui::photo_service::resolve_root(None);
+    let sort = auto_ui_runtime::ui::photo_service::Sort::parse(sort)
+        .unwrap_or(auto_ui_runtime::ui::photo_service::Sort::MtimeDesc);
+    let req = auto_ui_runtime::ui::photo_service::WindowRequest {
+        query: auto_ui_runtime::ui::photo_service::Query {
+            dir: dir.to_owned(),
+            search: search.to_owned(),
+            sort,
+        },
+        start: start as i64,
+        limit: limit as i64,
+        snapshot: if snapshot.is_empty() { None } else { Some(snapshot.to_owned()) },
+    };
+    let mut svc = photo_query_service().lock().unwrap_or_else(|e| e.into_inner());
+    let win = svc.window(&req);
+    let base = root.as_deref().unwrap_or(std::path::Path::new(""));
+    let items: Vec<V> = win.items.iter().map(|e| photo_entry_value(base, e)).collect();
+    Some(serde_json::json!({
+        "status": win.status.as_str(),
+        "start": win.start,
+        "items": items,
+        "total": win.total,
+        "has_more": win.has_more,
+        "snapshot": win.snapshot,
+    }))
+}
+
+fn photo_neighbors_op(dir: &str, search: &str, sort: &str, id: &str) -> Option<V> {
+    let sort = auto_ui_runtime::ui::photo_service::Sort::parse(sort)
+        .unwrap_or(auto_ui_runtime::ui::photo_service::Sort::MtimeDesc);
+    let q = auto_ui_runtime::ui::photo_service::Query {
+        dir: dir.to_owned(),
+        search: search.to_owned(),
+        sort,
+    };
+    let mut svc = photo_query_service().lock().unwrap_or_else(|e| e.into_inner());
+    let nb = svc.neighbors(&q, id);
+    Some(serde_json::json!({
+        "status": nb.status.as_str(),
+        "prev": nb.prev.unwrap_or_default(),
+        "next": nb.next.unwrap_or_default(),
+        "position": nb.position.unwrap_or(0),
+        "total": nb.total,
+        "snapshot": nb.snapshot,
+    }))
+}
+
 fn file_session() -> &'static auto_host_runtime::file_session::FileSession {
     use auto_host_runtime::file_session::{FileSession, FileWritePermissions};
     static SESSION: std::sync::OnceLock<FileSession> = std::sync::OnceLock::new();
@@ -552,7 +691,15 @@ impl Arena {
             }
             71 => {
                 let key = self.get(y)?.as_str()?;
-                V::Bool(self.get(x)?.as_object().is_some_and(|m| m.contains_key(key)))
+                let has = match self.get(x)? {
+                    V::Object(m) => m.contains_key(key),
+                    V::String(s) => serde_json::from_str::<V>(s)
+                        .ok()
+                        .and_then(|v| v.as_object().map(|m| m.contains_key(key)))
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                V::Bool(has)
             }
             72 => {
                 let raw = self.get(x)?.as_str()?;
@@ -609,6 +756,23 @@ impl Arena {
             80 => {
                 let s = self.get(x)?.as_str()?;
                 V::from(s.chars().next().map(|c| c as i32).unwrap_or(0))
+            }
+            81 => photo_scan_op(self.get(x)?.as_str()?)?,
+            82 => {
+                let dir = self.get(x)?.as_str()?;
+                let search = self.get(y)?.as_str()?;
+                let sort = self.get(z)?.as_str()?;
+                let start = integer(self.get(self.more[0])?)?;
+                let limit = integer(self.get(self.more[1])?)?;
+                let snap = self.get(self.more[2])?.as_str()?;
+                photo_window_op(dir, search, sort, start, limit, snap)?
+            }
+            83 => {
+                let dir = self.get(x)?.as_str()?;
+                let search = self.get(y)?.as_str()?;
+                let sort = self.get(z)?.as_str()?;
+                let id = self.get(self.more[0])?.as_str()?;
+                photo_neighbors_op(dir, search, sort, id)?
             }
             _ => return None,
         };

@@ -498,6 +498,19 @@ class LauncherWindow(TimerWindow):
     tick = "command_palette_Tick"
 
 
+import os
+import struct
+import zlib
+
+
+def _write_png(path, rgb, size=4):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    raw = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
 class FileManagerWindow(TimerWindow):
     tick = "BootTick"
     background = ("BootTick", "__TickAll", "search_field_Tick", "prompt_dialog_Tick", "form_field_layout_Tick")
@@ -547,6 +560,120 @@ class FileManagerWindow(TimerWindow):
             (root / "beta.md").write_text("notes\n", encoding="utf-8")
             (root / ".hidden_note").write_text("secret\n", encoding="utf-8")
         return {"AUTO_FS_ROOT": str(root), "HOME": str(root)}
+
+
+class PhotoGalleryWindow(FileManagerWindow):
+    tick = "__TickAll"
+    background = ("__TickAll", "OpenGallery", "WinCheck", "WinSend", "WinTake",
+                  "asset_browser_Tick", "filter_bar_Tick", "image_viewport_Tick")
+    photo_root = None
+
+    def extra_env(self):
+        root = self.photo_root or (self.out / "photo_root")
+        if not root.exists():
+            (root / "Trip").mkdir(parents=True)
+            for rel, rgb, mtime in (
+                ("sunrise.png", (240, 140, 60), 1700000100),
+                ("sunset.png", (180, 70, 160), 1700000200),
+                ("Trip/mountain.png", (60, 140, 210), 1700000300),
+            ):
+                p = root / rel
+                _write_png(p, rgb)
+                os.utime(p, (mtime, mtime))
+        return {"AUTO_PHOTO_ROOT": str(root)}
+
+
+def photo_gallery(ui):
+    ui.verify("Init", mode="grid")
+    st = ui.wait_state(
+        lambda s: s.get("initial_scan") is False
+        and s.get("total") == 2
+        and len(s.get("gal_records", [])) == 2
+        and len(s.get("collection_view_rows_cache", [])) == 2
+        and s.get("asset_browser_q_id") == s.get("resultQueryId")
+        and s.get("asset_browser_q_id", "") != "",
+        "photo gallery did not finish initial scan of 2 root photos",
+    )
+    check([r["label"] for r in st["gal_records"]] == ["sunset", "sunrise"],
+          f"unexpected initial desc order: {st['gal_records']}")
+    ui.capture("grid", "相册", "sunset", "sunrise")
+    # Toggle sort desc -> asc (exercises ToggleSort on both scan and windowed lanes).
+    ui.button("最新 ↓", "ToggleSort", sort_dir="asc", sort_label="最早 ↑")
+    st = ui.wait_state(
+        lambda s: len(s.get("gal_records", [])) == 2
+        and len(s.get("collection_view_rows_cache", [])) == 2
+        and [r["label"] for r in s["gal_records"]] == ["sunrise", "sunset"],
+        "ToggleSort did not reverse photo order to asc",
+    )
+    # Search via FilterBar -> AssetBrowser -> App.GalQuery.
+    ui.type("搜索资源…", "sunr", "filter_bar_Edit", "filter_bar_draft")
+    press(ui, r"^搜索$", "filter_bar_Submit", ui.last["filter_bar_action_epoch"])
+    st = ui.wait_state(
+        lambda s: s.get("total") == 1
+        and len(s.get("gal_records", [])) == 1
+        and len(s.get("collection_view_rows_cache", [])) == 1
+        and s["gal_records"][0]["label"] == "sunrise",
+        "search for 'sunr' did not filter to sunrise",
+    )
+    ui.capture("search", "sunrise", "共 1 项")
+    # Clear search and restore both photos.
+    ui.type("搜索资源…", "", "filter_bar_Edit", "filter_bar_draft")
+    press(ui, r"^搜索$", "filter_bar_Submit", ui.last["filter_bar_action_epoch"])
+    st = ui.wait_state(
+        lambda s: s.get("total") == 2
+        and len(s.get("gal_records", [])) == 2
+        and len(s.get("collection_view_rows_cache", [])) == 2,
+        "clearing search did not restore 2 photos",
+    )
+    # Select sunrise card via CollectionView.
+    rec = st["gal_records"][0]
+    row = st["collection_view_rows_cache"][0]
+    check(rec["label"] == "sunrise", f"expected sunrise first in asc order, got {rec}")
+    press(ui, re.escape(rec["id"]), "collection_view_ItemInput",
+          [row["binding"], "selection", ""],
+          status_label="已选 sunrise")
+    check(rec["id"] in ui.last["selection"], f"selection missing sunrise: {ui.last['selection']!r}")
+    # Favorite selected photo (persists to storage:photo-gallery.favs:fav_json).
+    ui.button("收藏选中", "ToggleFavSelected")
+    check(len(ui.last["fav_records"]) == 1 and ui.last["fav_records"][0]["title"] == "sunrise",
+          f"favorite not recorded: {ui.last['fav_records']}")
+    # Open fullscreen ImageViewport viewer.
+    ui.button("查看大图", "OpenSelected", mode="view", cur_title="sunrise", fav_label="❤ 已收藏")
+    ui.wait_state(
+        lambda s: s.get("image_viewport_seen_src", "").endswith("sunrise.png"),
+        "ImageViewport did not project sunrise.png",
+    )
+    ui.capture("viewer", "sunrise", "返回网格", "❤ 已收藏")
+    # Exercise ImageViewport controlled view requests (1:1 + More -> RotateRight).
+    ui.button("1:1", "image_viewport_OneToOne", view_fit="one-to-one", view_rev=2)
+    ui.button("更多", "image_viewport_ToggleMore", image_viewport_more_open=True)
+    ui.button("右转90°", "image_viewport_RotateRight", view_rot=90, view_rev=3)
+    # Navigate to next photo (exercises photo_neighbors on AAC/AA2R and view_ids on AAV).
+    next_btns = re.findall(r'button #(vnode_\d+) "下一张"', ui.snapshot())
+    check(len(next_btns) >= 1, "missing 下一张 button in viewer")
+    ui.call("action", element_id=next_btns[-1], action="press")
+    ui.verify("NextPhoto", mode="view", cur_title="sunset", fav_label="♡ 收藏")
+    ui.capture("viewer-next", "sunset", "♡ 收藏")
+    # Return to grid.
+    press(ui, r"返回网格", "BackToGrid", mode="grid")
+    ui.wait_state(
+        lambda s: s.get("mode") == "grid" and s.get("total") == 2 and len(s.get("gal_records", [])) == 2,
+        "BackToGrid did not restore 2-photo grid",
+    )
+
+
+def photo_gallery_reopened(ui):
+    ui.verify("Init", mode="grid")
+    check(len(ui.last["fav_records"]) == 1 and ui.last["fav_records"][0]["title"] == "sunrise",
+          f"favorites did not persist across restart: {ui.last['fav_records']}")
+    ui.wait_state(
+        lambda s: s.get("initial_scan") is False
+        and s.get("total") == 2
+        and len(s.get("gal_records", [])) == 2
+        and len(s.get("collection_view_rows_cache", [])) == 2,
+        "reopened gallery did not finish scan",
+    )
+    ui.capture("restored", "相册", "sunset", "sunrise")
 
 
 def file_manager(ui):
@@ -884,14 +1011,14 @@ def video_reopened(ui):
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
-           "028": launcher_reopened}
+           "028": launcher_reopened, "029": photo_gallery_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
-         "027": file_manager, "028": launcher}
+         "027": file_manager, "028": launcher, "029": photo_gallery}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
-           "027": FileManagerWindow, "028": LauncherWindow}
+           "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow}
 
 
 def main():
@@ -912,6 +1039,8 @@ def main():
             second.missing_root = True
         else:
             check(second.profile.is_file(), "no saved profile")
+            if args.demo == "029":
+                second.photo_root = out / "photo_root"
         again = second.run(RESTORE[args.demo])
         write_json(second.out / "report.json", again)
         report["reopened"] = again

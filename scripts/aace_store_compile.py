@@ -146,10 +146,8 @@ def bindings(p, groups, backend):
     lines.append(support)
     if getattr(p, "routes", []):
         routes.append("AppMsg::__Navigate(url) => { heap(|a| a.navigate = Some(url)); 0 },")
-    tick_fns = [f for f in p.functions if f.handler and f.local_name == "Tick"]
-    if len(tick_fns) > 1 or (tick_fns and getattr(p, "timers", None)):
-        tick_calls = "; ".join(call(f, []) for f in tick_fns)
-        routes.append(f"AppMsg::__TickAll => {{ {tick_calls}; 0 }},")
+    if "tick" in p.initial:
+        routes.append(f"AppMsg::__TickAll => {call(p.initial['tick'], [])},")
     routes.append("#[allow(unreachable_patterns)] _ => 0,")
     end = ""
     if any("ui.focus(" in "".join(t.text for t in f.tokens) for f in p.functions):
@@ -221,18 +219,18 @@ def bindings(p, groups, backend):
         if drain:
             complete += "\nfor _ in 0..4 { let mut _progressed = false;" + "\n".join(drain) + "\nif !_progressed { break; } }"
     if "inputs" in p.initial:
-        # Capture prop values for dependency widgets with Init or watch so ADR-19
-        # prop changes re-run their Init / watch handlers automatically.
+        # Capture prop and watched values at the start of dispatch so any change
+        # during the handler, __tick_all, or __sync_props triggers Init / watch.
         init_mods = [m for m in p.props if (m, "Init") in p.names]
         watch_mods = [(m, idx, watched, fn)
                       for m, entries in getattr(p, "watches", {}).items()
                       for idx, (watched, fn) in enumerate(entries)]
         for idx, mod in enumerate(init_mods):
             mod_slots = [p.fields[p.name(mod, k)][1] for k in p.props[mod]]
-            complete += f"\nlet _prev_{idx}: Vec<V> = vec![" + ", ".join(f"field({s})" for s in mod_slots) + "];"
+            begin += f"\nlet _prev_{idx}: Vec<V> = vec![" + ", ".join(f"field({s})" for s in mod_slots) + "];"
         for widx, (mod, _, watched, _) in enumerate(watch_mods):
             w_slots = [p.fields[p.name(mod, k)][1] for k in watched]
-            complete += f"\nlet _wprev_{widx}: Vec<V> = vec![" + ", ".join(f"field({s})" for s in w_slots) + "];"
+            begin += f"\nlet _wprev_{widx}: Vec<V> = vec![" + ", ".join(f"field({s})" for s in w_slots) + "];"
         complete += "\n" + call(p.initial["inputs"], []) + ";"
         for idx, mod in enumerate(init_mods):
             mod_slots = [p.fields[p.name(mod, k)][1] for k in p.props[mod]]

@@ -149,6 +149,20 @@ class StoreIndex(unittest.TestCase):
         self.assertIn("CollectionView", inv["controls"])
         self.assertIn("SearchField", inv["controls"])
 
+    def test_photo_gallery_resolves_multi_owner_viewport_and_photo_service(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("029-photo-gallery")
+        self.assertTrue({"asset_browser", "image_viewport", "gallery_store", "collection_view", "filter_bar"}
+                        .issubset(index["modules"]))
+        p = Program(index)
+        self.assertIn("tick", p.initial)
+        self.assertEqual(p.input_fields["image_viewport_src"][0], "multi")
+        component, inv = Layout(p).emit()
+        self.assertEqual(inv["controls"]["ImageViewport"], 2)
+        self.assertIn("AssetBrowser", inv["controls"])
+        self.assertIn("AppMsg::__TickAll", component)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):
