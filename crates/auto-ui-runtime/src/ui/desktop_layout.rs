@@ -1825,7 +1825,31 @@ fn dir_identity(path: &Path) -> Result<(u64, u64), FolderProxyError> {
         use std::os::unix::fs::MetadataExt;
         Ok((meta.dev(), meta.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+            },
+        };
+
+        // Directory length is commonly zero on Windows. Track the volume and
+        // file index so replacing a folder at the same path invalidates its grant.
+        let directory = fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+            .map_err(|e| FolderProxyError::Io(e.to_string()))?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: directory owns the handle during the call and info is writable.
+        unsafe { GetFileInformationByHandle(HANDLE(directory.as_raw_handle()), &mut info) }
+            .map_err(|e| FolderProxyError::Io(e.to_string()))?;
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Ok((u64::from(info.dwVolumeSerialNumber), index))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok((0, meta.len()))
     }

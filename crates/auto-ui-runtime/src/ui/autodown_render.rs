@@ -2977,8 +2977,8 @@ fn x() {}
         assert_eq!(imgs_a.len(), 1);
         assert_eq!(imgs_b.len(), 1);
         assert_ne!(imgs_a[0], imgs_b[0], "two dirs with same filename must resolve to distinct paths");
-        assert!(imgs_a[0].ends_with("dir_a/assets/diagram.png"), "got {}", imgs_a[0]);
-        assert!(imgs_b[0].ends_with("dir_b/assets/diagram.png"), "got {}", imgs_b[0]);
+        assert!(std::path::Path::new(&imgs_a[0]).ends_with("dir_a/assets/diagram.png"), "got {}", imgs_a[0]);
+        assert!(std::path::Path::new(&imgs_b[0]).ends_with("dir_b/assets/diagram.png"), "got {}", imgs_b[0]);
         assert_eq!(std::fs::read(&imgs_a[0]).unwrap(), red_png);
         assert_eq!(std::fs::read(&imgs_b[0]).unwrap(), blue_png);
 
