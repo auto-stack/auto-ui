@@ -590,7 +590,9 @@ impl Component for SwitchingView {
         if self.canvas.load(std::sync::atomic::Ordering::Relaxed) {
             super::rq_seams::canvas_scene_view()
         } else {
-            View::text("v2 回退帧")
+            // Idle ticks with identical display lists are intentionally skipped.
+            // Exercise backpressure with real frame changes, not just revision bumps.
+            View::text(format!("v2 回退帧 {}", self.ticks))
         }
     }
 
@@ -826,8 +828,8 @@ impl Drop for WireCell {
 /// BitmapReady* 持留/一次性 gen 改写包装（客户端 send 侧注入；recv 直通）。
 ///
 /// 持留期像素留在 SHM 槽（未 Ack → 客户端槽纪律不覆盖）；`hold` 清零后
-/// 任意 send/recv 触发 FIFO 补发。`rewrite_second_gen_to` 把第 2 条
-/// BitmapReadyGen 的 generation 改写为指定值（陈旧/重复注入负控）。
+/// 任意 send/recv 触发 FIFO 补发。首条 BitmapReadyGen 可附带同身份的
+/// 陈旧/重复 generation（拒收负控）。
 struct ReadyGateTransport {
     inner: Box<dyn crate::ui::desktop_protocol::transport::Transport + Send>,
     hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -856,8 +858,8 @@ impl crate::ui::desktop_protocol::transport::Transport for ReadyGateTransport {
     ) -> Result<(), crate::ui::desktop_protocol::transport::TransportError> {
         use crate::ui::desktop_protocol::message::FrameMsg;
         let mut dup: Option<ProtocolMsg> = None;
-        let mut msg = msg.clone();
-        if let ProtocolMsg::Frame(FrameMsg::BitmapReadyGen { generation, .. }) = &mut msg {
+        let msg = msg.clone();
+        if let ProtocolMsg::Frame(FrameMsg::BitmapReadyGen { .. }) = &msg {
             self.ready_count += 1;
             if self.ready_count == 1 {
                 if let Some(g) = self.duplicate_first_with_gen.take() {
@@ -875,14 +877,18 @@ impl crate::ui::desktop_protocol::transport::Transport for ReadyGateTransport {
             &msg,
             ProtocolMsg::Frame(FrameMsg::BitmapReadyGen { .. } | FrameMsg::BitmapReady { .. })
         );
-        if is_ready && self.hold.load(std::sync::atomic::Ordering::Relaxed) {
+        let holding = self.hold.load(std::sync::atomic::Ordering::Relaxed);
+        if is_ready && holding {
             self.held.push(msg);
             if let Some(d) = dup {
                 self.held.push(d);
             }
             return Ok(());
         }
-        self.flush()?;
+        // FrameReady must overtake the held uploads, not flush them.
+        if !holding {
+            self.flush()?;
+        }
         self.inner.send(&msg)?;
         if let Some(d) = dup {
             self.inner.send(&d)?;
@@ -910,8 +916,8 @@ impl crate::ui::desktop_protocol::transport::Transport for ReadyGateTransport {
 
 /// V-04 资源乱序寿命/身份：引用先于上传（持留）→ 宿主不得以错误资源或
 /// 占位冒完整帧；上传迟到 → 同一合成列表无需新帧即命中（paint 期解析 =
-/// 资源就绪自发重绘）；陈旧/重复 generation（第 2 上传改写为第 1 的
-/// gen）→ 宿主必须拒收且保旧内容；断连 → 键逐出（同 ID 新 App 不串扰）。
+/// 资源就绪自发重绘）；陈旧/重复 generation（同身份重复首条上传）
+/// → 宿主必须拒收且保旧内容；断连 → 键逐出（同 ID 新 App 不串扰）。
 /// FIFO 正常序对照 = t05 wire 矩阵（既有绿证据）。
 #[test]
 fn p073_t04_resource_reorder_reference_late_and_close_identity() {
