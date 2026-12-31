@@ -184,6 +184,17 @@ class StoreIndex(unittest.TestCase):
         self.assertIn("View::Canvas {", component)
         self.assertIn("ElementHitHandler::new_labeled", component)
 
+    def test_video_player_resolves_media_player_and_web_component(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("030-video-player")
+        p = Program(index)
+        self.assertIn("FilePicker", p.web_components)
+        component, inv = Layout(p).emit()
+        self.assertEqual(inv["controls"]["MediaPlayer"], 1)
+        self.assertEqual(inv["controls"]["video"], 1)
+        self.assertEqual(inv["controls"]["Playlist"], 1)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

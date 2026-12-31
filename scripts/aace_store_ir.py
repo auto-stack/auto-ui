@@ -154,6 +154,7 @@ class Program:
         self.widget_context_bindings = []
         self.initial = {}
         self.input_fields, self.computed, self.outputs, self.props, self.watches = {}, {}, {}, {}, {}
+        self.web_components = set()
         self.fragment_defaults = {}
         self.symbols = {}
         for module in package["order"]:
@@ -202,6 +203,8 @@ class Program:
                     self.recipes[module, key] = body
                 elif kind == 'view':
                     self.fragments[key] = (module, params(args), body)
+                elif kind == 'use_web':
+                    self.web_components.add(key)
                 else:
                     check(kind == 'use', f"unexpected Store declaration {kind}")
         self.wire_callbacks()
@@ -1179,6 +1182,10 @@ class Lower:
                 return api(72, *args)
             if key == "json_object_i32" and len(args) == 3:
                 return api(73, *args)
+            if key == "dialog_open" and len(args) in (0, 1):
+                return api(85, *(args or [self.p.literal("")]))
+            if key == "file_basename" and len(args) == 1:
+                return api(86, *args)
             if key in self.p.callbacks.get(module, {}):
                 module, key = self.p.entry, self.p.callbacks[module][key]
             else:

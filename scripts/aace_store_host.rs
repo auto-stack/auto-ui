@@ -842,6 +842,15 @@ impl Arena {
                 let joined = arr.iter().map(text).collect::<Vec<_>>().join(sep);
                 V::String(joined)
             }
+            85 => V::String(std::env::var("AUTO_DIALOG_OPEN_RESULT").unwrap_or_default()),
+            86 => {
+                let p = self.get(x)?.as_str()?;
+                let base = std::path::Path::new(p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(p);
+                V::String(base.to_owned())
+            }
             _ => return None,
         };
         Some(self.put(value))

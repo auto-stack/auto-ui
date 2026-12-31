@@ -386,6 +386,10 @@ class Layout:
             args = Reader(r.block("("))
             self.props(args, props)
             check(not args.peek(), f"unparsed properties {kind}: {args.peek()}")
+        if kind in getattr(self.p, "web_components", set()):
+            if r.peek() == "{":
+                r.block()
+            return "View::Empty"
         if kind in self.p.widgets:
             mod = self.p.widgets[kind]
             if mod not in self.p.props:
@@ -855,6 +859,9 @@ class Layout:
         elif kind == 'icon':
             icon = self.string(props.pop("name"))
             size = self.string(props.pop("size", ("lit",16)))
+            if "state" in props:
+                st = self.test(props.pop("state"))
+                style = f'&format!("{{}} {{}}", {style}, if {st} {{"text-primary"}} else {{"text-muted-foreground"}})'
             out = f'store_icon({icon}, {size}, {style})'
             check(not nodes, "unexpected icon children")
         elif kind in ("text", "h1", "h2", "alert-dialog-title", "alert-dialog-description", "dialog-title", "dialog-description") and "onclick" not in props:

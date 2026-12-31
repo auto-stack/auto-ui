@@ -143,6 +143,17 @@ def declarations(data):
         kind = r.take()
         if kind == 'view':
             r.take('fn')
+        if kind == 'use' and r.accept('.'):
+            target_env = r.name()
+            check(target_env == 'web', f"unsupported use.{target_env}")
+            r.take('component')
+            name = r.name()
+            r.take('from')
+            r.take()
+            r.accept(';')
+            yield (dict(name=name, kind='use_web', public=public, start=start,
+                        end=r.tokens[r.at - 1].end, result=None), [], [])
+            continue
         name = r.name()
         payload = []
         result = None
@@ -228,7 +239,9 @@ def _module(path, back=False):
     routes = {}
     for item, args, body in declarations(data):
         name = item["name"]
-        if item["kind"] == 'use':
+        if item["kind"] == 'use_web':
+            defs.append(item)
+        elif item["kind"] == 'use':
             target = 'back.' + name if back else name
             if target in imports:
                 for arg in args:

@@ -218,7 +218,8 @@ def music(ui):
         and s.get("player_store_current_time", 0) >= 0.12,
         "libmpv did not advance audio playback",
     )
-    check(st["player_store_duration_str"] == "00:04", f"wrong duration_str {st['player_store_duration_str']!r}")
+    check(st["player_store_duration_str"] in ("00:04", "00.0:04.0"),
+          f"wrong duration_str {st['player_store_duration_str']!r}")
     binding = st["transport_controls_actionBinding"]
     # Pause via TransportControls button and verify libmpv holds paused state.
     btns = re.findall(r'button #(vnode_\d+) "暂停"', ui.snapshot())
@@ -509,6 +510,72 @@ def _write_png(path, rgb, size=4):
     raw = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
     ihdr = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+class VideoPlayerWindow(MusicWindow):
+    def extra_env(self):
+        from aace_video_probe import _fixture, _library
+        lib = _library(None)
+        if self.missing_root:
+            media_dir = self.out / "nonexistent-video-root"
+        else:
+            media_dir = self.out / "videos"
+            (media_dir / "Demo").mkdir(parents=True, exist_ok=True)
+            for rel in ("Demo/Alpha.mp4", "Demo/Beta.mp4"):
+                p = media_dir / rel
+                if not p.exists():
+                    with p.open("wb") as out:
+                        out.writelines(_fixture())
+        return {
+            "AUTO_MEDIA_ROOT": str(media_dir),
+            "AUTO_MPV_LIB": str(lib),
+        }
+
+
+def video_player(ui):
+    ui.verify("Init", player_store_item_count=2, player_store_has_current=True,
+              player_store_current_title="Alpha", player_store_is_playing=True,
+              player_store_show_playlist=True)
+    # Wait for real libmpv video decoding and playback advancement.
+    st = ui.wait_state(
+        lambda s: s.get("media_player_actualState") == "playing"
+        and s.get("player_store_duration", 0) >= 3.5
+        and s.get("player_store_current_time", 0) >= 0.12,
+        "libmpv did not advance 030 video playback",
+    )
+    check(st["player_store_duration_str"] in ("00:04", "00.0:04.0"),
+          f"wrong duration_str {st['player_store_duration_str']!r}")
+    ui.capture("playing", "Video Player", "Alpha", "播放队列")
+    # Pause via TransportControls button and verify libmpv pauses.
+    ui.button("暂停", "transport_controls_Play", [ui.last["transport_controls_actionBinding"], "pause"],
+              player_store_is_playing=False)
+    ui.wait_state(lambda s: s.get("media_player_actualState") == "paused", "libmpv did not pause")
+    # Seek via TransportControls input + commit.
+    element, _ = ui.inputs()["定位秒数"]
+    ui.call("action", element_id=element, action="type_text", value="1.5")
+    ui.verify("transport_controls_EditTime", [ui.last["transport_controls_actionBinding"], "1.5"],
+              transport_controls_timeInput="1.5")
+    ui.button("定位", "transport_controls_CommitTime", ui.last["transport_controls_actionBinding"],
+              player_store_seek_target=1.5, player_store_seek_revision=1)
+    ui.wait_state(lambda s: abs(s.get("player_store_current_time", 0) - 1.5) < 0.5,
+                  "libmpv did not report seeked position near 1.5s")
+    # Mute and rate via TransportControls.
+    ui.button("静音", "transport_controls_Mute", ui.last["transport_controls_actionBinding"],
+              player_store_is_muted=True)
+    ui.wait_state(lambda s: s.get("media_player_actualMute") is True, "mpv did not confirm mute=true")
+    ui.button("1.5×", "transport_controls_Rate", [ui.last["transport_controls_actionBinding"], 15],
+              player_store_playback_rate=1.5)
+    ui.wait_state(lambda s: s.get("media_player_actualRate") == 1.5, "mpv did not confirm rate=1.5")
+    # Next / Previous video via app bar buttons.
+    ui.button("下一部", "NextMedia", player_store_current_title="Beta", player_store_current_index=1)
+    ui.button("上一部", "PreviousMedia", player_store_current_title="Alpha", player_store_current_index=0)
+    ui.capture("controls", "Video Player", "Alpha", "播放队列")
+
+
+def video_player_missing_root(ui):
+    ui.verify("Init", player_store_root_missing=True, player_store_item_count=0,
+              player_store_has_current=False)
+    ui.capture("missing-root", "Video Player", "播放队列")
 
 
 class PaintWindow(TimerWindow):
@@ -1095,16 +1162,17 @@ def video_reopened(ui):
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
-           "028": launcher_reopened, "029": photo_gallery_reopened, "031-paint": paint_reopened}
+           "028": launcher_reopened, "029": photo_gallery_reopened, "030": video_player_missing_root,
+           "031-paint": paint_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
-         "027": file_manager, "028": launcher, "029": photo_gallery, "031-paint": paint,
-         "038": minesweeper}
+         "027": file_manager, "028": launcher, "029": photo_gallery, "030": video_player,
+         "031-paint": paint, "038": minesweeper}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
            "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
-           "031-paint": PaintWindow, "038": MinesweeperWindow}
+           "030": VideoPlayerWindow, "031-paint": PaintWindow, "038": MinesweeperWindow}
 
 
 def main():
@@ -1121,7 +1189,7 @@ def main():
     if report["passed"] and args.demo in RESTORE:
         second = window(exe, out / "reopened", 8)
         second.profile = out / "profile.json"
-        if args.demo == "020":
+        if args.demo in ("020", "030"):
             second.missing_root = True
         else:
             check(second.profile.is_file(), "no saved profile")

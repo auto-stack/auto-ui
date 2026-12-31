@@ -72,6 +72,7 @@ def canonical(data):
 
     data = re.sub(rb'f?"(?:\\.|[^"\\])*"', _escape_str, data, flags=re.S)
     for pattern, repl, kind in (
+        (rb'(?m)^[ \t]*use\.web\s+component\s+[A-Za-z_]\w*\s+from\s+"[^"\r\n]*"[ \t]*$', b'', 'use-web-component'),
         (rb'\$event(?:\.[A-Za-z_][A-Za-z0-9_]*)+', b'$event', 'event-prop-access'),
         (rb'\(\s*\$0(?:\s*,\s*\$[0-9]+)+\s*\)', b'($event)', 'positional-event-tuple'),
         (rb'(,\s*)\$0\b', rb'\1$event', 'positional-event-arg'),
