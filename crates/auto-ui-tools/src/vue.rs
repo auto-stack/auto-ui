@@ -3053,24 +3053,16 @@ pub fn generate_package_json(
     )
 }
 
-/// Plan 413/421: the CodeEditor CodeMirror shell component. Wraps
-/// vue-codemirror with the code_editor widget's full prop/event contract:
+/// CodeMirror shell for the code_editor widget. The component owns its
+/// EditorView and registers it with the shared editor bridge.
 /// - props: modelValue / lang / line-numbers / wrap /
 ///   highlight-current-line / tab-width / font-size / search / vi
 /// - events: update:modelValue / cursor({line, column}) / contextmenu({x, y})
 /// Unknown languages degrade to plain text. Default export — the generator
 /// imports it as `import CodeEditor from '@/components/CodeEditor.vue'`.
 ///
-/// Plan 421 notes:
-/// - vue-codemirror always installs CM6 `basicSetup` initially (its
-///   DEFAULT_CONFIG, even without `app.use`). lineNumbers() /
-///   highlightActiveLine() / Mod-F searchKeymap therefore come from the
-///   baseline; our appended extensions only need to turn features OFF
-///   (CSS overrides — appending cannot remove a baseline extension) or ADD
-///   what the baseline lacks (language, wrap, search panel, font size).
-/// - tabSize goes through vue-codemirror's built-in `tab-size` prop, which
-///   reactively dispatches `EditorState.tabSize` + `indentUnit` via its
-///   internal Compartment.
+/// - The shell installs CM6 basicSetup and reconfigures its look
+///   compartment when line numbers, wrapping or tab size change.
 /// - `vi` is accepted for contract parity but NOT consumed: vue 端不支持
 ///   vi 模式(不引入 @replit/codemirror-vim —— 体积/维护成本;iced 端
 ///   vi 仍生效)。Declared so the codegen's `:vi` binding doesn't leak onto
@@ -16549,13 +16541,15 @@ render: \"vm\"
     #[test]
     fn code_editor_component_template_contract() {
         let component = generate_code_editor_component();
-        assert!(component.contains("vue-codemirror"), "{component}");
+        assert!(component.contains("new EditorView({ state, parent })"), "{component}");
         assert!(component.contains("defineProps"), "{component}");
         assert!(component.contains("lineNumbers"), "{component}");
         assert!(component.contains("EditorView.lineWrapping"), "{component}");
         // Plan 421: the five props are consumed and the two events emitted.
         assert!(component.contains("highlightCurrentLine"), "{component}");
-        assert!(component.contains(":tab-size=\"tabSize\""), "{component}");
+        assert!(component.contains("EditorState.tabSize.of(Math.max(1, props.tabSize || 4))"), "{component}");
+        assert!(component.contains("props.fontSize, props.tabSize]"), "{component}");
+        assert!(component.contains("look.reconfigure(lookExtensions())"), "{component}");
         assert!(component.contains("fontSize"), "{component}");
         // Plan 442 P0-2: search 注入走 setSearchQuery(setSearchEffect 在
         // @codemirror/search@6 导出面不存在,见 musk-038 待澄清 #10)。
@@ -16739,8 +16733,7 @@ export default {{ }}
             "{component}"
         );
         assert!(
-            component
-                .contains("if (resolvedEditorKey.value) registerEditor(resolvedEditorKey.value, payload.view)"),
+            component.contains("if (resolvedEditorKey.value) {\n    const gen = registerEditor(\n      resolvedEditorKey.value,\n      editor,"),
             "{component}"
         );
         assert!(
