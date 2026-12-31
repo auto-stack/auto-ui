@@ -17,6 +17,16 @@ use auto_ui_runtime::ui::shell_projection::{
     DesktopSurfaceSnapshot, NotesSnapshot, ShellProjection, ShellWin, SwitcherSnapshot,
 };
 
+#[test]
+fn generated_numeric_keys_match_text_and_json_inputs() {
+    for value in [-1, 0, 1, 25] {
+        let key = value.to_string();
+        assert_eq!(__at_num(&serde_json::json!(key)), __at_num(&key));
+        assert_eq!(__at_num(&serde_json::json!(value)), value);
+    }
+    assert_eq!(__at_num(&serde_json::json!("invalid")), 0);
+}
+
 fn geom() -> ShellGeometry {
     ShellGeometry {
         viewport_w: 1280.0,

@@ -131,7 +131,10 @@ trait __AtNumValue {
 }
 impl __AtNumValue for serde_json::Value {
     fn __at_num_value(&self) -> i32 {
-        self.as_i64().unwrap_or(0) as i32
+        match self {
+            Self::String(text) => text.__at_num_value(),
+            _ => self.as_i64().unwrap_or(0) as i32,
+        }
     }
 }
 impl __AtNumValue for i32 {
