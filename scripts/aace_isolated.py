@@ -39,17 +39,45 @@ class Process:
 
 @contextmanager
 def isolated(cmd, out, overrides):
-    import win32job
-    import win32process
-    import win32con
-
     directory = out.resolve() / "isolated"
     directory.mkdir()
     source = Path(cmd[0]).resolve(strict=True)
     exe = directory / source.name
-    shutil.copyfile(source, exe)
+    shutil.copy2(source, exe)
     digest = sha256(exe.read_bytes()).hexdigest()
     assert digest == sha256(source.read_bytes()).hexdigest()
+    args = [str(exe), *map(str, cmd[1:])]
+
+    if os.name != "nt":
+        env = {key: os.environ[key] for key in ("HOME", "USER", "TMPDIR", "XDG_RUNTIME_DIR",
+                                                "DISPLAY", "WAYLAND_DISPLAY", "LD_LIBRARY_PATH")
+               if key in os.environ}
+        env.update(PATH="/usr/bin:/bin", **overrides)
+        proc = subprocess.Popen(args, cwd=str(directory), env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        try:
+            yield proc
+            if proc.wait(timeout=5) != 0:
+                out_bytes = proc.stdout.read() if proc.stdout else b""
+                raise RuntimeError(f"native binary exit {proc.returncode}: {out_bytes[:400]!r}")
+            if list(directory.iterdir()) != [exe]:
+                raise RuntimeError("unexpected companion file in isolated directory")
+            result = dict(executable=str(exe), sha256=digest, pid=proc.pid, exit=proc.returncode,
+                          processes=1, path=env["PATH"], argv=args)
+            (out / "isolation.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=3)
+            if proc.stdout:
+                proc.stdout.close()
+        return
+
+    import win32job
+    import win32process
+    import win32con
+
     system = Path(os.environ["SystemRoot"])
     env = {key: os.environ[key] for key in ("WINDIR", "SystemDrive", "SystemRoot", "TEMP", "TMP",
                                             "USERPROFILE", "LOCALAPPDATA", "APPDATA") if key in os.environ}
@@ -60,7 +88,6 @@ def isolated(cmd, out, overrides):
         LimitFlags=win32job.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         ActiveProcessLimit=1)
     win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
-    args = [str(exe), *map(str, cmd[1:])]
     h, thread, pid, _ = win32process.CreateProcess(
         str(exe), subprocess.list2cmdline(args), None, None, False,
         win32con.CREATE_SUSPENDED | win32con.CREATE_UNICODE_ENVIRONMENT, env, str(directory),

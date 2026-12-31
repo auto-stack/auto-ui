@@ -118,8 +118,77 @@ class DemoWindow(Window):
         write_json(folder / (name + ".json"),
                    dict(pid=self.process.pid, width=width, height=height, line_pixels=counts))
 
+    def _close_window_linux_x11(self):
+        from Xlib import X, display, protocol
+
+        dpy = display.Display()
+        try:
+            net_client_list = dpy.intern_atom("_NET_CLIENT_LIST")
+            net_wm_pid = dpy.intern_atom("_NET_WM_PID")
+            wm_protocols = dpy.intern_atom("WM_PROTOCOLS")
+            wm_delete = dpy.intern_atom("WM_DELETE_WINDOW")
+            root = dpy.screen().root
+
+            def find_owned():
+                found = []
+                seen = set()
+                candidates = []
+                prop = root.get_full_property(net_client_list, X.AnyPropertyType)
+                if prop and prop.value:
+                    candidates.extend(int(wid) for wid in prop.value)
+                else:
+                    def walk(win):
+                        try:
+                            for child in win.query_tree().children:
+                                candidates.append(child.id)
+                                walk(child)
+                        except Exception:
+                            pass
+                    walk(root)
+                for wid in candidates:
+                    if wid in seen:
+                        continue
+                    seen.add(wid)
+                    try:
+                        win = dpy.create_resource_object("window", wid)
+                        pid_prop = win.get_full_property(net_wm_pid, X.AnyPropertyType)
+                        if not pid_prop or int(pid_prop.value[0]) != self.process.pid:
+                            continue
+                        attrs = win.get_attributes()
+                        geom = win.get_geometry()
+                        if attrs.map_state == X.IsViewable and geom.width > 100 and geom.height > 100:
+                            found.append(win)
+                    except Exception:
+                        continue
+                return found
+
+            handles = []
+            while not handles and self.process.poll() is None:
+                handles = find_owned()
+                if not handles:
+                    time.sleep(min(0.02, self.remaining()))
+            check(len(handles) == 1, f"expected one visible X11 window, found {len(handles)}")
+            win, = handles
+            pid_prop = win.get_full_property(net_wm_pid, X.AnyPropertyType)
+            check(pid_prop and int(pid_prop.value[0]) == self.process.pid, "window changed")
+            ev = protocol.event.ClientMessage(
+                window=win,
+                client_type=wm_protocols,
+                data=(32, [wm_delete, X.CurrentTime, 0, 0, 0]),
+            )
+            win.send_event(ev, event_mask=X.NoEventMask)
+            dpy.flush()
+            dpy.sync()
+        finally:
+            dpy.close()
+        code = self.process.wait(timeout=max(0.1, self.started + 9.2 - time.monotonic()))
+        check(code == 0, f"unexpected window exit {code}")
+        return code
+
     def close_window(self):
         """Request a normal close only on the visible window of this test PID."""
+        if os.name != "nt":
+            return self._close_window_linux_x11()
         import win32con
         import win32gui
         import win32process

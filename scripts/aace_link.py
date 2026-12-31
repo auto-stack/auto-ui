@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 
 UI = Path(__file__).resolve().parents[1]
@@ -17,6 +18,11 @@ def manifest(name, *, retained_grid=False, video=False):
         features.append("aace-retained-grid")
     if video:
         features.append("mpv-widget")
+    if sys.platform.startswith("linux") and (
+        os.environ.get("AUTO_UI_LINUX_X11") == "1"
+        or (os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"))
+    ):
+        features.append("linux-x11")
     options = f", features = {json.dumps(features)}" if features else ""
     crates = json.dumps((UI / "crates").as_posix(), ensure_ascii=False)[1:-1]
     return f'''[workspace]

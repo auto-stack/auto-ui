@@ -7,10 +7,13 @@ have completed. Each process gets its own storage and a fresh output directory.
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 from uuid import UUID
+
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 
 from aace_app_package import resolve_app
 from aace_app_window import package_id
@@ -34,7 +37,7 @@ def package_for(number):
 
 
 def run(root, out, number):
-    exe = root / "bin" / (package_id(package_for(number)) + ".exe")
+    exe = root / "bin" / (package_id(package_for(number)) + EXE_SUFFIX)
     folder = out / "self"
     folder.mkdir(parents=True)
     with isolated([exe, "--self-check"], folder, {"AUTOUI_AACE_TRACE": str(folder / "events.jsonl")}) as proc:
@@ -63,7 +66,7 @@ def events(directory, pid, view):
 
 
 def collect(root, out, number, package):
-    exe = root / "bin" / (package_id(package) + ".exe")
+    exe = root / "bin" / (package_id(package) + EXE_SUFFIX)
     build, window, code, digest = verify_artifacts(root, exe)
     check(root.name == build["backend"], "wrong backend")
     check(package["package_sha256"] == build["package"] == window["package_sha256"],

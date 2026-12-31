@@ -2,11 +2,15 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import time
 
 from aace_isolated import isolated
 from test_aace_app_window import SCENARIOS, check, write_json
+
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+LIB_NAME = "app.lib" if os.name == "nt" else "libapp.a"
 
 
 def read(path):
@@ -32,7 +36,7 @@ def smoke(root, out):
     start = time.perf_counter()
     out.mkdir(parents=True)
     log = out / "events.jsonl"
-    app = root / "bin/auto-calc.exe"
+    app = root / f"bin/auto-calc{EXE_SUFFIX}"
     with isolated([app, "--self-check"], out, {"AUTOUI_AACE_TRACE": str(log)}) as proc:
         check(proc.wait(timeout=7) == 0, f"self-check failed {root}")
         events = trace(log, proc.pid)
@@ -57,7 +61,7 @@ def verify_artifacts(root, exe):
     check(sha256(body).hexdigest() == code["rust"] == win["runtime_sha256"], "runtime drift")
     check((b"mod vm {" in body) == (backend == "aav"), "unexpected VM linkage")
     if backend == "aac":
-        check(win["object_sha256"] == hashes(root / "code/app.lib"), "missing COFF library")
+        check(win["object_sha256"] == hashes(root / "code" / LIB_NAME), f"missing native library {LIB_NAME}")
     for unit in code["units"]:
         folder = root / "code" / ("u%d" % unit["index"])
         check(unit["source_sha256"] == hashes(folder / "main.at"), "modified unit")
@@ -71,7 +75,7 @@ def verify_artifacts(root, exe):
 
 
 def collect(root, cases):
-    build, win, code, digest = verify_artifacts(root, root / "bin/auto-calc.exe")
+    build, win, code, digest = verify_artifacts(root, root / f"bin/auto-calc{EXE_SUFFIX}")
     iso = read(cases / "self/isolation.json")
     check(iso["sha256"] == digest and iso["processes"] == 1, "isolation failure")
     asts = read(root / "ast/index.json")

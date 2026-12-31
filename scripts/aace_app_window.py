@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -55,8 +56,15 @@ path = {quote(host.as_posix())}
 version = "3"
 '''
     icon = Path(package["root"]) / "desktop/calculator.ico"
-    steps = ['fn main() {', '    println!("cargo:rustc-link-arg=/STACK:67108864");']
-    if icon.is_file():
+    steps = [
+        'fn main() {',
+        '    if cfg!(target_env = "msvc") {',
+        '        println!("cargo:rustc-link-arg=/STACK:67108864");',
+        '    } else if cfg!(target_os = "linux") {',
+        '        println!("cargo:rustc-link-arg=-Wl,-z,stack-size=67108864");',
+        '    }',
+    ]
+    if os.name == "nt" and icon.is_file():
         manifest += '\n[build-dependencies]\nembed-resource = "3"\n'
         shutil.copyfile(icon, folder / "app.ico")
         (folder / "app.rc").write_text('1 ICON "app.ico"\n', encoding="ascii")
@@ -68,9 +76,16 @@ version = "3"
         path = obj.resolve(strict=True)
         if not path.is_file() or "\n" in str(path) or "\r" in str(path):
             raise ValueError(f"invalid object path: {path}")
-        steps.extend([f'    let object = {quote(path.as_posix())};',
-                      '    println!("cargo:rerun-if-changed={}", object);',
-                      '    println!("cargo:rustc-link-arg={}", object);'])
+        if os.name == "nt":
+            steps.extend([f'    let object = {quote(path.as_posix())};',
+                          '    println!("cargo:rerun-if-changed={}", object);',
+                          '    println!("cargo:rustc-link-arg={}", object);'])
+        else:
+            stem = path.stem.removeprefix("lib")
+            steps.extend([f'    let object = {quote(path.as_posix())};',
+                          '    println!("cargo:rerun-if-changed={}", object);',
+                          f'    println!("cargo:rustc-link-search=native={path.parent.as_posix()}");',
+                          f'    println!("cargo:rustc-link-lib=static={stem}");'])
     (folder / "build.rs").write_text("\n".join(steps + ["}", ""]), encoding="utf-8")
     (folder / "Cargo.toml").write_text(manifest, encoding="utf-8")
     shutil.copyfile(aace_link.UI / "Cargo.lock", folder / "Cargo.lock")

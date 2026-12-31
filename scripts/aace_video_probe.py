@@ -34,6 +34,16 @@ def _library(lib):
         if not path.is_file():
             raise ValueError(f"not an mpv library: {path}")
         return path
+    if os.name != "nt":
+        for candidate in (
+            Path("/lib/aarch64-linux-gnu/libmpv.so.2"),
+            Path("/usr/lib/aarch64-linux-gnu/libmpv.so.2"),
+            Path("/lib/x86_64-linux-gnu/libmpv.so.2"),
+            Path("/usr/lib/x86_64-linux-gnu/libmpv.so.2"),
+            Path("/usr/lib/libmpv.so.2"),
+        ):
+            if candidate.is_file():
+                return candidate
     for parent in Path(__file__).resolve().parents:
         path = parent / "tools/mpv/libmpv-2.dll"
         if path.is_file():
