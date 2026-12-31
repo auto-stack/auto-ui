@@ -138,6 +138,8 @@ class Layout:
         if input_callback:
             if types == ["str"] and not args:
                 return f"AppMsg::{name}"
+            if types == ["Val"] and not args:
+                return f"|_v: String| AppMsg::{name}(V::String(_v))"
             check(len(args) == len(types), f"incorrect input payload {name}")
             bindings, values = [], []
             for idx, arg in enumerate(args):
@@ -460,8 +462,9 @@ class Layout:
 
         label = None
         if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description',
-                     'dialog-title', 'dialog-description', 'menubar-trigger')
-                or (kind in ('button', 'alert-dialog-cancel', 'alert-dialog-action')
+                     'dialog-title', 'dialog-description')
+                or (kind in ('button', 'alert-dialog-cancel', 'alert-dialog-action',
+                             'menubar-trigger', 'menubar-sub-trigger')
                     and r.peek() != '{' and not props)):
             if kind == 'text' and r.peek() == '{':
                 peek_block = Reader(r.block())
@@ -620,7 +623,7 @@ class Layout:
                     out = f'View::row().style({cstyle}).child(crate::display_text({self.string(ctext)}, {style})).build()'
                 else:
                     out = self.group(nodes, "row", cstyle)
-        elif kind == "scroll":
+        elif kind in ("scroll", "scroll-pane"):
             orientation = props.pop("orientation", props.pop("axis", ("lit", "vertical")))
             props.pop("controller", None)
             axes = {
@@ -631,13 +634,14 @@ class Layout:
             inner = self.group(nodes, "col", '"w-full"')
             out = (f'View::scrollable({inner})'
                    f'.axes(auto_ui_runtime::ui::scroll::{axes}).style({style}).build()')
-        elif kind in ("menubar", "menubar-menu"):
+        elif kind in ("menubar", "menubar-menu", "menubar-sub"):
             props.pop("value", None)
             out = self.group(nodes, "row", f'&format!("items-center gap-1 {{}}", {style})')
-        elif kind == "menubar-trigger":
-            tlabel = props.pop("title", label) or ("lit", "")
+        elif kind in ("menubar-trigger", "menubar-sub-trigger"):
+            tlabel = props.pop("title", props.pop("text", label)) or ("lit", "")
+            props.pop("icon", None)
             out = f'crate::display_text({self.string(tlabel)}, &format!("px-2 py-1 text-xs text-foreground {{}}", {style}))'
-        elif kind == "menubar-content":
+        elif kind in ("menubar-content", "menubar-sub-content"):
             # Validate menu item actions while keeping popup content closed until opened.
             self.group(nodes, "col", '"w-auto"')
             out = "View::Empty"
@@ -692,6 +696,13 @@ class Layout:
             key_expr = self.string(props.pop("key", ("lit", "editor")))
             val_expr = self.string(props.pop("content", props.pop("value", ("lit", ""))))
             lang_expr = self.string(props.pop("lang", ("lit", "auto")))
+            line_nums = self.test(props.pop("line_numbers")) if "line_numbers" in props else "true"
+            wrap_expr = self.test(props.pop("wrap")) if "wrap" in props else "false"
+            readonly_expr = self.test(props.pop("readonly")) if "readonly" in props else "false"
+            tab_w = (f"usize::try_from(integer(&({self.expr(props.pop('tab_width'))})).unwrap_or(4)).unwrap_or(4).max(1)"
+                     if "tab_width" in props else "4")
+            props.pop("insert_spaces", None)
+            props.pop("show_whitespace", None)
             on_chg = f'Some({self.action(props.pop("oninput"))})' if "oninput" in props else "None"
             on_cur = f'Some({self.action(props.pop("oncursor"))})' if "oncursor" in props else "None"
             on_ctx = "None"
@@ -706,11 +717,11 @@ class Layout:
                         on_ctx = f"Some(AppMsg::{fn.name}(V::from(0), V::from(0)))"
             check(not nodes, "unexpected code_editor children")
             out = (f'View::CodeEditor {{ key: {key_expr}, value: {val_expr}, lang: {lang_expr}, '
-                   f'line_numbers: true, wrap: false, vi: false, highlight_current_line: true, '
-                   f'readonly: false, tab_width: 4, font_size: 13.0, on_change: {on_chg}, '
+                   f'line_numbers: {line_nums}, wrap: {wrap_expr}, vi: false, highlight_current_line: true, '
+                   f'readonly: {readonly_expr}, tab_width: {tab_w}, font_size: 13.0, on_change: {on_chg}, '
                    f'on_cursor: {on_cur}, on_context_menu: {on_ctx}, search: String::new(), '
                    f'style: Style::parse({style}).ok() }}')
-        elif kind in ('row','col','div','span','sidebar_provider','sidebar_content','sidebar_group',
+        elif kind in ('row','col','div','span','container','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
                        sidebar_content="w-full flex-1 overflow-y-auto",
@@ -915,12 +926,14 @@ class Layout:
             on_enter = f"Some({self.action(props.pop('onmouseenter'))})" if "onmouseenter" in props else "None"
             on_exit = f"Some({self.action(props.pop('onmouseleave'))})" if "onmouseleave" in props else "None"
             on_click = f"Some({self.action(props.pop('onclick'))})" if "onclick" in props else "None"
-            if "onmousedown.prevent" in props:
-                md = self.action(props.pop("onmousedown.prevent"))
+            md_ev = props.pop("onmousedown.prevent", props.pop("onmousedown", None))
+            if md_ev is not None:
+                md = self.action(md_ev)
                 if on_click == "None":
                     on_click = f"Some({md})"
             on_dbl = f"Some({self.action(props.pop('ondblclick'))})" if "ondblclick" in props else "None"
-            on_ctx = f"Some({self.action(props.pop('oncontextmenu.prevent'))})" if "oncontextmenu.prevent" in props else "None"
+            ctx_ev = props.pop("oncontextmenu.prevent", props.pop("oncontextmenu", None))
+            on_ctx = f"Some({self.action(ctx_ev)})" if ctx_ev is not None else "None"
             on_rel = f"Some({self.action(props.pop('onmouseup'))})" if "onmouseup" in props else "None"
             for k in list(props):
                 if k.startswith("onkeydown."):
@@ -930,8 +943,17 @@ class Layout:
                 ref = mv[1] if mv[0] == "call" else mv
                 check(ref[0] == "model", f"expected pointer move message {mv}")
                 mname = self.p.name(self.module, ref[1])
+                mtypes = self.p.messages.get(mname, ["float", "float"])
+                def _mv_arg(var, ty):
+                    if ty == "float":
+                        return f"{var} as f64"
+                    if ty == "int":
+                        return f"{var} as i32"
+                    return f"V::from({var} as f64)"
+                ax = _mv_arg("x", mtypes[0] if len(mtypes) > 0 else "float")
+                ay = _mv_arg("y", mtypes[1] if len(mtypes) > 1 else "float")
                 on_move = (f'Some(auto_ui_runtime::ui::view::PointerMoveHandler::new('
-                           f'move |x: f32, y: f32| AppMsg::{mname}(x as f64, y as f64)))')
+                           f'move |x: f32, y: f32| AppMsg::{mname}({ax}, {ay})))')
             else:
                 on_move = "None"
             if "coords" in props:
@@ -1028,8 +1050,11 @@ class Layout:
                 self.has_no_action = True
                 action = 'AppMsg::__NoAction'
             if 'variant' in props:
-                check(props.pop("variant") in (('lit', 'ghost'), ('lit', 'text')), "unknown button variant")
-                style = f'&format!("bg-transparent {{}}", {style})'
+                v = props.pop("variant")
+                check(v[0] == 'lit' and v[1] in ('ghost', 'text', 'default', 'primary', 'secondary', 'outline', 'destructive', 'link'),
+                      f"unknown button variant {v}")
+                if v[1] in ('ghost', 'text'):
+                    style = f'&format!("bg-transparent {{}}", {style})'
             if 'active' in props:
                 active = self.test(props.pop('active'))
                 if kind == "sidebar_menu_button":
@@ -1061,7 +1086,8 @@ class Layout:
                 content = f'Some(Box::new({self.group(nodes,"row",quote(width + " items-center gap-1"))}))'
             else:
                 content = 'None'
-            on_right = f"Some({self.action(props.pop('oncontextmenu.prevent'))})" if 'oncontextmenu.prevent' in props else "None"
+            ctx_ev = props.pop('oncontextmenu.prevent', props.pop('oncontextmenu', None))
+            on_right = f"Some({self.action(ctx_ev)})" if ctx_ev is not None else "None"
             out = ('View::Button {' + f'label:{self.string(label)}, onclick:{action}, disabled:{disabled}, '
                    + f'content:{content}, style:Style::parse({style}).ok(), on_right_click:{on_right}, keyboard:{keyboard}' + '}')
             if content != 'None':
@@ -1092,19 +1118,22 @@ class Layout:
         fragment_only = {m for m, _, _ in p.fragments.values()} - set(p.widgets.values())
         used_widgets = self.used - fragment_only
         check(used_widgets == expected_widgets, "unresolved Store widget ownership")
-        design = Reader(p.design[p.entry])
-        for token in ("theme",":","."):
-            design.take(token)
-        dynamic = design.name()
-        family = json.loads(p.defaults[dynamic][1][0].text)
-        imports = p.package["modules"][p.entry]["imports"]
-        check(family in imports["themes.themes"], f"unknown theme {family}")
-        for token in ("mode",":","if","."):
-            design.take(token)
-        dark = design.name()
-        for token in ('{','"dark"','}','else','{','"light"','}'):
-            design.take(token)
-        check(not design.peek() and p.fields[dark][0] == "bool", "invalid design")
+        if p.entry in p.design:
+            design = Reader(p.design[p.entry])
+            for token in ("theme",":","."):
+                design.take(token)
+            dynamic = design.name()
+            family = json.loads(p.defaults[dynamic][1][0].text)
+            imports = p.package["modules"][p.entry]["imports"]
+            check(family in imports["themes.themes"], f"unknown theme {family}")
+            for token in ("mode",":","if","."):
+                design.take(token)
+            dark = design.name()
+            for token in ('{','"dark"','}','else','{','"light"','}'):
+                design.take(token)
+            check(not design.peek() and p.fields[dark][0] == "bool", "invalid design")
+        else:
+            dynamic, dark, family = None, None, "Auto"
         variants, routes = [], []
         for name, types in p.messages.items():
             if not types:
@@ -1239,6 +1268,16 @@ class Layout:
             state = "\n    " + state
         if skip:
             skip = "\n        " + skip
+        theme_sync = ""
+        if dynamic and dark:
+            theme_sync = f'''
+        let family = self.model["{dynamic}"].as_str().unwrap();
+        let dark = self.model["{dark}"].as_bool().unwrap();
+        if theme::theme_name() != family || theme::dark_mode() != dark {{
+            if let Some(tree) = theme::lookup_theme_tree(family) {{
+                let _ = theme::publish_design_candidate(Some(theme::ThemeCandidate::Tree(tree)), Some(dark));
+            }}
+        }}'''
         app = f'''
 use auto_ui_runtime::ui::{{Component, View, style::Style}};
 pub const SENSITIVE_FIELDS: &[&str] = &[{",".join(quote(f) for f in self.sensitive_fields)}];
@@ -1320,14 +1359,7 @@ impl Component for App {{
         if !self.handle(msg) {{
             crate::calculation_limit(self);
             return;
-        }}
-        let family = self.model["{dynamic}"].as_str().unwrap();
-        let dark = self.model["{dark}"].as_bool().unwrap();
-        if theme::theme_name() != family || theme::dark_mode() != dark {{
-            if let Some(tree) = theme::lookup_theme_tree(family) {{
-                let _ = theme::publish_design_candidate(Some(theme::ThemeCandidate::Tree(tree)), Some(dark));
-            }}
-        }}
+        }}{theme_sync}
         if let Some(accent) = self.model["accent_color"].as_str() {{theme::set_accent_name(accent);}}
         if let Some(event) = event {{crate::record_event(&event,self);}}
     }}

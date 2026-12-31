@@ -840,6 +840,63 @@ def auto_edit_reopened(ui):
     ui.capture("restored", "CONSOLE", "Clear", "main.at")
 
 
+class ProdEditWindow(FileManagerWindow):
+    tick = "__TickAll"
+    background = ("__TickAll", "Tick", "file_dialog_Tick", "command_palette_Tick", "SessionTick")
+    workspace_dir = None
+    appdata_dir = None
+
+    def extra_env(self):
+        root = self.workspace_dir or (self.out / "workspace")
+        appdata = self.appdata_dir or (self.out / "appdata")
+        appdata.mkdir(parents=True, exist_ok=True)
+        if not root.exists():
+            (root / "src").mkdir(parents=True)
+            (root / "src" / "hello.at").write_text(
+                'fn greet() -> str {\n    return "spark"\n}\n', encoding="utf-8"
+            )
+            (root / "README.md").write_text("# Product AutoEdit Workspace\n", encoding="utf-8")
+        return {"AUTO_PROJECT_DIR": str(root), "APPDATA": str(appdata)}
+
+
+def prod_edit(ui):
+    ui.verify("Init", editor_store_ws_name="workspace", editor_store_tab_count=1,
+              editor_store_title_active="untitled.at", editor_store_console_open=False)
+    check(len(ui.last["editor_store_tree_nodes"]) >= 2,
+          f"expected workspace tree nodes, got {ui.last['editor_store_tree_nodes']!r}")
+    ui.capture("initial", "EXPLORER", "workspace", "untitled.at", "UTF-8")
+    # Open src/hello.at and README.md from Explorer TreeView (exercises back.fsys + code_editor_document_* + SessionSave).
+    press(ui, r"hello\.at", "tree_view_WantSelect", "src/hello.at",
+          editor_store_title_active="hello.at")
+    press(ui, r"README\.md", "tree_view_WantSelect", "README.md",
+          editor_store_title_active="README.md")
+    # Switch tab back to hello.at (last button with that label is the editor tab, after Explorer tree).
+    hello_idx = next(i for i, t in enumerate(ui.last["editor_store_tabs"]) if t["title"] == "hello.at")
+    hello_btns = re.findall(r'button #(vnode_\d+) "hello\.at"', ui.snapshot())
+    check(len(hello_btns) >= 2, f"expected Explorer + tab buttons for hello.at, got {len(hello_btns)}")
+    ui.call("action", element_id=hello_btns[-1], action="press")
+    ui.verify("TabActivate", hello_idx, editor_store_title_active="hello.at")
+    ui.wait_state(
+        lambda s: (ui.out / "appdata" / "auto-edit-session.json").is_file(),
+        "auto-edit-session.json was not written by SessionSave",
+    )
+    ui.capture("tabs", "hello.at", "README.md")
+    # Toggle Console via StatusBar icon button.
+    empty_btns = re.findall(r'button #(vnode_\d+) ""', ui.snapshot())
+    check(bool(empty_btns), "missing StatusBar console toggle button")
+    ui.call("action", element_id=empty_btns[-1], action="press")
+    ui.verify("status_bar_ToggleConsole", editor_store_console_open=True)
+    ui.capture("console", "CONSOLE", "Clear", "hello.at")
+
+
+def prod_edit_reopened(ui):
+    ui.verify("Init", editor_store_ws_name="workspace", editor_store_title_active="hello.at")
+    titles = [t["title"] for t in ui.last["editor_store_tabs"]]
+    check("hello.at" in titles and "README.md" in titles,
+          f"session restore did not reopen hello.at and README.md: {titles!r}")
+    ui.capture("restored", "hello.at", "README.md")
+
+
 def photo_gallery(ui):
     ui.verify("Init", mode="grid")
     st = ui.wait_state(
@@ -1269,18 +1326,18 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
            "028": launcher_reopened, "029": photo_gallery_reopened, "030": video_player_missing_root,
-           "031-paint": paint_reopened, "041": auto_edit_reopened}
+           "031-paint": paint_reopened, "041": auto_edit_reopened, "prod-edit": prod_edit_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
          "027": file_manager, "028": launcher, "029": photo_gallery, "030": video_player,
          "031-image-viewer": image_viewer, "031-paint": paint, "038": minesweeper,
-         "041": auto_edit}
+         "041": auto_edit, "prod-edit": prod_edit}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
            "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
            "030": VideoPlayerWindow, "031-image-viewer": ImageViewerWindow, "031-paint": PaintWindow,
-           "038": MinesweeperWindow, "041": AutoEditWindow}
+           "038": MinesweeperWindow, "041": AutoEditWindow, "prod-edit": ProdEditWindow}
 
 
 def main():
@@ -1299,6 +1356,10 @@ def main():
         second.profile = out / "profile.json"
         if args.demo in ("020", "030"):
             second.missing_root = True
+        elif args.demo == "prod-edit":
+            second.workspace_dir = out / "workspace"
+            second.appdata_dir = out / "appdata"
+            check((out / "appdata" / "auto-edit-session.json").is_file(), "no saved auto-edit session")
         else:
             check(second.profile.is_file(), "no saved profile")
             if args.demo == "029":

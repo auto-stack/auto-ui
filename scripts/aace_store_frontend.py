@@ -96,7 +96,7 @@ def parse_store_module(frontend, path, folder, key):
     if metadata:
         checked = folder / f"{key}.age.at"
         checked.write_bytes(data)
-    raw = subprocess.run([frontend, checked], cwd=folder, capture_output=True, timeout=30)
+    raw = subprocess.run([frontend, checked], cwd=folder, capture_output=True, timeout=120)
     output = folder / f"{key}.out"
     output.write_bytes(raw.stdout)
     report, end, extra = raw.stdout.decode().replace("\r\n", "\n").partition("\nEND_AST")

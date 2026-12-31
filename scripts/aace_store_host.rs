@@ -621,31 +621,104 @@ fn console_op(sub: i32, a: Option<&V>) -> Option<V> {
     }
 }
 
-fn code_editor_op(sub: i32, a: Option<&V>, b: Option<&V>) -> Option<V> {
+fn code_editor_op(sub: i32, args: &[Option<&V>]) -> Option<V> {
     use auto_ui_runtime::ui::code_editor::{
-        code_editor_clipboard_op, code_editor_cursor, code_editor_redo, code_editor_select_all,
-        code_editor_set_text, code_editor_text, code_editor_undo, code_editor_with, ClipboardOp,
+        code_editor_ape_action, code_editor_ape_decorations, code_editor_ape_diff,
+        code_editor_ape_diff_catalog, code_editor_ape_doc_event, code_editor_ape_folding,
+        code_editor_ape_lsp_format, code_editor_ape_lsp_navigate, code_editor_ape_lsp_symbols,
+        code_editor_ape_outline, code_editor_ape_state, code_editor_ape_syntax_viewport,
+        code_editor_ape_tab_close, code_editor_ape_tab_event, code_editor_ape_tab_open,
+        code_editor_ape_tab_view, code_editor_ape_task_cancel, code_editor_ape_task_catalog,
+        code_editor_ape_task_poll, code_editor_ape_task_run, code_editor_clipboard_op,
+        code_editor_cursor, code_editor_delta, code_editor_edit, code_editor_load_file,
+        code_editor_redo, code_editor_select_all, code_editor_set_cursor, code_editor_set_text,
+        code_editor_text, code_editor_undo, code_editor_with, m5_ops, search_ops, ClipboardOp,
     };
-    let key = a?.as_str()?;
+    let s = |i: usize| -> Option<&str> { args.get(i).and_then(|v| *v)?.as_str() };
+    let n = |i: usize| -> Option<i32> { integer(args.get(i).and_then(|v| *v)?) };
+    let b = |i: usize| -> Option<bool> { args.get(i).and_then(|v| *v)?.as_bool() };
     match sub {
-        0 => Some(V::String(code_editor_text(key).unwrap_or_default())),
-        1 => Some(V::Bool(code_editor_set_text(key, b?.as_str()?))),
-        2 => Some(V::from(code_editor_cursor(key).map(|c| c.0 as i32).unwrap_or(0))),
-        3 => Some(V::from(code_editor_cursor(key).map(|c| c.1 as i32).unwrap_or(0))),
-        4 => Some(V::from(code_editor_cursor(key).map(|c| c.2 as i32).unwrap_or(0))),
-        5 => Some(V::Bool(code_editor_undo(key))),
-        6 => Some(V::Bool(code_editor_redo(key))),
-        7 => Some(V::Bool(code_editor_clipboard_op(key, ClipboardOp::Cut))),
-        8 => Some(V::Bool(code_editor_clipboard_op(key, ClipboardOp::Copy))),
-        9 => Some(V::Bool(code_editor_clipboard_op(key, ClipboardOp::Paste))),
-        10 => Some(V::Bool(code_editor_select_all(key))),
+        0 => Some(V::String(code_editor_text(s(0)?).unwrap_or_default())),
+        1 => Some(V::Bool(code_editor_set_text(s(0)?, s(1)?))),
+        2 => Some(V::from(code_editor_cursor(s(0)?).map(|c| c.0 as i32).unwrap_or(0))),
+        3 => Some(V::from(code_editor_cursor(s(0)?).map(|c| c.1 as i32).unwrap_or(0))),
+        4 => Some(V::from(code_editor_cursor(s(0)?).map(|c| c.2 as i32).unwrap_or(0))),
+        5 => Some(V::Bool(code_editor_undo(s(0)?))),
+        6 => Some(V::Bool(code_editor_redo(s(0)?))),
+        7 => Some(V::Bool(code_editor_clipboard_op(s(0)?, ClipboardOp::Cut))),
+        8 => Some(V::Bool(code_editor_clipboard_op(s(0)?, ClipboardOp::Copy))),
+        9 => Some(V::Bool(code_editor_clipboard_op(s(0)?, ClipboardOp::Paste))),
+        10 => Some(V::Bool(code_editor_select_all(s(0)?))),
         11 => {
-            let line = integer(b?)?.max(0) as usize;
-            Some(V::Bool(code_editor_with(key, |c| c.fold_toggle(line)).unwrap_or(false)))
+            let line = n(1)?.max(0) as usize;
+            Some(V::Bool(code_editor_with(s(0)?, |c| c.fold_toggle(line)).unwrap_or(false)))
         }
-        12 => Some(V::from(code_editor_with(key, |c| c.fold_hidden_count() as i32).unwrap_or(0))),
+        12 => Some(V::from(code_editor_with(s(0)?, |c| c.fold_hidden_count() as i32).unwrap_or(0))),
+        13 => Some(V::String(code_editor_delta(s(0)?).unwrap_or_default())),
+        14 => Some(V::from(code_editor_load_file(s(0)?, s(1)?).unwrap_or(-1))),
+        15 => Some(V::Bool(code_editor_set_cursor(s(0)?, n(1)?.max(0) as usize, n(2)?.max(0) as usize))),
+        16 => Some(V::Bool(code_editor_edit(s(0)?, n(1)?.max(0) as usize, n(2)?.max(0) as usize, s(3)?))),
+        17 => Some(V::String(search_ops::execute(s(0)?, s(1)?))),
+        18 => Some(V::Bool(m5_ops::document_open(s(0)?, s(1)?))),
+        19 => Some(V::Bool(m5_ops::document_close(s(0)?))),
+        20 => Some(V::String(m5_ops::document_load(s(0)?, s(1)?))),
+        21 => Some(V::String(m5_ops::document_save(s(0)?, s(1)?))),
+        22 => Some(V::String(m5_ops::document_state(s(0)?))),
+        23 => Some(V::String(m5_ops::disk_stamp(s(0)?))),
+        24 => Some(V::String(m5_ops::apply_edits(s(0)?, s(1)?))),
+        25 => Some(V::String(m5_ops::draft(s(0)?, s(1)?))),
+        26 => Some(V::String(code_editor_ape_outline(s(0)?).unwrap_or_default())),
+        27 => Some(V::String(code_editor_ape_state())),
+        28 => Some(V::String(code_editor_ape_action(s(0)?))),
+        29 => Some(V::String(code_editor_ape_diff_catalog())),
+        30 => Some(V::String(code_editor_ape_diff(s(0)?, s(1)?, n(2)?.max(0) as usize, s(3)?, s(4)?, b(5)?))),
+        31 => Some(V::String(code_editor_ape_tab_open(s(0)?, s(1)?, s(2)?))),
+        32 => Some(V::String(code_editor_ape_tab_event(s(0)?, s(1)?, s(2)?))),
+        33 => Some(V::String(code_editor_ape_tab_close(s(0)?))),
+        34 => Some(V::String(code_editor_ape_tab_view(s(0)?))),
+        35 => Some(V::String(code_editor_ape_task_catalog())),
+        36 => Some(V::String(code_editor_ape_task_run(s(0)?, s(1)?, s(2)?, s(3)?))),
+        37 => Some(V::String(code_editor_ape_task_poll(s(0)?, n(1)?.max(0) as u64))),
+        38 => Some(V::String(code_editor_ape_task_cancel(s(0)?))),
+        39 => Some(V::String(code_editor_ape_syntax_viewport(s(0)?, n(1)?.max(0) as usize, n(2)?.max(0) as usize, s(3)?))),
+        40 => Some(V::String(code_editor_ape_folding(s(0)?, n(1)?.max(0) as usize, n(2)?.max(0) as usize))),
+        41 => Some(V::String(code_editor_ape_decorations(s(0)?, n(1)?.max(0) as usize, n(2)?.max(0) as usize))),
+        42 => Some(V::String(code_editor_ape_lsp_symbols(s(0)?, s(1)?))),
+        43 => Some(V::String(code_editor_ape_lsp_navigate(s(0)?, s(1)?, s(2)?, n(3)?.max(0) as usize, n(4)?.max(0) as usize))),
+        44 => Some(V::String(code_editor_ape_lsp_format(s(0)?, s(1)?, n(2)?.max(0) as u32, b(3)?))),
+        45 => Some(V::String(code_editor_ape_doc_event(s(0)?, s(1)?, s(2)?))),
         _ => None,
     }
+}
+
+fn walk_dir_flat(dir: &std::path::Path, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return; };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let p = entry.path();
+        if p.is_dir() {
+            walk_dir_flat(&p, out);
+        } else {
+            out.push(p.to_string_lossy().into_owned());
+        }
+    }
+}
+
+fn diff_op(sub: i32, args: &[Option<&V>]) -> Option<V> {
+    use auto_ui_runtime::ui::code_editor::diff::envelope::{
+        diff_dirs_envelope, diff_files_envelope_from_paths,
+        diff_files_envelope_from_paths_window, diff_snapshots_envelope,
+    };
+    let s = |i: usize| -> Option<&str> { args.get(i).and_then(|v| *v)?.as_str() };
+    let n = |i: usize| -> Option<usize> { Some(integer(args.get(i).and_then(|v| *v)?)?.max(0) as usize) };
+    Some(V::String(match sub {
+        0 => diff_files_envelope_from_paths(s(0)?, s(1)?, n(2)?),
+        1 => diff_files_envelope_from_paths_window(s(0)?, s(1)?, n(2)?, n(3)?, n(4)?),
+        2 => diff_dirs_envelope(s(0)?, s(1)?),
+        3 => diff_snapshots_envelope(s(0)?, s(1)?),
+        _ => return None,
+    }))
 }
 
 fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
@@ -736,6 +809,22 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
             V::String(V::Array(nodes).to_string())
         }
         20 => V::String(std::fs::read_to_string(a?.as_str()?).unwrap_or_default()),
+        21 => {
+            let sz = std::fs::metadata(a?.as_str()?).map(|m| m.len() as i64).unwrap_or(-1);
+            V::from(sz)
+        }
+        22 => {
+            let mut out = Vec::new();
+            walk_dir_flat(Path::new(a?.as_str()?), &mut out);
+            V::String(serde_json::to_string(&out).unwrap_or_else(|_| "[]".into()))
+        }
+        23 => {
+            let off = integer(b?)?.max(0) as usize;
+            let lim = integer(c?)?.max(0) as usize;
+            V::String(auto_host_runtime::native_std::fs::read_text_range(a?.as_str()?, off, lim))
+        }
+        24 => V::Array(auto_host_runtime::native_std::fs::read_bytes_list(a?.as_str()?)),
+        25 => V::from(auto_host_runtime::native_std::fs::write_bytes_json(a?.as_str()?, b?)),
         _ => return None,
     })
 }
@@ -1082,9 +1171,15 @@ impl Arena {
                 image_session_op(x, a, b, c)?
             }
             88 => {
-                let a = if y != 0 { self.get(y) } else { None };
-                let b = if z != 0 { self.get(z) } else { None };
-                code_editor_op(x, a, b)?
+                let args = [
+                    if y != 0 { self.get(y) } else { None },
+                    if z != 0 { self.get(z) } else { None },
+                    if self.more[0] != 0 { self.get(self.more[0]) } else { None },
+                    if self.more[1] != 0 { self.get(self.more[1]) } else { None },
+                    if self.more[2] != 0 { self.get(self.more[2]) } else { None },
+                    if self.more[3] != 0 { self.get(self.more[3]) } else { None },
+                ];
+                code_editor_op(x, &args)?
             }
             89 => {
                 let v = self.get(x)?;
@@ -1097,7 +1192,37 @@ impl Arena {
                 let a = if y != 0 { self.get(y) } else { None };
                 console_op(x, a)?
             }
-            91 => json!({"viewport_w": 1120, "viewport_h": 640, "scroll_x": 0, "scroll_y": 0}),
+            91 => match x {
+                0 => json!({"viewport_w": 1120, "viewport_h": 640, "scroll_x": 0, "scroll_y": 0}),
+                1 => V::Bool(true),
+                _ => return None,
+            },
+            92 => V::from(match x {
+                0 => auto_host_runtime::native_std::frame::begin_ms(),
+                1 => auto_host_runtime::native_std::frame::present_ms(),
+                _ => return None,
+            }),
+            93 => V::from(self.get(x)?.as_str()?.len() as i32),
+            94 => match x {
+                0 => V::Bool(auto_host_runtime::native_std::re::test(
+                    self.get(y)?.as_str()?, self.get(z)?.as_str()?
+                )),
+                1 => V::String(auto_host_runtime::native_std::re::replace(
+                    self.get(y)?.as_str()?, self.get(z)?.as_str()?,
+                    self.get(self.more[0])?.as_str()?, self.get(self.more[1])?.as_str()?
+                )),
+                _ => return None,
+            },
+            95 => {
+                let args = [
+                    if y != 0 { self.get(y) } else { None },
+                    if z != 0 { self.get(z) } else { None },
+                    if self.more[0] != 0 { self.get(self.more[0]) } else { None },
+                    if self.more[1] != 0 { self.get(self.more[1]) } else { None },
+                    if self.more[2] != 0 { self.get(self.more[2]) } else { None },
+                ];
+                diff_op(x, &args)?
+            }
             _ => return None,
         };
         Some(self.put(value))

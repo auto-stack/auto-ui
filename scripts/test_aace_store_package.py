@@ -289,6 +289,20 @@ class StoreFixtures(unittest.TestCase):
         self.assertIn('"panel-editor" =>', code)
         self.assertIn('"panel-console" =>', code)
 
+    def test_product_auto_edit_resolves_and_lowers_when_present(self):
+        import aace_store_ir as ir
+        import aace_store_view as sv
+        prod = EXAMPLES.parents[2] / "auto-edit/specs/auto-edit"
+        if not prod.is_dir():
+            self.skipTest("sibling auto-edit repo not present")
+        pkg = resolve_app(prod)
+        self.assertTrue(pkg["store"])
+        self.assertIn("back.fsys", pkg["modules"])
+        prog = ir.Program(pkg)
+        self.assertGreaterEqual(len(prog.units), 600)
+        code, _ = sv.Layout(prog).emit()
+        self.assertIn("View::CodeEditor", code)
+
 
 if __name__ == "__main__":
     unittest.main()

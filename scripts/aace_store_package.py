@@ -256,7 +256,7 @@ def _module(path, back=False):
                 check(not (mapping and routes), "multiple route widgets")
                 routes.update(mapping)
             defs.append(item)
-            if item["public"] or item["kind"] in ("widget", "store"):
+            if item["public"] or item["kind"] in ("widget", "store", "type"):
                 exports.append(name)
     return dict(path=str(path), sha256=sha256(data).hexdigest(), bytes=len(data),
                 imports=imports, declarations=defs, exports=exports, routes=routes)
@@ -447,7 +447,8 @@ def resolve_store(root, entry):
                 continue
             checked_mods.add(key)
             for target, names in module["imports"].items():
-                if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file', 'auto.image', 'auto.path', 'auto.process'):
+                if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file',
+                              'auto.image', 'auto.path', 'auto.process', 'auto.env', 'std.env'):
                     continue
                 if target == 'themes.themes':
                     theme_names.extend(names)

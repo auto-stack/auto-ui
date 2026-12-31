@@ -835,12 +835,10 @@ class Program:
                 entries.append((watched, fn))
                 w.accept(",")
             self.watches[module] = entries
-        if declared and module in {m for _, m in self.routes}:
-            # A page may retain a declared but unreachable message. It gets
-            # no callable ABI entry. View references are checked by Layout.
+        if declared:
+            # A component or store may retain a declared but unreachable message.
+            # It gets no callable ABI entry; view references are checked by Layout.
             self.unhandled[module] = declared
-        else:
-            check(not declared, f"unhandled messages in {module}: {list(declared)}")
 
     def add(self, module, key, args, ty, body, handler):
         check((module, key) not in self.names, f"duplicate function {module}.{key}")
@@ -878,6 +876,7 @@ class Lower:
         self.local_types = {key: ty for key, ty in fn.params}
         self.next = 0
         self.try_depth = 0
+        self.loop_try_depths = []
         self.lines = []
         self.line = self.lines.append
 
@@ -1156,7 +1155,9 @@ class Lower:
                     "join": (0, 2), "mtime": (1, 1), "read_dir_names": (2, 1),
                     "read_dir": (3, 1), "rename": (4, 2), "copy_recursive": (5, 2),
                     "canonical": (6, 1), "session_root": (7, 0), "session_list": (8, 1),
-                    "session_mutate": (9, 3), "tree": (19, 2),
+                    "session_mutate": (9, 3), "is_dir": (10, 1), "remove_dir": (15, 1),
+                    "delete": (16, 1), "tree": (19, 2), "metadata": (21, 1),
+                    "list_dir": (22, 1),
                 }
                 check(key in fs_ops, f"unsupported fs.{key}")
                 sub, count = fs_ops[key]
@@ -1169,12 +1170,26 @@ class Lower:
                 file_ops = {
                     "is_dir": (10, 1), "size": (11, 1), "exists": (12, 1),
                     "create_dir": (13, 1), "write_text": (14, 2), "remove_dir": (15, 1),
-                    "delete": (16, 1), "read_text": (20, 1),
+                    "delete": (16, 1), "read_text": (20, 1), "read_text_range": (23, 3),
+                    "read_bytes": (24, 1), "write_bytes": (25, 2),
                 }
                 check(key in file_ops, f"unsupported file.{key}")
                 sub, count = file_ops[key]
                 check(count == len(args), f"incorrect argument count file.{key}")
+                if count == 3:
+                    self.line(api(50, 0, args[2]))
+                    return api(77, sub, args[0], args[1])
                 return api(77, sub, *args)
+            elif owner == ("id", "Regex"):
+                if key == "test" and len(args) == 2:
+                    return api(94, 0, args[0], args[1])
+                if key == "replace" and len(args) == 4:
+                    self.line(api(50, 0, args[2]))
+                    self.line(api(50, 1, args[3]))
+                    return api(94, 1, args[0], args[1])
+                raise ValueError(f"unsupported Regex.{key}/{len(args)}")
+            elif owner == ("id", "frame") and key in ("begin_ms", "present_ms") and not args:
+                return api(92, 0 if key == "begin_ms" else 1)
             elif owner == ("id", "path") and key == "extension" and len(args) == 1:
                 return api(77, 17, args[0])
             elif owner == ("id", "image") and key == "thumb" and len(args) == 2:
@@ -1228,8 +1243,8 @@ class Lower:
                     return api(72, *args)
                 if key == "object_i32" and len(args) == 3:
                     return api(73, *args)
-                check(len(args) == 1 and key in ("parse", "stringify"), f"unsupported json.{key}")
-                return api({"parse": 17, "stringify": 18}[key], *args)
+                check(len(args) == 1 and key in ("parse", "stringify", "from_value"), f"unsupported json.{key}")
+                return api({"parse": 17, "stringify": 18, "from_value": 18}[key], *args)
             elif owner[0] == "id" and "back." + owner[1] in imports:
                 module = "back." + owner[1]
             elif key == "find" and len(args) in (1, 2):
@@ -1246,7 +1261,8 @@ class Lower:
                              "split": (55, 1), "slice": (58, 2), "sub": (58, 2),
                              "replace": (62, 2), "remove": (65, 1), "starts_with": (66, 1),
                              "ends_with": (67, 1), "pop": (70, 0), "codepoint_at": (78, 1),
-                             "char_at": (79, 1), "to_codepoint": (80, 0), "join": (84, 1)}[key]
+                             "char_at": (79, 1), "to_codepoint": (80, 0), "join": (84, 1),
+                             "len_bytes": (93, 0)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -1268,8 +1284,23 @@ class Lower:
                 return api(90, 1)
             if key == "console_clear" and not args:
                 return api(90, 2)
+            if key in ("print", "shell_add_recent"):
+                return api(37)
             if key == "scroll_state" and len(args) == 1:
-                return api(91, args[0])
+                return api(91, 0, args[0])
+            if key == "scroll_to" and len(args) == 3:
+                self.line(api(50, 0, args[2]))
+                return api(91, 1, args[0], args[1])
+            if key in ("diff_files", "diff_files_window", "diff_dirs", "diff_snapshots"):
+                diff_ops = {
+                    "diff_files": (0, 3), "diff_files_window": (1, 5),
+                    "diff_dirs": (2, 2), "diff_snapshots": (3, 2),
+                }
+                sub, count = diff_ops[key]
+                check(count == len(args), f"incorrect argument count {key}")
+                for idx_a, extra in enumerate(args[2:]):
+                    self.line(api(50, idx_a, extra))
+                return api(95, sub, *(args[:2]))
             if key.startswith("code_editor_"):
                 ce_ops = {
                     "code_editor_text": (0, 1),
@@ -1285,11 +1316,46 @@ class Lower:
                     "code_editor_select_all": (10, 1),
                     "code_editor_fold_toggle": (11, 2),
                     "code_editor_fold_hidden_count": (12, 1),
+                    "code_editor_delta": (13, 1),
+                    "code_editor_load_file": (14, 2),
+                    "code_editor_set_cursor": (15, 3),
+                    "code_editor_edit": (16, 4),
+                    "code_editor_search": (17, 2),
+                    "code_editor_document_open": (18, 2),
+                    "code_editor_document_close": (19, 1),
+                    "code_editor_document_load": (20, 2),
+                    "code_editor_document_save": (21, 2),
+                    "code_editor_document_state": (22, 1),
+                    "code_editor_disk_stamp": (23, 1),
+                    "code_editor_apply_edits": (24, 2),
+                    "code_editor_draft": (25, 2),
+                    "code_editor_ape_outline": (26, 1),
+                    "code_editor_ape_state": (27, 0),
+                    "code_editor_ape_action": (28, 1),
+                    "code_editor_ape_diff_catalog": (29, 0),
+                    "code_editor_ape_diff": (30, 6),
+                    "code_editor_ape_tab_open": (31, 3),
+                    "code_editor_ape_tab_event": (32, 3),
+                    "code_editor_ape_tab_close": (33, 1),
+                    "code_editor_ape_tab_view": (34, 1),
+                    "code_editor_ape_task_catalog": (35, 0),
+                    "code_editor_ape_task_run": (36, 4),
+                    "code_editor_ape_task_poll": (37, 2),
+                    "code_editor_ape_task_cancel": (38, 1),
+                    "code_editor_ape_syntax_viewport": (39, 4),
+                    "code_editor_ape_folding": (40, 3),
+                    "code_editor_ape_decorations": (41, 3),
+                    "code_editor_ape_lsp_symbols": (42, 2),
+                    "code_editor_ape_lsp_navigate": (43, 5),
+                    "code_editor_ape_lsp_format": (44, 4),
+                    "code_editor_ape_doc_event": (45, 3),
                 }
                 check(key in ce_ops, f"unsupported {key}")
                 sub, count = ce_ops[key]
                 check(count == len(args), f"incorrect argument count {key}")
-                return api(88, sub, *args)
+                for idx_a, extra in enumerate(args[2:]):
+                    self.line(api(50, idx_a, extra))
+                return api(88, sub, *(args[:2]))
             if key in self.p.callbacks.get(module, {}):
                 module, key = self.p.entry, self.p.callbacks[module][key]
             else:
@@ -1383,7 +1449,9 @@ class Lower:
                 self.conditional(r)
             elif r.accept("loop"):
                 self.line("for ahost(51, 0, 0, 0) == 0 {")
+                self.loop_try_depths.append(self.try_depth)
                 self.block(r.block())
+                self.loop_try_depths.pop()
                 self.line("}")
             elif r.accept("for") or r.accept("while"):
                 scope = self.locals.copy()
@@ -1419,13 +1487,16 @@ class Lower:
                         self.line("for ahost(51, 0, 0, 0) == 0 {")
                         self.lines.extend(prelude)
                         self.line(f"if {api(10, test)} == 0 {{ break }}")
+                self.loop_try_depths.append(self.try_depth)
                 self.block(r.block())
+                self.loop_try_depths.pop()
                 self.locals = scope
                 self.line("}")
 
             elif r.accept("try"):
                 body = r.block()
                 r.take("catch")
+                err_name = r.name() if r.peek() != "{" else None
                 fallback = r.block()
                 probe = Reader(body)
                 if probe.peek() == "let":
@@ -1439,23 +1510,35 @@ class Lower:
                         self.line(f"if {api(36,self.value(parsed[2][0]))} != 0 {{")
                         self.block(body)
                         self.line("} else {")
+                        fb_scope = dict(self.locals)
+                        if err_name:
+                            self.locals[err_name] = self.temp(self.p.literal("error"))
                         self.block(fallback)
+                        self.locals = fb_scope
                         self.line("}")
                         continue
                 # Store outputs, REST adapters and fallible statements share
                 # the calling frame. Save the arena before executing `try`.
-                check(not any(t.text == "break" for t in body),
-                      "control transfer across a transactional call")
                 self.line(api(40))
                 self.try_depth += 1
                 self.block(body)
                 self.try_depth -= 1
                 self.line(f"if {api(41)} != 0 {{")
+                fb_scope = dict(self.locals)
+                if err_name:
+                    self.locals[err_name] = self.temp(self.p.literal("error"))
                 self.block(fallback)
+                self.locals = fb_scope
                 self.line("}")
             elif r.accept("break"):
+                base = self.loop_try_depths[-1] if self.loop_try_depths else 0
+                for _ in range(self.try_depth - base):
+                    self.line(api(41))
                 self.line("break")
             elif r.accept("continue"):
+                base = self.loop_try_depths[-1] if self.loop_try_depths else 0
+                for _ in range(self.try_depth - base):
+                    self.line(api(41))
                 self.line("continue")
             elif r.accept("return"):
                 payload = r.peek() and not r.tokens[r.at].newline
