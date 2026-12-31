@@ -805,6 +805,45 @@ class Layout:
                    f'on_exit: {on_exit}, on_double_click: {on_dbl}, on_click: {on_click}, '
                    f'on_context_menu: {on_ctx}, on_release: None, on_move: {on_move}, '
                    f'logical_extent: {extent}, style: Style::parse({style}).ok() }}')
+        elif kind == "canvas":
+            scene = props.pop("scene")
+            check(scene[0] == "model", f"expected model scene prefix on canvas: {scene}")
+            prefix = self.p.name(self.module, scene[1])
+            empty = "serde_json::Value::Null"
+            parts = []
+            for suffix in ("_pts", "_meta", "_nodes", "_edges", "_labels"):
+                fk = prefix + suffix
+                parts.append(f'&self.model["{fk}"]' if fk in self.p.fields else f"&{empty}")
+            scene_expr = f"store_canvas_scene({', '.join(parts)})"
+            extent = "None"
+            if "coords" in props:
+                coords = props.pop("coords")
+                check(coords[0] == "lit" and "x" in coords[1], f"invalid canvas coords: {coords}")
+                cw, ch = coords[1].split("x", 1)
+                extent = f"Some(({float(cw):.1f}f32, {float(ch):.1f}f32))"
+            clear = f"Some({self.string(props.pop('clear'))})" if "clear" in props else "None"
+            def _pen(ev_key):
+                if ev_key not in props:
+                    return "None"
+                ev = props.pop(ev_key)
+                ref = ev[1] if ev[0] == "call" else ev
+                check(ref[0] == "model", f"unsupported canvas {ev_key}: {ev}")
+                fn = self.p.names[self.module, ref[1]]
+                return f"Some(auto_ui_runtime::ui::view::PointerMoveHandler::new(|x, y| AppMsg::{fn.name}(x as f64, y as f64)))"
+            on_start = _pen("onpenstart")
+            on_move = _pen("onpenmove")
+            on_end = _pen("onpenend")
+            on_hit = "None"
+            if "onhit" in props:
+                ev = props.pop("onhit")
+                ref = ev[1] if ev[0] == "call" else ev
+                check(ref[0] == "model", f"unsupported canvas onhit: {ev}")
+                fn = self.p.names[self.module, ref[1]]
+                on_hit = f'Some(auto_ui_runtime::ui::view::ElementHitHandler::new_labeled(|id| AppMsg::{fn.name}(id), {quote(fn.name)}))'
+            check(not nodes, "unexpected canvas children")
+            out = (f"View::Canvas {{ scene: {scene_expr}, logical_extent: {extent}, clear: {clear}, "
+                   f"on_pen_start: {on_start}, on_pen_move: {on_move}, on_pen_end: {on_end}, "
+                   f"on_hit: {on_hit}, style: Style::parse({style}).ok() }}")
         elif kind == "image_surface":
             src = self.string(props.pop("src"))
             for opt in ("cache_identity", "alt", "fit", "zoom", "offset_x", "offset_y", "rotation"):

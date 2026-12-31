@@ -198,6 +198,68 @@ fn sys_op(sub: i32, arg: Option<&V>) -> Option<V> {
     })
 }
 
+fn store_canvas_scene(pts: &V, meta: &V, nodes: &V, edges: &V, labels: &V) -> auto_ui_runtime::ui::view::CanvasScene {
+    use auto_ui_runtime::ui::view::{CanvasEdge, CanvasLabel, CanvasNode, CanvasScene, CanvasStroke};
+    let to_strs = |v: &V| -> Vec<String> {
+        v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+    };
+    let pts_s = to_strs(pts);
+    let meta_s = to_strs(meta);
+    let mut strokes = Vec::with_capacity(pts_s.len());
+    for (i, item) in pts_s.iter().enumerate() {
+        if item.is_empty() { continue; }
+        let points: Vec<(f32, f32)> = item.split('|').filter_map(|pair| {
+            let (x, y) = pair.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        }).collect();
+        if points.is_empty() { continue; }
+        let m = meta_s.get(i).map(String::as_str).unwrap_or_default();
+        let mut p = m.split(',');
+        let color = p.next().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "#111827".to_owned());
+        let width = p.next().and_then(|s| s.trim().parse().ok()).filter(|w| *w > 0.0).unwrap_or(3.0);
+        let eraser = p.next().map(|s| s.trim() == "1" || s.trim().eq_ignore_ascii_case("true")).unwrap_or(false);
+        strokes.push(CanvasStroke { points, color, width, eraser });
+    }
+    let mut out_nodes = Vec::new();
+    for item in to_strs(nodes) {
+        if item.is_empty() { continue; }
+        let parts: Vec<&str> = item.split(',').map(str::trim).collect();
+        if parts.len() < 5 || parts[0].is_empty() { continue; }
+        let (Ok(x), Ok(y)) = (parts[1].parse::<f32>(), parts[2].parse::<f32>()) else { continue };
+        let shape = if parts[3].eq_ignore_ascii_case("rect") { "rect" } else { "circle" }.to_owned();
+        let color = if parts[4].is_empty() { "#3b82f6" } else { parts[4] }.to_owned();
+        let (r, w, h) = if shape == "rect" {
+            let w = parts.get(5).and_then(|s| s.parse::<f32>().ok()).unwrap_or(40.0);
+            let h = parts.get(6).and_then(|s| s.parse::<f32>().ok()).unwrap_or(w);
+            (None, Some(w), Some(h))
+        } else {
+            (Some(parts.get(5).and_then(|s| s.parse::<f32>().ok()).unwrap_or(16.0)), None, None)
+        };
+        out_nodes.push(CanvasNode { id: parts[0].to_owned(), x, y, shape, color, r, w, h });
+    }
+    let mut out_edges = Vec::new();
+    for item in to_strs(edges) {
+        if item.is_empty() { continue; }
+        let parts: Vec<&str> = item.split(',').map(str::trim).collect();
+        if parts.len() < 4 { continue; }
+        let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) = (parts[0].parse(), parts[1].parse(), parts[2].parse(), parts[3].parse()) else { continue };
+        let color = parts.get(4).copied().filter(|s| !s.is_empty()).unwrap_or("#64748b").to_owned();
+        let width = parts.get(5).and_then(|s| s.parse().ok()).filter(|w| *w > 0.0).unwrap_or(2.0);
+        out_edges.push(CanvasEdge { x1, y1, x2, y2, color, width });
+    }
+    let mut out_labels = Vec::new();
+    for item in to_strs(labels) {
+        if item.is_empty() { continue; }
+        let parts: Vec<&str> = item.split(',').map(str::trim).collect();
+        if parts.len() < 3 || parts[2].is_empty() { continue; }
+        let (Ok(x), Ok(y)) = (parts[0].parse(), parts[1].parse()) else { continue };
+        let color = parts.get(3).copied().filter(|s| !s.is_empty()).unwrap_or("#0f172a").to_owned();
+        let size = parts.get(4).and_then(|s| s.parse().ok()).filter(|s| *s > 0.0).unwrap_or(12.0);
+        out_labels.push(CanvasLabel { x, y, text: parts[2].to_owned(), color, size });
+    }
+    CanvasScene { strokes, nodes: out_nodes, edges: out_edges, labels: out_labels }
+}
+
 fn photo_query_service() -> &'static std::sync::Mutex<auto_ui_runtime::ui::photo_service::PhotoQueryService> {
     static SVC: std::sync::OnceLock<std::sync::Mutex<auto_ui_runtime::ui::photo_service::PhotoQueryService>> =
         std::sync::OnceLock::new();
@@ -773,6 +835,12 @@ impl Arena {
                 let sort = self.get(z)?.as_str()?;
                 let id = self.get(self.more[0])?.as_str()?;
                 photo_neighbors_op(dir, search, sort, id)?
+            }
+            84 => {
+                let arr = self.get(x)?.as_array()?;
+                let sep = self.get(y)?.as_str()?;
+                let joined = arr.iter().map(text).collect::<Vec<_>>().join(sep);
+                V::String(joined)
             }
             _ => return None,
         };

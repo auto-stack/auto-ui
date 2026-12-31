@@ -511,6 +511,54 @@ def _write_png(path, rgb, size=4):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+class PaintWindow(TimerWindow):
+    tick = "color_picker_Tick"
+
+
+def paint(ui):
+    ui.verify("Init", tool="pencil", cur="#111827FF", saved="1", cur_rev=1,
+              color_picker_d_hex="#111827FF")
+    check(len(ui.last["px"]) == 256 and len(ui.last["cells_nodes"]) == 256,
+          "expected 256 pixel cells and canvas nodes")
+    ui.capture("initial", "Paint", "px42=#FFFFFFFF", "RGB/HSV", "Current")
+    # Tool switching.
+    ui.button("◻ Eraser", "SetTool", "eraser", tool="eraser")
+    ui.button("🪣 Fill", "SetTool", "fill", tool="fill")
+    ui.button("💧 Picker", "SetTool", "picker", tool="picker")
+    ui.button("✏ Pencil", "SetTool", "pencil", tool="pencil")
+    # ColorPicker HEX input + Enter commit -> PickCommitted -> cur updated.
+    snap = ui.snapshot()
+    inps = re.findall(r'input #(vnode_\d+)', snap)
+    check(len(inps) >= 5, f"expected HEX + RGBA inputs, got {len(inps)}")
+    hex_id, r_id = inps[0], inps[1]
+    ui.call("action", element_id=hex_id, action="type_text", value="#EF4444FF")
+    ui.verify("color_picker_HexInput", "#EF4444FF", color_picker_hex_text="#EF4444FF")
+    ui.call("action", element_id=hex_id, action="submit")
+    ui.verify("color_picker_HexEnter", cur="#EF4444FF", cur_rev=2, color_picker_d_hex="#EF4444FF")
+    # ColorPicker RGB/HSV toggle + R channel edit & commit.
+    ui.button("RGB/HSV", "color_picker_ToggleHsv", color_picker_hsv_mode=True)
+    ui.button("RGB/HSV", "color_picker_ToggleHsv", color_picker_hsv_mode=False)
+    ui.call("action", element_id=r_id, action="type_text", value="0")
+    ui.verify("color_picker_RPreview", "0", color_picker_ch_r="0")
+    ui.call("action", element_id=r_id, action="submit")
+    ui.verify("color_picker_RCommitted", cur="#004444FF", cur_rev=3, color_picker_d_hex="#004444FF")
+    ui.capture("color-picked", "Paint", "px42=#FFFFFFFF", "RGB/HSV")
+    # Canvas hit test (if AURA exposes canvas press) or Fill/Save/New/Load/Undo/Redo.
+    ui.button("Save", "Save", saved="1", status="saved")
+    ui.button("New", "New", saved="0", status="new canvas")
+    ui.button("Load", "Load", saved="1", status="loaded")
+    ui.button("Undo", "Undo", saved="0")
+    ui.button("Redo", "Redo", saved="0")
+    ui.button("Save", "Save", saved="1", status="saved")
+    ui.capture("saved", "Paint", "saved")
+
+
+def paint_reopened(ui):
+    ui.verify("Init", tool="pencil", cur="#111827FF", saved="1")
+    ui.button("Load", "Load", saved="1", status="loaded")
+    ui.capture("restored", "Paint", "loaded")
+
+
 class MinesweeperWindow(TimerWindow):
     tick = "__TickAll"
 
@@ -1047,15 +1095,16 @@ def video_reopened(ui):
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
-           "028": launcher_reopened, "029": photo_gallery_reopened}
+           "028": launcher_reopened, "029": photo_gallery_reopened, "031-paint": paint_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
-         "027": file_manager, "028": launcher, "029": photo_gallery, "038": minesweeper}
+         "027": file_manager, "028": launcher, "029": photo_gallery, "031-paint": paint,
+         "038": minesweeper}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
            "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
-           "038": MinesweeperWindow}
+           "031-paint": PaintWindow, "038": MinesweeperWindow}
 
 
 def main():

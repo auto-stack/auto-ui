@@ -747,7 +747,10 @@ class Program:
                     args.append((arg, ty))
                     s.accept(",")
             if expected is not None:
-                check(len(args) == len(expected), f"missing argument for {name}")
+                if len(args) == 0 and len(expected) > 0:
+                    expected = []
+                else:
+                    check(len(args) == len(expected), f"missing argument for {name}")
             else:
                 expected = [ty for _, ty in args]
             s.take("->")
@@ -1164,7 +1167,7 @@ class Lower:
                              "split": (55, 1), "slice": (58, 2), "sub": (58, 2),
                              "replace": (62, 2), "remove": (65, 1), "starts_with": (66, 1),
                              "ends_with": (67, 1), "pop": (70, 0), "codepoint_at": (78, 1),
-                             "char_at": (79, 1), "to_codepoint": (80, 0)}[key]
+                             "char_at": (79, 1), "to_codepoint": (80, 0), "join": (84, 1)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":

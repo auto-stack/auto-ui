@@ -32,6 +32,9 @@ HERE = Path(__file__).resolve().parent
 
 
 def package_for(number):
+    direct = HERE.parent / "examples/ui" / number
+    if direct.is_dir():
+        return resolve_app(direct)
     directory, = (HERE.parent / "examples/ui").glob(number + "-*")
     return resolve_app(directory)
 

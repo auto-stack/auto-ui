@@ -173,6 +173,17 @@ class StoreIndex(unittest.TestCase):
         self.assertIn("on_right_click:Some(AppMsg::Flag(", component)
         self.assertIn('minesweeper_store_cols', component)
 
+    def test_paint_resolves_canvas_and_color_picker(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("031-paint")
+        p = Program(index)
+        component, inv = Layout(p).emit()
+        self.assertEqual(inv["controls"]["canvas"], 7)
+        self.assertEqual(inv["controls"]["ColorPicker"], 1)
+        self.assertIn("View::Canvas {", component)
+        self.assertIn("ElementHitHandler::new_labeled", component)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):
