@@ -67,8 +67,7 @@ fn compat(reason: CompatReason) -> ReadPath {
 }
 
 fn repo_root() -> std::path::PathBuf {
-    // PLAN-831 T-09（F831-09-01）：受管语料（git ls-files *.at/pac.at）的
-    // 单源 owner=语言仓——组内兄弟探测。
+    // PLAN-831 T-09：语言仓仍提供项目模型夹具和语言示例。
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../auto-lang")
         .canonicalize()
@@ -85,18 +84,32 @@ fn display_fixture(name: &str) -> std::path::PathBuf {
 /// 逐值相等；Model/Compat 路径计数留档（收据，非断言语义）。
 #[test]
 fn display_reader_v01_managed_corpus_matches_frozen_oracle() {
-    let out = std::process::Command::new("git")
-        .args(["ls-files", "*.at"])
-        .current_dir(repo_root())
-        .output()
-        .expect("git ls-files");
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    let files: Vec<std::path::PathBuf> = text
-        .lines()
-        .map(|l| l.replace('\\', "/"))
-        .filter(|l| l.ends_with("pac.at"))
-        .map(|l| repo_root().join(l))
-        .collect();
+    // PLAN-007 moved the managed UI examples from auto-lang to auto-ui.
+    // Keep the language fixtures (including *.pac.at) and the relocated examples.
+    let ui_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for (root, pattern) in [(repo_root(), "*.at"), (ui_root, "examples/ui/*.at")] {
+        let out = std::process::Command::new("git")
+            .args(["ls-files", "-z", "--", pattern])
+            .current_dir(&root)
+            .output()
+            .expect("git ls-files");
+        assert!(
+            out.status.success(),
+            "git ls-files in {}: {}",
+            root.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let before = files.len();
+        let paths = String::from_utf8(out.stdout).expect("managed paths must be UTF-8");
+        files.extend(
+            paths
+                .split_terminator('\0')
+                .filter(|path| path.ends_with("pac.at"))
+                .map(|path| root.join(path)),
+        );
+        assert!(files.len() > before, "missing corpus in {}", root.display());
+    }
     assert!(
         files.len() >= 140,
         "expected the managed corpus (149 at PLAN-780 T-01), got {}",

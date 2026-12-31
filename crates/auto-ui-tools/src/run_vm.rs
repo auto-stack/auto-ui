@@ -101,9 +101,8 @@ pub fn run_desktop_shell(broker_pipe: &str) -> Result<(), String> {
 /// PLAN-064 B-HOST-I：桌面 ACE 派发的子会话入口（`--internal-vm-exec-ace`）。
 ///
 /// 与 [`run_entry_file`] 的差异清单（以此为准，增删须同步）：
-/// - **入口一律交 ACE 分支**，不先按 `has_ui_keywords`（仅 `widget`/`app` 行）
-///   筛选——Node 源（`node X {…}`）在通用入口下会被当成普通程序送进解释器
-///   并以语法错退出；
+/// - **入口一律交 ACE 分支**。通用入口先按 `has_ui_keywords` 筛选
+///   `widget`、`node` 和 `app`，专用入口跳过这一步。
 /// - 未显式选中 ACE 车道（`AUTO_UI_ENGINE=ace|a2r|ac`）即具名拒——本入口
 ///   不落旧 VM 的动态 UI 车道；非 UI 源由 ACE 面具名拒（`VM_SESSION_FATAL`）；
 /// - **不省略**通用入口的结束进程授权门（`install_vm_sys_kill_gate_from_env`）：
@@ -2888,8 +2887,7 @@ mod plan064_ace_entry_tests {
         }
     }
 
-    /// PLAN-064 B-HOST-I：专用入口在未选中 ACE 车道时具名拒——不落旧 VM 的
-    /// 动态 UI 车道（复审 P1 的回归面：通用入口 `run_entry_file` 的判据不放宽）。
+    /// PLAN-064 B-HOST-I：未选择 ACE 时两个入口都须具名拒绝 Node 源。
     #[test]
     fn ace_entry_without_ace_lane_is_named_refusal() {
         let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
@@ -2900,18 +2898,25 @@ mod plan064_ace_entry_tests {
         let dir = std::env::temp_dir().join(format!("p064-ace-entry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let entry = dir.join("app.at");
-        std::fs::write(&entry, "node Hello { view { text \"Hello\" {} } }").unwrap();
+        let source = "node Hello { view { text \"Hello\" {} } }";
+        std::fs::write(&entry, source).unwrap();
         let err = super::run_ace_entry_file(entry.to_str().unwrap()).unwrap_err();
+        let generic = super::run_entry_file(entry.to_str().unwrap()).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             err.to_string()
                 .contains("requires AUTO_UI_ENGINE=ace|a2r|ac"),
             "{err}"
         );
-        // 通用入口的 UI 判据不认 Node 源（放宽它才会波及经它启动的后端）。
-        assert!(!auto_ui_runtime::has_ui_keywords(
-            "node Hello { view { text \"Hello\" {} } }"
-        ));
+        // PLAN-156 接入 Node，PLAN-1317 退役旧 VM。通用入口仍须区分 UI 和后端。
+        assert!(auto_ui_runtime::has_ui_keywords(source));
+        assert!(!auto_ui_runtime::has_ui_keywords("fn main() {}"));
+        assert!(
+            generic.to_string().contains(
+                "ace.ui/vm-retired: legacy VM dynamic UI is retired; use AUTO_UI_ENGINE=ace|a2r|ac"
+            ),
+            "{generic}"
+        );
     }
 
     /// 复审 P1：专用入口同样装结束进程授权门——非法策略与通用入口一样在
