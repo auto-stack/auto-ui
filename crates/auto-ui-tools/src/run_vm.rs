@@ -152,6 +152,33 @@ fn execute_vm_entry(
     if ace_desktop_selected() {
         let path = path.unwrap_or("ui.at");
         let entry = Path::new(path);
+        // PLAN-157 (T-03 / D-01): Orthogonal `AUTO_UI_IMPL=rust|auto` dispatch.
+        // Default (`rust` or unset) continues straight into the RACE lane with zero SDK probing.
+        let ace_impl = match resolve_desktop_ace_impl() {
+            Ok(v) => v,
+            Err(error) => {
+                record_ace_entry_trace_with_impl(
+                    entry,
+                    None,
+                    "refused",
+                    &[],
+                    None,
+                    None,
+                    false,
+                    false,
+                    "impl_invalid",
+                    Some(&error),
+                    "invalid",
+                    None,
+                    None,
+                    0,
+                );
+                return Err(error.into());
+            }
+        };
+        if ace_impl == DesktopAceImpl::Auto {
+            return execute_aace_desktop_entry(entry);
+        }
         let plan = match resolve_ace_desktop_package_plan(entry) {
             Ok(plan) => plan,
             Err(error) => {
@@ -365,6 +392,256 @@ fn execute_vm_entry(
 
 const CHECKED_DESKTOP_APP_ID: &str = "checked-desktop";
 const ACE_ENTRY_TRACE_ENV: &str = "AUTO_UI_ACE_ENTRY_TRACE";
+/// PLAN-157 (SD-157-01): Orthogonal implementation selector (`rust|auto`, default `rust`).
+pub const ACE_IMPL_ENV: &str = "AUTO_UI_IMPL";
+/// PLAN-157: Offline `m8.aace-sdk/1` root passed by `ui-desktop --ace-impl=auto`.
+pub const AACE_SDK_ROOT_ENV: &str = "AUTO_AACE_SDK_ROOT";
+/// PLAN-157: Optional override for isolated AACE cache base root.
+pub const AACE_CACHE_ROOT_ENV: &str = "AUTO_AACE_CACHE_ROOT";
+
+/// PLAN-157 (D-01): Orthogonal implementation track for `auto-ui-tool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopAceImpl {
+    Rust,
+    Auto,
+}
+
+impl DesktopAceImpl {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// Resolve `AUTO_UI_IMPL` (unset -> `Rust`, `"rust"` -> `Rust`, `"auto"` -> `Auto`, else fail-closed).
+pub fn resolve_desktop_ace_impl() -> Result<DesktopAceImpl, String> {
+    let raw = match std::env::var(ACE_IMPL_ENV) {
+        Ok(v) => v,
+        Err(_) => return Ok(DesktopAceImpl::Rust),
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rust" => Ok(DesktopAceImpl::Rust),
+        "auto" => Ok(DesktopAceImpl::Auto),
+        _ => Err(format!(
+            "aace.cli/invalid-impl: {ACE_IMPL_ENV}=`{raw}` unsupported (expected `rust|auto`); no RACE fallback"
+        )),
+    }
+}
+
+fn desktop_cache_target_triple() -> &'static str {
+    let host = auto_host_runtime::aace_cli::AACE_HOST_TARGET;
+    if !host.is_empty() {
+        host
+    } else if cfg!(target_os = "linux") {
+        "linux-unknown"
+    } else if cfg!(windows) {
+        "windows-unknown"
+    } else {
+        "host-unknown"
+    }
+}
+
+/// PLAN-157 (D-04 / NC-05): Derive AACE-only cache namespace disjoint from RACE cache.
+pub fn derive_aace_desktop_cache_dir(
+    base_root: &Path,
+    sdk_digest: &str,
+    engine: &str,
+) -> Result<PathBuf, String> {
+    let short = sdk_digest.trim();
+    if short.len() < 12 || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "aace.cache/invalid-digest: expected hex sdk_digest (>=12 chars), got `{sdk_digest}`"
+        ));
+    }
+    let eng = engine.trim().to_ascii_lowercase();
+    if !matches!(eng.as_str(), "ace" | "a2r" | "ac") {
+        return Err(format!("aace.cache/invalid-engine: `{engine}`"));
+    }
+    Ok(base_root
+        .join("cache")
+        .join("aace")
+        .join(desktop_cache_target_triple())
+        .join(&short[..16.min(short.len())])
+        .join(eng))
+}
+
+/// PLAN-157 (NC-05): Reference RACE cache namespace for disjointness checks.
+pub fn derive_race_desktop_cache_dir(base_root: &Path, engine: &str) -> PathBuf {
+    base_root
+        .join("cache")
+        .join("race")
+        .join(desktop_cache_target_triple())
+        .join("race-default")
+        .join(engine.trim().to_ascii_lowercase())
+}
+
+/// PLAN-157 (T-03): Fail-closed AACE desktop execution arm (`AUTO_UI_IMPL=auto`).
+/// Validates the offline `m8.aace-sdk/1` manifest, allocates a RACE-disjoint cache
+/// directory, invokes the SDK compiler with a stripped environment (zero RACE calls),
+/// and records an entry trace asserting `ace_impl = "auto"` & `race_invocations = 0`.
+fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResult<String> {
+    let engine = std::env::var("AUTO_UI_ENGINE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let sdk_root_raw = match std::env::var_os(AACE_SDK_ROOT_ENV)
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+    {
+        Some(v) => PathBuf::from(v),
+        None => {
+            let err = format!(
+                "aace.sdk/missing-root: {ACE_IMPL_ENV}=auto requires {AACE_SDK_ROOT_ENV}; no RACE fallback"
+            );
+            record_ace_entry_trace_with_impl(
+                entry,
+                None,
+                "aace_refused",
+                &[],
+                None,
+                None,
+                false,
+                false,
+                "sdk_missing",
+                Some(&err),
+                "auto",
+                None,
+                None,
+                0,
+            );
+            return Err(err.into());
+        }
+    };
+    let validated = match auto_host_runtime::aace_cli::validate_sdk_manifest(&sdk_root_raw) {
+        Ok(v) => v,
+        Err(e) => {
+            let err = format!("aace.sdk/validation-failed: {e}; no RACE fallback");
+            record_ace_entry_trace_with_impl(
+                entry,
+                None,
+                "aace_refused",
+                &[],
+                None,
+                None,
+                false,
+                false,
+                "sdk_invalid",
+                Some(&err),
+                "auto",
+                None,
+                None,
+                0,
+            );
+            return Err(err.into());
+        }
+    };
+
+    let cache_base = std::env::var_os(AACE_CACHE_ROOT_ENV)
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("auto-ui-aace"));
+    let cache_dir = derive_aace_desktop_cache_dir(
+        &cache_base,
+        &validated.manifest.sdk_digest,
+        &engine,
+    )
+    .map_err(|e| auto_diagnostics::error::AutoError::Msg(e))?;
+    let race_dir = derive_race_desktop_cache_dir(&cache_base, &engine);
+    if cache_dir == race_dir || cache_dir.starts_with(&race_dir) || race_dir.starts_with(&cache_dir)
+    {
+        return Err("aace.cache/overlap: AACE cache namespace overlaps RACE cache".into());
+    }
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("aace.cache/mkdir {}: {e}", cache_dir.display()))?;
+    let cache_ns = cache_dir.to_string_lossy().into_owned();
+    let sdk_digest = validated.manifest.sdk_digest.as_str();
+
+    // NC-04: AAC desktop lane is scheduled for Wave 3; fail closed with zero RACE calls.
+    if engine == "ac" {
+        let err = format!(
+            "aace.desktop/unsupported: AAC desktop lane (`{engine}`) is scheduled for Wave 3 (sdk={:.12}); no RACE fallback",
+            sdk_digest
+        );
+        record_ace_entry_trace_with_impl(
+            entry,
+            None,
+            "aace_refused",
+            &["wave3_aac_pending"],
+            None,
+            None,
+            false,
+            false,
+            "lane_unsupported",
+            Some(&err),
+            "auto",
+            Some(sdk_digest),
+            Some(&cache_ns),
+            0,
+        );
+        return Err(err.into());
+    }
+
+    // Invoke frozen AACE SDK frontend check in a stripped environment (zero RACE calls).
+    let project_dir = entry.parent().unwrap_or_else(|| Path::new("."));
+    let stem = entry
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("app");
+    let report_path = cache_dir.join(format!("check-{stem}-{}.txt", std::process::id()));
+    let mut cmd = std::process::Command::new(&validated.aac_path);
+    cmd.env_clear()
+        .current_dir(project_dir)
+        .env("A2X_RT_BUDGET", "2199023255552")
+        .env("AAC1047_STEPS", "200000000")
+        .env("AAC1047_PROJECT", project_dir)
+        .env("AAC1047_PACKAGE", stem)
+        .env(
+            "AAC1047_SYS_TARGET",
+            if cfg!(windows) { "Windows" } else { "Linux" },
+        )
+        .env("AAC1047_INVENTORY", stem)
+        .env("AAC1047_OUTPUT", &report_path)
+        .env("AAC1047_TYPED", "1")
+        .env("AAC1047_HIR", "verify");
+    let out = cmd
+        .output()
+        .map_err(|e| format!("aace.aac/spawn {}: {e}", validated.aac_path.display()))?;
+    let report = std::fs::read_to_string(&report_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&report_path);
+    let first_line = report.lines().next().unwrap_or("").trim();
+
+    let err = if !out.status.success() || first_line.starts_with("ERROR ") || first_line.is_empty() {
+        format!(
+            "aace.desktop/unsupported: AACE SDK ({:.12}) rejected `{}` at check stage ({first_line}); no RACE fallback",
+            sdk_digest,
+            entry.display()
+        )
+    } else {
+        format!(
+            "aace.desktop/unsupported: AACE SDK ({:.12}) verified `{}` ({first_line}), but widget ui980 host ABI for `{engine}` is pending upstream lowering; no RACE fallback",
+            sdk_digest,
+            entry.display()
+        )
+    };
+    record_ace_entry_trace_with_impl(
+        entry,
+        None,
+        "aace_refused",
+        &["aace_checked_fail_closed"],
+        None,
+        None,
+        false,
+        false,
+        "aace_unsupported",
+        Some(&err),
+        "auto",
+        Some(sdk_digest),
+        Some(&cache_ns),
+        0,
+    );
+    Err(err.into())
+}
 
 /// `pac.at` 中顶层 `photo_root` 声明的解析状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -837,6 +1114,42 @@ fn record_ace_entry_trace(
     stage: &str,
     error: Option<&str>,
 ) {
+    let race_invocations = u64::from(matches!(stage, "loader_entered" | "completed" | "failed"));
+    record_ace_entry_trace_with_impl(
+        entry,
+        project_root,
+        lane,
+        reasons,
+        topology,
+        back_api,
+        photo_registered,
+        file_access_granted,
+        stage,
+        error,
+        "rust",
+        None,
+        None,
+        race_invocations,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_ace_entry_trace_with_impl(
+    entry: &Path,
+    project_root: Option<&Path>,
+    lane: &str,
+    reasons: &[&str],
+    topology: Option<&str>,
+    back_api: Option<&Path>,
+    photo_registered: bool,
+    file_access_granted: bool,
+    stage: &str,
+    error: Option<&str>,
+    ace_impl: &str,
+    sdk_digest: Option<&str>,
+    cache_namespace: Option<&str>,
+    race_invocations: u64,
+) {
     let Some(trace_path) = std::env::var_os(ACE_ENTRY_TRACE_ENV)
         .filter(|v| !v.to_string_lossy().trim().is_empty())
     else {
@@ -852,6 +1165,10 @@ fn record_ace_entry_trace(
     let record = serde_json::json!({
         "pid": std::process::id(),
         "exe": exe,
+        "ace_impl": ace_impl,
+        "sdk_digest": sdk_digest,
+        "cache_namespace": cache_namespace,
+        "race_invocations": race_invocations,
         "entry": entry.to_string_lossy(),
         "project_root": project_root.map(|p| p.to_string_lossy().into_owned()),
         "lane": lane,
@@ -3203,5 +3520,248 @@ mod plan146_package_entry_tests {
             .err()
             .expect("missing dll with AUTO_UI_AUTO_BUILD_BACK=0 must return error");
         assert!(err.contains("build the backend project first"), "{err}");
+    }
+
+    #[test]
+    fn plan157_resolve_desktop_ace_impl_and_cache_disjointness() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            super::ACE_IMPL_ENV,
+        ]);
+        std::env::remove_var(super::ACE_IMPL_ENV);
+        assert_eq!(
+            super::resolve_desktop_ace_impl().unwrap(),
+            super::DesktopAceImpl::Rust
+        );
+        super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
+        assert_eq!(
+            super::resolve_desktop_ace_impl().unwrap(),
+            super::DesktopAceImpl::Auto
+        );
+        super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "RUST");
+        assert_eq!(
+            super::resolve_desktop_ace_impl().unwrap(),
+            super::DesktopAceImpl::Rust
+        );
+        for bad in ["", "legacy", "vm", "foo"] {
+            super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, bad);
+            let err = super::resolve_desktop_ace_impl().unwrap_err();
+            assert!(
+                err.contains("aace.cli/invalid-impl"),
+                "expected invalid-impl for `{bad}`, got: {err}"
+            );
+        }
+
+        // NC-05: AACE and RACE cache directories must be strictly disjoint.
+        let base = ScratchDir::new("p157-cache");
+        let digest = "d44380cd6153ec87fdf639c87167789d76123bfc841b428973fe3e376fe51df9";
+        for engine in ["ace", "a2r", "ac"] {
+            let aace_dir = super::derive_aace_desktop_cache_dir(base.path(), digest, engine)
+                .expect("valid aace cache dir");
+            let race_dir = super::derive_race_desktop_cache_dir(base.path(), engine);
+            assert_ne!(aace_dir, race_dir);
+            assert!(!aace_dir.starts_with(&race_dir));
+            assert!(!race_dir.starts_with(&aace_dir));
+            assert!(aace_dir.to_string_lossy().contains("d44380cd6153ec87"));
+        }
+        assert!(super::derive_aace_desktop_cache_dir(base.path(), "short", "ace").is_err());
+    }
+
+    #[test]
+    fn plan157_auto_impl_fails_closed_without_sdk_and_records_zero_race_trace() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_ENGINE",
+            super::ACE_IMPL_ENV,
+            super::AACE_SDK_ROOT_ENV,
+            super::ACE_ENTRY_TRACE_ENV,
+        ]);
+        let dir = ScratchDir::new("p157-no-sdk");
+        let entry = dir.path().join("app.at");
+        write_file(&entry, "widget App { view { text \"hi\" } }\n");
+        let trace = dir.path().join("trace.jsonl");
+
+        super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
+        super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
+        std::env::remove_var(super::AACE_SDK_ROOT_ENV);
+        super::process_env::EnvGuard::set(super::ACE_ENTRY_TRACE_ENV, trace.to_str().unwrap());
+
+        let err = super::run_ace_entry_file(entry.to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("aace.sdk/missing-root") && err.contains("no RACE fallback"),
+            "unexpected err: {err}"
+        );
+
+        let lines = std::fs::read_to_string(&trace).expect("trace written");
+        let rec: serde_json::Value =
+            serde_json::from_str(lines.lines().last().unwrap()).expect("valid json trace");
+        assert_eq!(rec["ace_impl"], "auto");
+        assert_eq!(rec["race_invocations"], 0);
+        assert_eq!(rec["stage"], "sdk_missing");
+    }
+
+    #[test]
+    fn plan157_invalid_impl_env_fails_closed_with_zero_race_trace() {
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_ENGINE",
+            super::ACE_IMPL_ENV,
+            super::ACE_ENTRY_TRACE_ENV,
+        ]);
+        let dir = ScratchDir::new("p157-bad-impl");
+        let entry = dir.path().join("app.at");
+        write_file(&entry, "widget App { view { text \"hi\" } }\n");
+        let trace = dir.path().join("trace.jsonl");
+
+        super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
+        super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "bogus");
+        super::process_env::EnvGuard::set(super::ACE_ENTRY_TRACE_ENV, trace.to_str().unwrap());
+
+        let err = super::run_ace_entry_file(entry.to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("aace.cli/invalid-impl"), "{err}");
+
+        let lines = std::fs::read_to_string(&trace).expect("trace written");
+        let rec: serde_json::Value =
+            serde_json::from_str(lines.lines().last().unwrap()).expect("valid json trace");
+        assert_eq!(rec["race_invocations"], 0);
+        assert_eq!(rec["stage"], "impl_invalid");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn plan157_auto_impl_ac_lane_refuses_with_isolated_cache_and_zero_race() {
+        use auto_host_runtime::aace_cli::{
+            aggregate_entries_sha256, compute_sdk_digest, sha256_file_hex, AaceSdkCachePolicy,
+            AaceSdkFileEntry, AaceSdkManifest, AaceSdkTools, AACE_DEFAULT_PRODUCT_IMPL,
+            AACE_FRONTEND_MODE_GENERATED, AACE_SDK_MANIFEST_FILENAME, AACE_SDK_MANIFEST_SCHEMA,
+            AACE_TARGET_TRIPLE_SPARK_ARM64,
+        };
+
+        let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
+            "AUTO_UI_ENGINE",
+            super::ACE_IMPL_ENV,
+            super::AACE_SDK_ROOT_ENV,
+            super::AACE_CACHE_ROOT_ENV,
+            super::ACE_ENTRY_TRACE_ENV,
+        ]);
+        let dir = ScratchDir::new("p157-ac-refuse");
+        let sdk = dir.path().join("sdk-v1");
+        std::fs::create_dir_all(sdk.join("bin")).unwrap();
+        std::fs::create_dir_all(sdk.join("frontend/aac")).unwrap();
+        std::fs::create_dir_all(sdk.join("stdlib/std")).unwrap();
+        std::fs::create_dir_all(sdk.join("lib/runtime-dev")).unwrap();
+        std::fs::create_dir_all(sdk.join("grammars")).unwrap();
+
+        let make_elf = |tag: &[u8]| -> Vec<u8> {
+            let mut b = vec![0u8; 120 + tag.len()];
+            b[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+            b[4] = 2;
+            b[5] = 1;
+            b[6] = 1;
+            b[16..18].copy_from_slice(&2u16.to_le_bytes());
+            b[18..20].copy_from_slice(&183u16.to_le_bytes());
+            b[32..40].copy_from_slice(&64u64.to_le_bytes());
+            b[54..56].copy_from_slice(&56u16.to_le_bytes());
+            b[56..58].copy_from_slice(&1u16.to_le_bytes());
+            b[64..68].copy_from_slice(&1u32.to_le_bytes());
+            b[120..].copy_from_slice(tag);
+            b
+        };
+        let make_ar = || -> Vec<u8> {
+            let elf = make_elf(b"rt");
+            let mut ar = b"!<arch>\n".to_vec();
+            let hdr = format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", "obj.o/", 0, 0, 0, 100644, elf.len());
+            ar.extend_from_slice(hdr.as_bytes());
+            ar.extend_from_slice(&elf);
+            if elf.len() % 2 == 1 {
+                ar.push(b'\n');
+            }
+            ar
+        };
+        let write_entry = |rel: &str, bytes: &[u8], exec: bool, elf_mach: Option<&str>, static_elf: Option<bool>| -> AaceSdkFileEntry {
+            let full = sdk.join(rel);
+            std::fs::write(&full, bytes).unwrap();
+            let (sha256, size_bytes) = sha256_file_hex(&full).unwrap();
+            AaceSdkFileEntry {
+                rel_path: rel.to_string(),
+                sha256,
+                size_bytes,
+                executable: exec,
+                elf_machine: elf_mach.map(str::to_string),
+                static_elf,
+            }
+        };
+        let tools = AaceSdkTools {
+            aac: write_entry("bin/aac1053-compile.exe", &make_elf(b"aac"), true, Some("EM_AARCH64"), Some(true)),
+            ace_aac_bridge: write_entry("bin/ace-aac-bridge.exe", &make_elf(b"bridge"), true, Some("EM_AARCH64"), Some(true)),
+            aav: write_entry("bin/aav", &make_elf(b"aav"), true, Some("EM_AARCH64"), Some(true)),
+            aa2r: write_entry("bin/aa2r", &make_elf(b"aa2r"), true, Some("EM_AARCH64"), Some(true)),
+            auto_parser_auto: write_entry("bin/auto-parser-auto.elf", &make_elf(b"parser"), true, Some("EM_AARCH64"), Some(true)),
+        };
+        let frontend_files = vec![write_entry("frontend/aac/aace_frontend_rt.at", b"// rt\n", false, None, None)];
+        let stdlib_files = vec![write_entry("stdlib/std/text.at", b"// text\n", false, None, None)];
+        let runtime_archives = vec![write_entry("lib/runtime-dev/libace_collections_runtime.a", &make_ar(), false, None, None)];
+        let grammar_files = vec![write_entry("grammars/auto-source.at", b"// g\n", false, None, None)];
+        let mut manifest = AaceSdkManifest {
+            schema: AACE_SDK_MANIFEST_SCHEMA.to_string(),
+            sdk_version: "0.6.0-m8.1-test".to_string(),
+            sdk_digest: String::new(),
+            target_triple: AACE_TARGET_TRIPLE_SPARK_ARM64.to_string(),
+            frontend_mode: AACE_FRONTEND_MODE_GENERATED.to_string(),
+            frontend_profile: "aac".to_string(),
+            frontend_digest: aggregate_entries_sha256(&frontend_files),
+            stdlib_digest: aggregate_entries_sha256(&stdlib_files),
+            handwritten_syntax_files: 0,
+            race_crates_count: 0,
+            default_product_impl: AACE_DEFAULT_PRODUCT_IMPL.to_string(),
+            tools,
+            frontend_files,
+            stdlib_files,
+            runtime_archives,
+            grammar_files,
+            cache_isolation: AaceSdkCachePolicy {
+                ace_impl: "auto".to_string(),
+                aace_cache_namespace_prefix: format!("cache/aace/{AACE_TARGET_TRIPLE_SPARK_ARM64}"),
+                race_cache_namespace: format!("cache/race/{AACE_TARGET_TRIPLE_SPARK_ARM64}"),
+                shared_with_race: false,
+            },
+        };
+        manifest.sdk_digest = compute_sdk_digest(&manifest);
+        std::fs::write(
+            sdk.join(AACE_SDK_MANIFEST_FILENAME),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let entry = dir.path().join("app.at");
+        write_file(&entry, "widget App { view { text \"hi\" } }\n");
+        let trace = dir.path().join("trace.jsonl");
+        let cache_root = dir.path().join("cache-root");
+
+        super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ac");
+        super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
+        super::process_env::EnvGuard::set(super::AACE_SDK_ROOT_ENV, sdk.to_str().unwrap());
+        super::process_env::EnvGuard::set(super::AACE_CACHE_ROOT_ENV, cache_root.to_str().unwrap());
+        super::process_env::EnvGuard::set(super::ACE_ENTRY_TRACE_ENV, trace.to_str().unwrap());
+
+        let err = super::run_ace_entry_file(entry.to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("aace.desktop/unsupported") && err.contains("no RACE fallback"),
+            "unexpected err: {err}"
+        );
+
+        let lines = std::fs::read_to_string(&trace).expect("trace written");
+        let rec: serde_json::Value =
+            serde_json::from_str(lines.lines().last().unwrap()).expect("valid json trace");
+        assert_eq!(rec["ace_impl"], "auto");
+        assert_eq!(rec["sdk_digest"], manifest.sdk_digest);
+        assert_eq!(rec["race_invocations"], 0);
+        assert_eq!(rec["stage"], "lane_unsupported");
+        let ns = rec["cache_namespace"].as_str().expect("cache_namespace");
+        assert!(ns.contains("cache/aace/"), "expected aace cache ns: {ns}");
+        assert!(!ns.contains("cache/race/"), "must not overlap race cache: {ns}");
     }
 }
