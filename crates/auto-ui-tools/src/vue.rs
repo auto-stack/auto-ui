@@ -7320,6 +7320,14 @@ export default router
             }
         }
 
+        let ace_bindings = auto_ui_compiler::ui_gen::ComponentGenOptions {
+            sub_widgets: Some(sub_widget_names.clone()),
+            sub_widget_models: Some(sub_widget_models.clone()),
+            sub_widget_msgs: Some(sub_widget_msgs.clone()),
+            bound_model_channels: Some(bound_model_channels.clone()),
+            ..Default::default()
+        };
+
         // Process app.at — generate each widget independently, with known sub-widget names
         // PLAN-024：根 widget mini 面收集（工程无 mini 恒 None）——
         // 声明提至外层作用域（ViewProject 构造消费）。
@@ -7359,7 +7367,7 @@ export default router
                     let ace_products = {
                         let app_content = fs::read_to_string(&app_at)
                             .map_err(|e| format!("Failed to read {}: {}", app_at.display(), e))?;
-                        ace_vue_app_sfcs(&app_at, &app_content)?
+                        ace_vue_app_sfcs(&app_at, &app_content, Some(&ace_bindings))?
                     };
                     if let Some(p) = &ace_products {
                         ace_vue_rt = Some(p.rt.clone());
@@ -7708,7 +7716,8 @@ export default router
                                 // PLAN-980 ④-A #9：ACE 键在场时 components/
                                 // 通道走产品 lane 件（按名对位；缺席/对位失败
                                 // =具名拒，不静默回落 legacy 逐件生成）。
-                                let ace_products = ace_vue_component_sfcs(&path, &comp_code)?;
+                                let ace_products =
+                                    ace_vue_component_sfcs(&path, &comp_code, Some(&ace_bindings))?;
                                 if let Some(products) = &ace_products {
                                     if ace_vue_rt.is_none() {
                                         ace_vue_rt = Some(products.rt.clone());
@@ -10784,7 +10793,7 @@ pub fn incremental_compile_changed(
                             // 逐 widget 产品 lane 件（各件自己的 lane 体+
                             // `../a2x_rt.mjs` href；官方 rt 落 src/——与
                             // app.at 通道共享一份）。缺席=具名拒（附文件名）。
-                            let ace_products = ace_vue_component_sfcs(&path, &content)?;
+                            let ace_products = ace_vue_component_sfcs(&path, &content, None)?;
                             let artifacts: Vec<UIArtifact> = widgets
                                 .iter()
                                 .map(|w| UIArtifact {
@@ -10961,7 +10970,8 @@ pub fn incremental_compile_changed(
                         // lane 产物；多 widget 源逐件落盘（根=App.vue（随
                         // changed_files）、其余=src/components/{W}.vue 与全量
                         // 道同布局；官方 rt 落 src/）。
-                        let (vue_code, ace_rest) = match ace_vue_app_sfcs(&app_at, &content)? {
+                        let (vue_code, ace_rest) = match ace_vue_app_sfcs(&app_at, &content, None)?
+                        {
                             Some(products) => {
                                 let mut widgets = products.widgets;
                                 let (_root_name, root_sfc) = widgets.remove(0);
@@ -11638,15 +11648,29 @@ fn project_root_of(at: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
-fn ace_vue_app_sfcs(app_at: &Path, content: &str) -> AutoResult<Option<AceVueProducts>> {
-    ace_vue_sfcs(app_at, content, "./a2x_rt.mjs", "../a2x_rt.mjs")
+fn ace_vue_app_sfcs(
+    app_at: &Path,
+    content: &str,
+    workspace: Option<&auto_ui_compiler::ui_gen::ComponentGenOptions>,
+) -> AutoResult<Option<AceVueProducts>> {
+    ace_vue_sfcs(app_at, content, "./a2x_rt.mjs", "../a2x_rt.mjs", workspace)
 }
 
 /// ④-A #9：components/ 通道键门（components/{f}.at 的全部 widget 产物都落
 /// src/components/{W}.vue——href 恒为 `../a2x_rt.mjs`；缺席具名拒附文件名
 /// +widget 名）。
-fn ace_vue_component_sfcs(at_path: &Path, content: &str) -> AutoResult<Option<AceVueProducts>> {
-    ace_vue_sfcs(at_path, content, "../a2x_rt.mjs", "../a2x_rt.mjs")
+fn ace_vue_component_sfcs(
+    at_path: &Path,
+    content: &str,
+    workspace: Option<&auto_ui_compiler::ui_gen::ComponentGenOptions>,
+) -> AutoResult<Option<AceVueProducts>> {
+    ace_vue_sfcs(
+        at_path,
+        content,
+        "../a2x_rt.mjs",
+        "../a2x_rt.mjs",
+        workspace,
+    )
 }
 
 /// PLAN-119：A2Vue 严格 lane 的解析器不接受 `List<T>.new()`（prep 的
@@ -11682,6 +11706,7 @@ fn ace_vue_sfcs(
     content: &str,
     rt_href_first: &str,
     rt_href_rest: &str,
+    workspace: Option<&auto_ui_compiler::ui_gen::ComponentGenOptions>,
 ) -> AutoResult<Option<AceVueProducts>> {
     if matches!(
         std::env::var("AUTO_UI_ACE_VUE")
@@ -11844,11 +11869,12 @@ fn ace_vue_sfcs(
         if let Ok(dump) = std::env::var("P119_VUE_DUMP") {
             let _ = std::fs::write(dump, &lane_input);
         }
-        let multi = auto_ui_runtime::ui::ace_vue_script::generate_sfcs_with_lane_product(
+        let (multi, _) = auto_ui_runtime::ui::ace_vue_script::generate_workspace_sfcs_with_lane(
             &lane_input,
             &at_path.to_string_lossy(),
             rt_href_first,
             rt_href_rest,
+            workspace,
         )
         .map_err(|e| {
             auto_val::AutoError::from(format!(
@@ -11921,7 +11947,7 @@ fn ace_vue_sfcs(
     }
     #[cfg(not(feature = "ace-vue"))]
     {
-        let _ = (at_path, content, rt_href_first, rt_href_rest);
+        let _ = (at_path, content, rt_href_first, rt_href_rest, workspace);
         Err(
             "ace.vue-lane-unavailable: AUTO_UI_ACE_VUE=1 需要工具以 --features ace-vue 构建              （本构建无 ACE lane 生成道；不静默回落 legacy）"
                 .into(),

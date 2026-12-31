@@ -797,7 +797,16 @@ fn generate_widget_with_lane(
     ),
     String,
 > {
-    generate_widget_with_lane_stores(decl, src, path, node_index, &[], &Default::default(), &[])
+    generate_widget_with_lane_stores(
+        decl,
+        src,
+        path,
+        node_index,
+        &[],
+        &Default::default(),
+        &[],
+        None,
+    )
 }
 
 /// PLAN-105 T-02（U03 013/015/016/022）：带 **store 依赖**的 widget 生成——
@@ -812,6 +821,7 @@ fn generate_widget_with_lane_stores(
     store_deps: &[String],
     store_surface: &std::collections::HashMap<String, Vec<String>>,
     contract_api_imports: &[String],
+    workspace: Option<&auto_ui_compiler::ui_gen::ComponentGenOptions>,
 ) -> Result<
     (
         String,
@@ -843,6 +853,21 @@ fn generate_widget_with_lane_stores(
     let local_fns = local_fn_names(src);
     api_names.retain(|name| !local_fns.iter().any(|f| f == name));
     let mut gen = auto_ui_compiler::ui_gen::VueGenerator::new();
+    // The workspace prescan owns both sides of a model binding. Reuse it
+    // when generating the ACE product, including the child SFC's defineModel.
+    if let Some(opts) = workspace {
+        gen = gen
+            .with_sub_widgets(opts.sub_widgets.clone().unwrap_or_default())
+            .with_sub_widget_models(opts.sub_widget_models.clone().unwrap_or_default())
+            .with_sub_widget_msgs(opts.sub_widget_msgs.clone().unwrap_or_default())
+            .with_bound_model_channels(
+                opts.bound_model_channels
+                    .as_ref()
+                    .and_then(|channels| channels.get(&widget.name))
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+    }
     if !store_deps.is_empty() {
         gen = gen
             .with_store_deps(store_deps.to_vec())
@@ -1625,6 +1650,17 @@ pub fn generate_sfcs_with_lane_product_stores(
     rt_href_root: &str,
     rt_href_component: &str,
 ) -> Result<(LaneSfcProductMulti, Vec<LaneStoreComposable>), String> {
+    generate_workspace_sfcs_with_lane(src, path, rt_href_root, rt_href_component, None)
+}
+
+/// Generate the same ACE products with optional cross-file widget bindings.
+pub fn generate_workspace_sfcs_with_lane(
+    src: &str,
+    path: &str,
+    rt_href_root: &str,
+    rt_href_component: &str,
+    workspace: Option<&auto_ui_compiler::ui_gen::ComponentGenOptions>,
+) -> Result<(LaneSfcProductMulti, Vec<LaneStoreComposable>), String> {
     use auto_ui_dialect::UiStmt;
     // PLAN-1072 刀A：style 配方 prepare→parse→replay（产品道与测试道同序）。
     let recipe_imports = prepare_file_style_recipes(src, path)?;
@@ -1767,6 +1803,7 @@ pub fn generate_sfcs_with_lane_product_stores(
             &store_deps,
             &store_surface,
             &api_imports,
+            workspace,
         )?;
         let href = if wi == 0 {
             rt_href_root
