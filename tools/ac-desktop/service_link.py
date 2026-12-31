@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import desktop_api
+import rust_sidecar
 
 HERE = Path(__file__).resolve().parent
 BUILTINS = "enter leave abort lit copy push pull take_error truth".split()
@@ -14,6 +15,10 @@ def digest(p):
 
 
 def verify(obj: Path, back: Path, receipt=None):
+    return _verified(obj, back, receipt)[0]
+
+
+def _verified(obj, back, receipt):
     meta = json.loads(obj.with_suffix('.services.json').read_bytes())
     if (meta['abi'], meta['target'], meta['object_sha256']) != (
             'ac.services/2', 'x86_64-pc-windows-msvc', digest(obj)):
@@ -26,10 +31,44 @@ def verify(obj: Path, back: Path, receipt=None):
             if row['key'].startswith('back::') and actual.get(row['key']) != row['source_sha256']:
                 raise ValueError(f"stale frontend import {row['key']}")
     allowed = json.loads((HERE / 'service_imports.json').read_bytes())
+    modules = {}
+    reserved = {key.partition('.')[0] for key in allowed}
+    for name, (source, abi) in rust_sidecar.service_modules(back).items():
+        if name in reserved:
+            raise ValueError(f'sidecar shadows service namespace {name}')
+        imports = rust_sidecar.text_imports(name, abi)
+        used = imports.keys() & meta['imports'].keys()
+        if used:
+            modules[name] = (source, {key: imports[key][0] for key in sorted(used)})
+            allowed.update(imports)
+    symbols = set(BUILTINS)
     for key, arities in meta['imports'].items():
-        if key not in allowed or not arities or set(arities) - set(allowed[key]):
+        symbol = key.replace('.', '_')
+        if symbol in symbols:
+            raise ValueError(f'ambiguous service binding {key}')
+        symbols.add(symbol)
+        if (key not in allowed or not arities or any(type(n) is not int for n in arities)
+                or set(arities) - set(allowed[key])):
             raise ValueError(f'unsupported service intrinsic {key} {arities}')
-    return meta
+    return meta, modules
+
+
+def stage_sidecars(modules, out):
+    if not modules:
+        return '', ''
+    dest = out / 'ac_sidecars'
+    dest.mkdir(exist_ok=True)
+    declarations = ['mod ac_sidecars {']
+    arms = []
+    for name, (source, imports) in modules.items():
+        (dest / f'{name}.rs').write_bytes(source.read_bytes())
+        declarations.append(f'    pub(crate) mod {name};')
+        for key, arity in imports.items():
+            fields = 'abcde'[:arity]
+            params = ', '.join(f'text({arg})?' for arg in fields)
+            call = 'crate::ac_sidecars::' + key.replace('.', '::')
+            arms.append(f'        ("{key}", [{", ".join(fields)}]) => Value::String({call}({params})),')
+    return '\n'.join(declarations) + '\n}\n', '\n'.join(arms)
 
 
 def symbols(meta):
@@ -144,19 +183,25 @@ def closed_intrinsics(source, imports):
 
 
 def stage(obj: Path, back: Path, out: Path, receipt=None, calendar=False, *, async_services=False, async_ui=False):
-    meta = verify(obj, back, receipt)
+    meta, sidecars = _verified(obj, back, receipt)
     out.mkdir(parents=True, exist_ok=True)
+    declarations, arms = stage_sidecars(sidecars, out)
     for item in ('service_runtime.rs', 'service_values.rs', 'service_io.rs'):
         source = (HERE / item).read_text('utf8')
         if item != 'service_runtime.rs':
             source = closed_intrinsics(source, meta['imports'])
+        if item == 'service_io.rs' and arms:
+            marker = '        // GENERATED SIDECAR IMPORTS'
+            if source.count(marker) != 1:
+                raise ValueError('missing sidecar dispatch marker')
+            source = source.replace(marker, arms)
         (out / item).write_text(source, 'utf8')
     (out / 'constants.json').write_text(json.dumps(meta['constants']), 'utf8')
     (out / 'service_symbols.rs').write_text(symbols(meta), 'utf8')
     source = (back / 'api.at').read_text('utf8')
     generated = routes(meta, source, calendar, async_services=async_services, async_ui=async_ui)
     (out / 'service_routes.rs').write_text(generated, 'utf8')
-    modules = 'mod service_values;\nmod service_runtime;\nmod service_io;\ninclude!("service_routes.rs");\n'
+    modules = declarations + 'mod service_values;\nmod service_runtime;\nmod service_io;\ninclude!("service_routes.rs");\n'
     if async_services:
         (out / 'async_service.rs').write_bytes((HERE / 'async_service.rs').read_bytes())
         owner = 'calendar_host' if calendar else 'desktop_api'

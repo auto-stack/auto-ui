@@ -13,47 +13,12 @@ import shutil
 import subprocess
 import time
 
+from rust_sidecar import checked, sidecars
 from store_root import link_app_root
 
 
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
-
-
-def sidecars(pac):
-    """Read literal rust_sidecar module lists without admitting unrelated Rust files."""
-    tokens = [m[0] for m in re.finditer(
-        r'"(?:\\.|[^"\\])*"|//[^\n]*|#[^\n]*|/\*.*?\*/|\w+|\S',
-        pac.read_text("utf8"), re.S) if not m[0].startswith(("//", "#", "/*"))]
-    if "rust_sidecar" not in tokens:
-        return {}
-    rest = iter(tokens[tokens.index("rust_sidecar") + 1:])
-    first = next(rest, None)
-    if (next(rest, None) if first == ":" else first) != "{":
-        raise ValueError("expected a literal rust_sidecar block")
-    result = {}
-    for token in rest:
-        if token == "}":
-            return result
-        if token != "modules":
-            continue
-        if (next(rest, None), next(rest, None)) != (":", "["):
-            raise ValueError("expected a literal rust_sidecar.modules list")
-        for entry in rest:
-            if entry == "]":
-                break
-            if entry == ",":
-                continue
-            if not entry.startswith('"'):
-                raise ValueError("expected a literal sidecar path")
-            name, _, rel = json.loads(entry).partition(":")
-            name, rel = name.strip(), rel.strip().replace("\\", "/")
-            if (not re.fullmatch(r"[a-z_][a-zA-Z_0-9]*", name) or name in result
-                    or not rel.endswith(".rs") or ":" in rel
-                    or any(part in ("", ".", "..") for part in rel.split("/"))):
-                raise ValueError(f"invalid Rust sidecar {entry}")
-            result[name] = rel
-    raise ValueError("unterminated rust_sidecar block")
 
 
 def stage_native_modules(project, out):
@@ -84,10 +49,7 @@ def stage(root, out, name):
         if module == project:
             rust = set(sidecars(origin / "pac.at").values())
             for rel in rust:
-                src = origin / rel
-                if (rel not in entries or not src.is_file()
-                        or not src.resolve().is_relative_to(origin.resolve())):
-                    raise ValueError(f"sidecar must be a tracked file in the package: {rel}")
+                checked(origin, rel, entries)
         for rel in entries:
             if rel not in rust and not rel.endswith((".at", "theme-package.json")):
                 continue

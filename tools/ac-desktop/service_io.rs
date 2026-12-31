@@ -41,6 +41,7 @@ fn invoke(name: &str, args: &[Value]) -> Result<Value, String> {
 // file bodies and nested JSON directly from its checked argument slots.
 pub(super) fn invoke_refs(name: &str, args: &[&Value]) -> Result<Value, String> {
     Ok(match (name, args) {
+        // GENERATED SIDECAR IMPORTS
         ("Env.get" | "env.get", [key]) => env::get(text(key)?).into(),
         ("Env.set" | "env.set", [key, val]) => {
             let (k, v) = (text(key)?, text(val)?);

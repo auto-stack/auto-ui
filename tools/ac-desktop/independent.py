@@ -6,6 +6,7 @@ import shutil
 import editor_service
 import emit_root
 import linked_store
+import rust_sidecar
 import service_link
 
 HERE = Path(__file__).resolve().parent
@@ -210,6 +211,8 @@ def build(opts):
 
     def hashes():
         files = {pac, *paths, *(project / 'src/back').glob('*.at')}
+        for pair in rust_sidecar.service_modules(project / 'src/back').values():
+            files.update(pair)
         if opts.app == 'calendar':
             files.add(project / 'scripts/native-smoke.rs')
         for folder in packages.values():
