@@ -30,7 +30,7 @@ pub use core::{
     code_editor_redo, code_editor_reveal_range, code_editor_save, code_editor_select_all,
     code_editor_selection, code_editor_set_cursor, code_editor_set_range_highlight,
     code_editor_set_selection, code_editor_set_text, code_editor_text, code_editor_undo,
-    code_editor_viewport_state, code_editor_with, editor_scroll_handle, ensure_font_system_call,
+    code_editor_viewport_state, code_editor_with, drain_caret_follows, editor_scroll_handle, ensure_font_system_call,
     set_font_system_call,
     m5 as m5_ops,
     search as search_ops,

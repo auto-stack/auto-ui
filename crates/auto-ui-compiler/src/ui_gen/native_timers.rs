@@ -13,6 +13,7 @@ struct Timer {
 pub(super) struct Schedule {
     entries: Vec<Timer>,
     pulse: Option<u32>,
+    secondary: Vec<Timer>,
 }
 
 impl RustGenerator {
@@ -67,15 +68,19 @@ impl RustGenerator {
                     .transpose()?,
             });
         }
-        // Explicit timer blocks already take precedence over legacy .Tick.
-        if entries.is_empty() {
-            if let Some(ms) = widget.tick_interval {
-                entries.push(Timer {
-                    event: "Tick".into(),
-                    period: ms.max(1).into(),
-                    guard: None,
-                });
+        // A primary Tick keeps its own clock. On desktop roots the mailbox
+        // pulse drives all timers, so no second subscription is emitted.
+        let mut secondary = Vec::new();
+        if let Some(ms) = widget.tick_interval {
+            entries.retain(|timer| timer.event != "Tick");
+            if !self.pumps_desktop() {
+                secondary = std::mem::take(&mut entries);
             }
+            entries.insert(0, Timer {
+                event: "Tick".into(),
+                period: ms.max(1).into(),
+                guard: None,
+            });
         }
         let pulse = if self.pumps_desktop() {
             // FileDialog, CommandPalette and deferred anchors use a fixed
@@ -105,7 +110,7 @@ impl RustGenerator {
                 "reserved timer message __DesktopPulse".into(),
             ));
         }
-        Ok(Schedule { entries, pulse })
+        Ok(Schedule { entries, pulse, secondary })
     }
 }
 
@@ -118,6 +123,25 @@ impl Schedule {
                 .first()
                 .map(|t| (t.period as u32, t.event.as_str())),
         }
+    }
+
+    pub(super) fn extra_timers(&self, msg: &str) -> String {
+        if self.secondary.is_empty() {
+            return String::new();
+        }
+        let mut code = format!(
+            "    fn extra_timers(&self) -> Vec<(u32, {msg})> {{\n        let mut timers = Vec::new();\n"
+        );
+        for timer in &self.secondary {
+            let push = format!("timers.push(({}u32, {msg}::{}));", timer.period, timer.event);
+            if let Some(guard) = &timer.guard {
+                code.push_str(&format!("        if {guard} {{ {push} }}\n"));
+            } else {
+                code.push_str(&format!("        {push}\n"));
+            }
+        }
+        code.push_str("        timers\n    }\n");
+        code
     }
 
     pub(super) fn has_pulse(&self) -> bool {
