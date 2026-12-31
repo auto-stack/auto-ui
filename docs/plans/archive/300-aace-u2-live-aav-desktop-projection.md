@@ -1,7 +1,7 @@
 ---
 roadmap_id: AACE-U2
 plan_id: PLAN-300
-status: reviewed
+status: archived
 feature_name: aace-u2-live-aav-desktop-projection
 author: [Antigravity]
 created_at: 2026-12-31
@@ -13,7 +13,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/runtime, auto-ui/tools]
-current_step: 3
+current_step: 4
 total_steps: 4
 ---
 
@@ -57,7 +57,7 @@ total_steps: 4
 - [x] **T-01**：扩展 `aace_aav_engine.rs`（视图文本叶插值、`mount` 原子回滚、`module.global.get` 序对齐）及单测。
 - [x] **T-02**：在 `ace_node_desktop.rs` / `lib.rs` / `run_vm.rs` 实现 6 处 `av_call` 零 RACE 钩子直连、`NodeDesktopBridge::load_aace_aav`、`run_ace_node_desktop_aace_aav_entry` 与端到端实时桥接测试。
 - [x] **T-03**：在 debug profile 下编译并实测全部新旧用例（含冻结 M8.5 SDK 实跑与逐例耗时 `<=10.000s`）。
-- [ ] **T-04**：独立终审（`auto-plan:review`）与合入归档（`auto-plan:merge`）。
+- [x] **T-04**：独立终审（`auto-plan:review`）与合入归档（`auto-plan:merge`）。
 
 ### T-03 实测记录（debug / `CARGO_PROFILE_DEV_DEBUG=0`）
 
@@ -82,3 +82,4 @@ total_steps: 4
 | 2026-12-31 | `new` | `PLAN-300 r1` | `pass` | `work` | 基于 `auto-ui@f7676b6b`（`UI-299` 已归档）立项，`.next-id` 推进至 `301`。 |
 | 2026-12-31 | `work` | `PLAN-300 r1` | `execution_done` | `review` | T-01～T-03 全部实现并在冻结 M8.5 SDK 下零 RACE 实测通过（全部用例 `<=2.50s`），待独立终审。 |
 | 2026-12-31 | `review (final)` | `PLAN-300 r1` | `final pass` (`reviewed`) | `merge` | 独立终审绑定实现提交 `f96e62113ca4c857981584c2ac3e7999c6768421`（基线 `f7676b6b`，冻结 SDK `d44380cd6153ec87...`），并同步抽查 `auto-os@693a74c3`。`AC-01`～`AC-03` 全部实证通过：全部新增与加固用例 `0.007s`～`2.475s`（均 `<=10.000s`），无 SDK 优雅跳过，默认 `rust` 轨与 `auto-os` 4 项 `p157_*` 全绿，零 `av_call`/零 `install_ui980_lane`/零 symlink/零 `specs.json` 写入。详见 [独立终审记录](../reviews/plan-300.md)。 |
+| 2026-12-31 | `merge` | `PLAN-300 r1` | `archived` | `AACE-L1` | 已写入交付报告 `docs/reports/plan-300.md`、更新 `m3-linux-runtime-and-delivery.md §10` 并归档合入 `auto-ui/master`。 |
