@@ -90,6 +90,8 @@ def bindings(p, groups, backend):
     def valid(ty, var, mod):
         if ty.startswith("?"):
             return f'(({var}).is_null() || ({valid(ty[1:], var, mod)}))'
+        if ty == "Val":
+            return "true"
         if ty == "Object":
             return f'({var}).is_object()'
         if ty == "List":
@@ -102,7 +104,7 @@ def bindings(p, groups, backend):
         types = p.types_for(mod)
         if ty in types:
             return " && ".join(valid(t, f'&({var})["{k}"]', mod) for k, t in types[ty].items())
-        return dict(str=f'({var}).is_string()', int=f'integer({var}).is_some()',
+        return dict(str=f'({var}).is_string()', Str=f'({var}).is_string()', int=f'integer({var}).is_some()',
                     float=f'({var}).is_number()', bool=f'({var}).is_boolean()')[ty]
 
     for key, (ty, _) in p.fields.items():
@@ -150,17 +152,27 @@ def bindings(p, groups, backend):
         commit += "\nif next_focus.is_some() { self.focus = next_focus; }"
     complete = "\n".join(_service(p, *s, call) for s in p.services.items())
     if "inputs" in p.initial:
-        # Capture prop values for dependency widgets with Init so ADR-19 prop
-        # changes re-run their Init geometry derivation automatically.
+        # Capture prop values for dependency widgets with Init or watch so ADR-19
+        # prop changes re-run their Init / watch handlers automatically.
         init_mods = [m for m in p.props if (m, "Init") in p.names]
+        watch_mods = [(m, idx, watched, fn)
+                      for m, entries in getattr(p, "watches", {}).items()
+                      for idx, (watched, fn) in enumerate(entries)]
         for idx, mod in enumerate(init_mods):
             mod_slots = [p.fields[p.name(mod, k)][1] for k in p.props[mod]]
             complete += f"\nlet _prev_{idx}: Vec<V> = vec![" + ", ".join(f"field({s})" for s in mod_slots) + "];"
+        for widx, (mod, _, watched, _) in enumerate(watch_mods):
+            w_slots = [p.fields[p.name(mod, k)][1] for k in watched]
+            complete += f"\nlet _wprev_{widx}: Vec<V> = vec![" + ", ".join(f"field({s})" for s in w_slots) + "];"
         complete += "\n" + call(p.initial["inputs"], []) + ";"
         for idx, mod in enumerate(init_mods):
             mod_slots = [p.fields[p.name(mod, k)][1] for k in p.props[mod]]
             now = "vec![" + ", ".join(f"field({s})" for s in mod_slots) + "]"
             complete += f"\nif _initial || _prev_{idx} != {now} {{ " + call(p.names[mod, "Init"], []) + "; }"
+        for widx, (mod, _, watched, fn) in enumerate(watch_mods):
+            w_slots = [p.fields[p.name(mod, k)][1] for k in watched]
+            now = "vec![" + ", ".join(f"field({s})" for s in w_slots) + "]"
+            complete += f"\nif !_initial && _wprev_{widx} != {now} {{ " + call(fn, []) + "; }"
         # A newly mounted controlled widget needs its first identity and
         # revision before it can accept input, even before the timer fires.
         for module in p.props:

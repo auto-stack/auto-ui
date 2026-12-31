@@ -108,6 +108,20 @@ class StoreIndex(unittest.TestCase):
         self.assertIn("on_right_click:Some(AppMsg::processes_RowCtx", component)
         self.assertIn("pub fn view_mini(", component)
 
+    def test_database_resolves_transitive_packages_and_watch(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("026-database")
+        self.assertTrue({"tree_view", "data_table_view", "pagination_control", "components.browse_data"}
+                        .issubset(index["modules"]))
+        p = Program(index)
+        self.assertIn("data_table_view", p.watches)
+        self.assertIn("TreeIcon", p.fragments)
+        component, inv = Layout(p).emit()
+        self.assertIn("scroll", inv["controls"])
+        self.assertIn("DataTableView", inv["controls"])
+        self.assertIn("PaginationControl", inv["controls"])
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

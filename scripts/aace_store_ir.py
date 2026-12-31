@@ -150,7 +150,7 @@ class Program:
         self.views, self.widgets, self.recipes, self.fragments = {}, {}, {}, {}
         self.callbacks, self.services, self.design, self.constants = {}, {}, {}, []
         self.initial = {}
-        self.input_fields, self.computed, self.outputs, self.props = {}, {}, {}, {}
+        self.input_fields, self.computed, self.outputs, self.props, self.watches = {}, {}, {}, {}, {}
         self.symbols = {}
         for module in package["order"]:
             item = package["modules"][module]
@@ -181,6 +181,11 @@ class Program:
                         self.stores[module] = key
                         self.store_by_name[key] = module
                     if kind == 'widget':
+                        if item.get("dependency") and self._is_stateless_widget(body):
+                            r_view = Reader(body)
+                            r_view.take("view")
+                            self.fragments[key] = (module, self._prop_params(args), r_view.block())
+                            continue
                         self.widgets[key] = module
                         if item.get("dependency"):
                             self.widget_props(module, args)
@@ -211,12 +216,40 @@ class Program:
         self.units = [Lower(self, f).emit() for f in self.functions]
         self.floats, self.strings = {}, {}
 
+    @staticmethod
+    def _is_stateless_widget(body):
+        r = Reader(body)
+        seen = []
+        while r.peek():
+            key = r.name()
+            if key == "view" and r.peek() != "{":
+                r.name()
+            r.block()
+            seen.append(key)
+        return seen == ["view"]
+
+    def _prop_params(self, args):
+        r = Reader(args)
+        out = []
+        while r.peek():
+            name = r.name()
+            r.take(":")
+            ty = r.typename()
+            if r.accept("="):
+                expression(r, self.types)
+            out.append((name, ty))
+            r.accept(",")
+        return out
+
     def types_for(self, module):
         result = dict(self.types)
         imports = self.package["modules"].get(module, {}).get("imports", {})
         for origin, names in imports.items():
+            resolved = origin.split(".", 1)[1] if "." in origin and origin not in self.package["modules"] else origin
             for name in names:
-                if (origin, name) in self.module_types:
+                if (resolved, name) in self.module_types:
+                    result[name] = self.module_types[resolved, name]
+                elif (origin, name) in self.module_types:
                     result[name] = self.module_types[origin, name]
         for (mod, name), members in self.module_types.items():
             if mod == module:
@@ -232,12 +265,15 @@ class Program:
             name = r.name()
             r.take(":")
             ty = r.typename()
+            if ty == "msg":
+                r.accept(",")
+                continue
             if r.accept("="):
                 start = r.at
                 expression(r, self.types_for(module))
                 default_tokens = r.tokens[start:r.at]
             else:
-                default_src = {"str": '""', "bool": "false", "int": "0", "float": "0.0",
+                default_src = {"str": '""', "Str": '""', "bool": "false", "int": "0", "float": "0.0",
                                "List": "[]", "Object": "{}"}.get(ty, "[]" if ty.startswith("[]") else "null")
                 default_tokens = lex(default_src.encode())
             self.field(module, name, ty, default_tokens)
@@ -258,28 +294,71 @@ class Program:
                 return j
         return None
 
-    def wire_props(self, key, module):
+    @staticmethod
+    def _subst_id(node, replacements):
+        if not isinstance(node, tuple) or not node:
+            return node
+        if node[0] == "id" and node[1] in replacements:
+            return replacements[node[1]]
+        return tuple(
+            [Program._subst_id(x, replacements) for x in v] if isinstance(v, list)
+            else {k: Program._subst_id(val, replacements) for k, val in v.items()} if isinstance(v, dict)
+            else Program._subst_id(v, replacements)
+            for v in node
+        )
+
+    def _find_widget_owners(self, key, include_named=False):
         owners = []
         for (parent, view_name), body in self.views.items():
-            if view_name:
+            if view_name and not include_named:
                 continue
-            for i in range(len(body)):
+            types = self.types_for(parent)
+            # Track enclosing `for <var> in <iter> { ... }` scopes by brace depth.
+            depth = 0
+            loop_scopes = []
+            i = 0
+            while i < len(body):
+                tok = body[i].text
+                if tok == "for" and i + 3 < len(body) and body[i + 2].text == "in":
+                    var_name = body[i + 1].text
+                    r_iter = Reader(body[i + 3:])
+                    iter_expr = expression(r_iter, types)
+                    # Find opening brace of loop body.
+                    j = i + 3 + r_iter.at
+                    while j < len(body) and body[j].text != "{":
+                        j += 1
+                    if j < len(body):
+                        loop_scopes.append((depth + 1, var_name, iter_expr))
+                elif tok == "{":
+                    depth += 1
+                elif tok == "}":
+                    loop_scopes = [s for s in loop_scopes if s[0] < depth]
+                    depth -= 1
                 paren = self._matches_widget_tag(body, i, key)
                 if paren is not None:
-                    owners.append((parent, Reader(Reader(body[paren:]).block("("))))
+                    env = {}
+                    for _, vname, iexpr in loop_scopes:
+                        env[vname] = ("choice",
+                                      ("binary", ">", ("call", ("member", iexpr, "len"), []), ("lit", 0)),
+                                      ("index", iexpr, ("lit", 0)),
+                                      ("lit", ""))
+                    owners.append((parent, Reader(Reader(body[paren:]).block("(")), env))
+                i += 1
+        return owners
+
+    def wire_props(self, key, module):
+        owners = self._find_widget_owners(key, include_named=False)
         if not owners:
-            for (parent, _), body in self.views.items():
-                for i in range(len(body)):
-                    paren = self._matches_widget_tag(body, i, key)
-                    if paren is not None:
-                        owners.append((parent, Reader(Reader(body[paren:]).block("("))))
+            owners = self._find_widget_owners(key, include_named=True)
         check(len(owners) == 1, f"expected one instance of {key}")
-        parent, r = owners[0]
+        parent, r, env = owners[0]
         outputs = self.outputs[module]
         while r.peek():
             name = r.name()
             r.take(":")
             expr = expression(r, self.types_for(parent))
+            if env:
+                expr = self._subst_id(expr, env)
             if name in self.props[module]:
                 self.input_fields[self.name(module, name)] = (parent, expr)
             else:
@@ -287,16 +366,19 @@ class Program:
                 if (expr[0] == "call" and expr[1][0] == "model"
                         and len(expr[2]) == 1 and expr[2][0] in (("id", "$event"), ("id", "$0"))):
                     target = expr[1]
-                check(name.startswith("on") and name[2:] in outputs and target[0] == "model",
+                event_key = name[2:].lstrip("_") if name.startswith("on") else ""
+                check(name.startswith("on") and event_key in outputs and target[0] == "model",
                       f"unknown property on {key}: {name}")
                 fn = self.names[parent, target[1]]
-                check(outputs[name[2:]] == [t for _, t in fn.params], f"wrong event type {name}")
-                outputs[name[2:]] = fn
+                check(len(outputs[event_key]) == len(fn.params)
+                      and all(a == b or b == "Val" for a, (_, b) in zip(outputs[event_key], fn.params)),
+                      f"wrong event type {name}")
+                outputs[event_key] = fn
             r.accept(",")
-        # An optional diagnostic output may have no listener.
+        # Optional widget outputs (e.g. error, retry) may have no listener.
         for event, target in outputs.items():
             if not isinstance(target, Function):
-                check(event == "error", f"unbound event on {key}")
+                check(event in ("error", "retry"), f"unbound event on {key}: {event}")
 
     def wire_callbacks(self):
         for key, module in self.widgets.items():
@@ -427,24 +509,30 @@ class Program:
     def component(self, module, body, is_store=False):
         r = Reader(body)
         blocks = {}
+        uses = []
         while r.peek():
             key = r.name()
             if key == 'view':
                 name = "" if r.peek() == "{" else r.name()
                 self.views[module, name] = r.block()
+            elif key == 'use':
+                uses.append(r.block())
             else:
-                check(key in ('model','on','msg','design','use','bind','computed','timer','routes','style') and key not in blocks,
+                check(key in ('model','on','msg','design','bind','computed','timer','routes','style','watch') and key not in blocks,
                       f"unsupported or duplicate component member {key}")
                 blocks[key] = r.block()
-        if 'use' in blocks:
-            s = Reader(blocks['use'])
+        for use_block in uses:
+            s = Reader(use_block)
             s.take('package')
             s.take(':')
             alias = s.name()
             s.take('from')
-            path = Path(self.package["modules"][module]["path"]).parent / json.loads(s.take())
-            check(path.resolve() == Path(self.package["dependencies"][alias]["root"]),
-                  f"component dependency path mismatch {alias}")
+            path = (Path(self.package["modules"][module]["path"]).parent / json.loads(s.take())).resolve()
+            if alias in self.package["dependencies"]:
+                check(path == Path(self.package["dependencies"][alias]["root"]),
+                      f"component dependency path mismatch {alias}")
+            else:
+                check((path / "package.at").is_file(), f"unknown component dependency {alias}")
         if 'timer' in blocks:
             t = Reader(blocks["timer"])
             while t.peek():
@@ -538,7 +626,7 @@ class Program:
                             check(ty == s.typename(), f"mismatched argument for {name}")
                     else:
                         s.accept(":")
-                        ty = s.typename()
+                        ty = "Val" if s.peek() in (",", ")") else s.typename()
                     args.append((arg, ty))
                     s.accept(",")
             if expected is not None:
@@ -549,6 +637,21 @@ class Program:
             fn = self.add(module, name, args, None, s.block(), True)
             if module not in self.stores:
                 self.messages[fn.name] = expected
+        if 'watch' in blocks:
+            w = Reader(blocks["watch"])
+            entries = []
+            while w.peek():
+                watched = []
+                while True:
+                    w.take(".")
+                    watched.append(w.name())
+                    if not w.accept(","):
+                        break
+                w.take("->")
+                fn = self.add(module, f"__watch_{len(entries)}", [], None, w.block(), False)
+                entries.append((watched, fn))
+                w.accept(",")
+            self.watches[module] = entries
         if declared and module in {m for _, m in self.routes}:
             # A page may retain a declared but unreachable message. It gets
             # no callable ABI entry. View references are checked by Layout.
@@ -642,10 +745,39 @@ class Lower:
         if node[0] == "model" or (node[0] == "id" and node[1] not in self.locals):
             return self.slot(self.p.name(self.module, node[1]))
 
+    @staticmethod
+    def _const_json(node):
+        kind = node[0]
+        if kind == "lit":
+            return True, node[1]
+        if kind == "unary" and node[1] == "-" and node[2][0] == "lit" and isinstance(node[2][1], (int, float)):
+            return True, -node[2][1]
+        if kind == "list":
+            out = []
+            for item in node[1]:
+                ok, val = Lower._const_json(item)
+                if not ok:
+                    return False, None
+                out.append(val)
+            return True, out
+        if kind == "object":
+            out = {}
+            for k, item in node[1].items():
+                ok, val = Lower._const_json(item)
+                if not ok:
+                    return False, None
+                out[k] = val
+            return True, out
+        return False, None
+
     def value(self, node):
         kind = node[0]
         if kind == "lit":
             return self.p.literal(node[1])
+        if kind in ("list", "object"):
+            ok, const_val = self._const_json(node)
+            if ok:
+                return self.p.literal(const_val)
         if kind == "cast":
             cast_op = {"int": 43, "float": 63, "str": 39}.get(node[1])
             check(cast_op is not None, f"unsupported cast {node[1]}")
@@ -735,9 +867,9 @@ class Lower:
             from aace_store_service import local_call
             fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
             return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
-        if ref[0] == "member" and ref[2] == "as" and len(node[2]) == 1 and node[2][0][0] == "id":
+        if ref[0] == "member" and ref[2] in ("as", "to") and len(node[2]) == 1 and node[2][0][0] == "id":
             target_ty = node[2][0][1]
-            cast_op = {"int": 43, "float": 63, "str": 39}.get(target_ty)
+            cast_op = {"int": 43, "float": 63, "str": 39, "Str": 39}.get(target_ty)
             check(cast_op is not None, f"unsupported cast {target_ty}")
             return api(cast_op, self.value(ref[1]))
         args = [self.value(v) for v in node[2]]
@@ -750,6 +882,8 @@ class Lower:
                 module = self.p.resolve_store_call(self.module, owner[1], key)
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
+            elif owner == ("id", "Process") and key == "exit" and len(args) == 1:
+                return api(69, *args)
             elif owner == ("id", "sys"):
                 sys_ops = {
                     "cpu_usage": (0, 0), "cpu_count": (1, 0), "cpu_brand": (2, 0),
@@ -786,12 +920,16 @@ class Lower:
                 if len(args) == 1:
                     return api(56, self.value(owner), args[0])
                 return api(57, self.value(owner), args[0], args[1])
+            elif key == "slice" and len(args) == 1:
+                return api(68, self.value(owner), args[0])
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
-                             "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0),
-                             "parse_float": (52, 0), "split": (55, 1), "slice": (58, 2),
-                             "sub": (58, 2), "replace": (62, 2)}[key]
+                             "to_string": (39, 0), "str": (39, 0), "trim": (42, 0),
+                             "to_int": (43, 0), "parse_float": (52, 0), "to_float": (52, 0),
+                             "split": (55, 1), "slice": (58, 2), "sub": (58, 2),
+                             "replace": (62, 2), "remove": (65, 1), "starts_with": (66, 1),
+                             "ends_with": (67, 1), "pop": (70, 0)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -802,7 +940,7 @@ class Lower:
             else:
                 for origin, imported in imports.items():
                     if key in imported:
-                        module = origin
+                        module = origin.split(".", 1)[1] if "." in origin and origin not in self.p.package["modules"] else origin
         elif ref[0] == "emit":
             event = self.p.outputs[module][key]
             if not isinstance(event, Function):

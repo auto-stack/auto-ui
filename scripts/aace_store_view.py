@@ -75,6 +75,8 @@ class Layout:
             return f'binary({BINARY[op]},&({self.expr(lhs)}),&({self.expr(rhs)})).unwrap()'
         if kind == "unary" and node[1] == "!":
             return f'V::Bool(!{self.test(node[2])})'
+        if kind == "unary" and node[1] == "-":
+            return f'binary(29, &json!(0), &({self.expr(node[2])})).unwrap()'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "len" and not node[2]:
             sequence = self.expr(node[1][1]).removesuffix(".clone()")
             return f'V::from(size(&({sequence})).unwrap())'
@@ -86,6 +88,8 @@ class Layout:
             name = node[1][1]
             imports = self.p.package["modules"][self.module]["imports"]
             owner = next((m for m, names in imports.items() if name in names), self.module)
+            if "." in owner and owner not in self.p.package["modules"]:
+                owner = owner.split(".", 1)[1]
             fn = self.p.names[owner, name]
             check(fn.result and not fn.handler and len(fn.params) == len(node[2]),
                   f"invalid view query {name}")
@@ -115,6 +119,10 @@ class Layout:
         return f'({self.expr(node)}).as_bool().unwrap()'
 
     def action(self, node, input_callback=False):
+        if node[0] == "lambda":
+            sub = Reader(node[1])
+            node = self.read(sub)
+            check(not sub.peek(), f"unsupported lambda action {node}")
         ref, args = (node[1], node[2]) if node[0] == 'call' else (node, [])
         check(ref[0] == "model", f"expected a message {node}")
         name = self.p.name(self.module, ref[1])
@@ -186,7 +194,7 @@ class Layout:
                 name += r.take() + r.name()
             r.take(":")
             check(name not in props or name == "style", f"duplicate attribute {name}")
-            if name == "oninput" and r.peek() == "(" and r.peek(1) == ")":
+            if name in ("oninput", "onclick") and r.peek() == "(" and r.peek(1) == ")":
                 r.block("(")
                 r.take("=>")
                 props[name] = ("lambda", r.block())
@@ -282,13 +290,13 @@ class Layout:
                 lines.append(f'{parent} = {parent}.child({self.node(r)});')
         return "\n".join(lines)
 
-    def inline(self, module, tokens, scope):
+    def inline(self, module, tokens, scope, width="w-full"):
         saved = self.module, self.scope
         self.module, self.scope = module, scope
         self.used.add(module)
         r = Reader(tokens)
         if r.peek() in ("for", "if"):
-            result = self.group(tokens, "col", '"w-full"')
+            result = self.group(tokens, "col", quote(width))
         else:
             result = self.node(r)
             check(not r.peek(), f"multiple view roots in {module}")
@@ -382,9 +390,11 @@ class Layout:
         if kind in self.p.fragments:
             mod, params, tokens = self.p.fragments[kind]
             check({name for name,ty in params} == set(props), f"wrong view arguments {kind}")
+            if r.peek() == "{":
+                check(not r.block(), f"unexpected children of {kind}")
             scope = dict(self.scope)
             scope.update({name:self.expr(v) for name,v in props.items()})
-            return self.inline(mod, tokens, scope)
+            return self.inline(mod, tokens, scope, width="w-auto")
 
         label = None
         if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description')
@@ -480,6 +490,7 @@ class Layout:
                 else:
                     out = self.group(nodes, "row", rstyle)
             elif kind == "table-head":
+                props.pop("aria-sort", None)
                 htext = props.pop("text", label)
                 hstyle = f'&format!("flex-1 {{}}", {style})'
                 if "onclick" in props:
@@ -500,7 +511,16 @@ class Layout:
                     out = f'View::row().style({cstyle}).child(crate::display_text({self.string(ctext)}, {style})).build()'
                 else:
                     out = self.group(nodes, "row", cstyle)
-        elif kind in ('row','col','span','sidebar_provider','sidebar_content','sidebar_group',
+        elif kind == "scroll":
+            orientation = props.pop("orientation", ("lit", "vertical"))
+            axes = {
+                "horizontal": "ScrollAxes::X",
+                "both": "ScrollAxes::BOTH",
+            }.get(orientation[1] if orientation[0] == "lit" else "vertical", "ScrollAxes::Y")
+            inner = self.group(nodes, "col", '"w-full"')
+            out = (f'View::scrollable({inner})'
+                   f'.axes(auto_ui_runtime::ui::scroll::{axes}).style({style}).build()')
+        elif kind in ('row','col','div','span','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
                        sidebar_content="w-full flex-1 overflow-y-auto",
@@ -515,10 +535,14 @@ class Layout:
             container = 'row' if kind in ('row', 'span') else 'col'
             props.pop('key', None)
             props.pop('draggable', None)
-            for drag_ev in ('ondragstart', 'ondragover.prevent', 'ondrop'):
-                if drag_ev in props:
-                    self.action(props.pop(drag_ev))
-            if 'onclick' in props:
+            props.pop('title', None)
+            for ev in list(props):
+                if ev in ('ondragstart', 'ondragover.prevent', 'ondrop') or ev.startswith('onkeydown.'):
+                    self.action(props.pop(ev))
+            if kind == "span" and "text" in props and not nodes:
+                stext = props.pop("text")
+                out = f'View::row().style({style}).child(crate::display_text({self.string(stext)}, {style})).build()'
+            elif 'onclick' in props:
                 action = self.action(props.pop('onclick'))
                 self.button_content += 1
                 content = self.group(nodes, container, '"w-full"')
@@ -747,12 +771,18 @@ class Layout:
                 style = f'&format!("{{}} {{}}",{style}, if {active} {{"bg-accent"}} else {{"bg-transparent"}})'
             disabled = self.test(props.pop("disabled")) if 'disabled' in props else (
                 'true' if action == "AppMsg::__NoAction" else 'false')
+            props.pop('size', None)
+            props.pop('aria-pressed', None)
+            for ev in ('onfocus', 'onblur'):
+                if ev in props:
+                    self.action(props.pop(ev))
             label = label or props.pop("text",props.pop("title",("lit","")))
+            props.pop("title", None)
             keyboard = 'None'
             focus = props.pop('id', None)
             bindings = []
             for key in list(props):
-                if key.startswith("onkeydown.") and key.endswith(".self.prevent"):
+                if key.startswith("onkeydown.") and key.endswith(".prevent"):
                     bindings.append(f'({quote(key.split(".")[1])}.into(), {self.action(props.pop(key))})')
             if focus:
                 keyboard = ('Some(auto_ui_runtime::ui::view::ButtonKeyboard {'
@@ -793,7 +823,8 @@ class Layout:
                         changed = True
         expected_widgets = {m for m in p.widgets.values()
                             if m in referenced_mods or p.package["modules"][m].get("dependency")}
-        check(self.used == expected_widgets, "unresolved Store widget ownership")
+        used_widgets = self.used - {m for m, _, _ in p.fragments.values()}
+        check(used_widgets == expected_widgets, "unresolved Store widget ownership")
         design = Reader(p.design[p.entry])
         for token in ("theme",":","."):
             design.take(token)

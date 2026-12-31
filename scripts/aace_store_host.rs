@@ -75,6 +75,16 @@ fn binary(op: i32, a: &V, b: &V) -> Option<V> {
             return Some(V::Bool(a != b));
         }
         28 if a.is_string() || b.is_string() => return Some(V::String(text(a) + &text(b))),
+        24..=27 if a.is_string() && b.is_string() => {
+            let (x, y) = (a.as_str()?, b.as_str()?);
+            return Some(V::Bool(match op {
+                24 => x < y,
+                25 => x > y,
+                26 => x <= y,
+                27 => x >= y,
+                _ => unreachable!(),
+            }));
+        }
         _ => {}
     }
     if let (Some(x), Some(y)) = (integer(a), integer(b)) {
@@ -397,6 +407,27 @@ impl Arena {
             64 => {
                 let arg = if y != 0 { self.get(y) } else { None };
                 sys_op(x, arg)?
+            }
+            65 => {
+                let idx = usize::try_from(integer(self.get(y)?)?).ok()?;
+                let arr = self.items.get_mut(x as usize)?.as_array_mut()?;
+                if idx >= arr.len() { return None; }
+                arr.remove(idx)
+            }
+            66 => V::Bool(self.get(x)?.as_str()?.starts_with(self.get(y)?.as_str()?)),
+            67 => V::Bool(self.get(x)?.as_str()?.ends_with(self.get(y)?.as_str()?)),
+            68 => {
+                let s = self.get(x)?.as_str()?;
+                let start = usize::try_from(integer(self.get(y)?)?).ok()?;
+                V::String(s.chars().skip(start).collect())
+            }
+            69 => {
+                let code = integer(self.get(x)?).unwrap_or(0);
+                std::process::exit(code);
+            }
+            70 => {
+                let arr = self.items.get_mut(x as usize)?.as_array_mut()?;
+                arr.pop().unwrap_or(V::Null)
             }
             _ => return None,
         };

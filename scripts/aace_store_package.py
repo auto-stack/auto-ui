@@ -285,6 +285,22 @@ def resolve_store(root, entry):
             key = ("back." if side == 'back' else '') + path.stem
             check(re.fullmatch(r"\w+", path.stem), f"invalid module {path}")
             modules[key] = _module(path, side == "back")
+    # Resolve sibling subdirectories under src/front (e.g. components/) referenced by imports.
+    front_dir = root / "src/front"
+    subdir_files = {}
+    for sub in sorted(front_dir.iterdir()):
+        if sub.is_dir() and sub.name != "pages":
+            for child in sorted(sub.glob("*.at")):
+                if child.name not in ("pac.at", "package.at"):
+                    subdir_files[f"{sub.name}.{child.stem}"] = child
+    changed_sub = True
+    while changed_sub:
+        changed_sub = False
+        for mod in list(modules.values()):
+            for target in mod["imports"]:
+                if target in subdir_files and target not in modules:
+                    modules[target] = _module(subdir_files[target])
+                    changed_sub = True
     check(entry.stem in modules, "missing Store entry")
     routes = modules[entry.stem]["routes"]
     pages = root / "src/front/pages"
@@ -297,50 +313,63 @@ def resolve_store(root, entry):
         check(not module["routes"], f"nested routes not supported: {key}")
         modules[key] = module
     # Local widget packages expose the root widget (single-widget package) or
-    # whichever widgets from the library are referenced in the app's views.
-    used_kebab, used_ident = set(), set()
-    for mod_key, mod_info in modules.items():
-        if mod_key.startswith("back."):
-            continue
-        mod_tokens = lex(Path(mod_info["path"]).read_bytes())
-        used_ident.update(t.text for t in mod_tokens)
-        i = 0
-        while i < len(mod_tokens) - 2:
-            if mod_tokens[i + 1].text == "-":
-                parts = [mod_tokens[i].text]
-                j = i + 1
-                while j + 1 < len(mod_tokens) and mod_tokens[j].text == "-":
-                    parts.append(mod_tokens[j + 1].text)
-                    used_kebab.add("_".join(parts))
-                    j += 2
-                i = j
-            else:
-                i += 1
-    for alias, dep in deps.items():
-        if not (Path(dep["root"]) / "package.at").is_file():
-            continue
-        available = dep["modules"]
-        # Compile the package entry (or referenced widgets in a multi-widget
-        # package) and their helper closure. Unused widgets remain fingerprinted.
-        if alias in available:
-            pending = [alias]
-        else:
-            pending = [stem for stem in available
-                       if stem in used_kebab or stem in used_ident
-                       or "".join(w.capitalize() for w in stem.split("_")) in used_ident]
-            check(bool(pending), f"no referenced widgets in dependency {alias}")
-        seen = set()
-        while pending:
-            key = pending.pop()
-            if key in seen:
+    # whichever widgets from the library are referenced in the app's or
+    # dependency widgets' views (fixpoint for transitive widget packages).
+    def _scan_refs(mod_infos):
+        kebab, ident = set(), set()
+        for mod_key, mod_info in mod_infos.items():
+            if mod_key.startswith("back."):
                 continue
-            seen.add(key)
-            check(key not in modules, f"ambiguous widget dependency {key}")
-            widget = _module(Path(available[key]["path"]))
-            check(widget["sha256"] == available[key]["sha256"], f"dependency changed: {key}")
-            widget["dependency"] = alias
-            modules[key] = widget
-            pending.extend(name for name in widget["imports"] if name in available)
+            mod_tokens = lex(Path(mod_info["path"]).read_bytes())
+            ident.update(t.text for t in mod_tokens)
+            i = 0
+            while i < len(mod_tokens) - 2:
+                if mod_tokens[i + 1].text == "-":
+                    parts = [mod_tokens[i].text]
+                    j = i + 1
+                    while j + 1 < len(mod_tokens) and mod_tokens[j].text == "-":
+                        parts.append(mod_tokens[j + 1].text)
+                        kebab.add("_".join(parts))
+                        j += 2
+                    i = j
+                else:
+                    i += 1
+        return kebab, ident
+
+    resolved_deps = set()
+    changed_deps = True
+    while changed_deps:
+        changed_deps = False
+        used_kebab, used_ident = _scan_refs(modules)
+        for alias, dep in deps.items():
+            if alias in resolved_deps or not (Path(dep["root"]) / "package.at").is_file():
+                continue
+            available = dep["modules"]
+            if alias in available:
+                pending = [alias]
+            else:
+                pending = [stem for stem in available
+                           if stem in used_kebab or stem in used_ident
+                           or "".join(w.capitalize() for w in stem.split("_")) in used_ident]
+            if not pending:
+                continue
+            resolved_deps.add(alias)
+            changed_deps = True
+            seen = set()
+            while pending:
+                key = pending.pop()
+                if key in seen:
+                    continue
+                seen.add(key)
+                check(key not in modules, f"ambiguous widget dependency {key}")
+                widget = _module(Path(available[key]["path"]))
+                check(widget["sha256"] == available[key]["sha256"], f"dependency changed: {key}")
+                widget["dependency"] = alias
+                modules[key] = widget
+                pending.extend(name for name in widget["imports"] if name in available)
+    for alias, dep in deps.items():
+        if (Path(dep["root"]) / "package.at").is_file():
+            check(alias in resolved_deps, f"no referenced widgets in dependency {alias}")
     stores = [k for k, m in modules.items() if any(d["kind"] == "store" for d in m["declarations"])]
     has_widget_pkg = any((Path(dep["root"]) / "package.at").is_file() for dep in deps.values())
     check((len(stores) >= 1 or has_widget_pkg) and entry.stem in modules,
@@ -359,7 +388,15 @@ def resolve_store(root, entry):
                 origin = modules[target]
             else:
                 alias, _, child = target.partition('.')
-                origin = deps.get(alias, {}).get("modules", {}).get(child)
+                if child in modules and modules[child].get("dependency") == alias:
+                    origin = modules[child]
+                else:
+                    origin = deps.get(alias, {}).get("modules", {}).get(child)
+                    if origin is not None and "exports" not in origin:
+                        parsed = _module(Path(origin["path"]))
+                        parsed["dependency"] = alias
+                        modules[child] = parsed
+                        origin = parsed
             check(origin is not None, f"{key}: unknown module {target}")
             available = set(origin.get("exports", []))
             sibling = (target in modules and "." not in target and not key.startswith("back.")

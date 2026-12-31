@@ -490,6 +490,76 @@ class SysMonitorWindow(TimerWindow):
     tick = "Tick"
 
 
+class DatabaseWindow(TimerWindow):
+    tick = "data_table_view_Tick"
+
+
+def database(ui):
+    ui.verify("Init", activeTab="data", activeTable="customers", filteredCount=15,
+              page=1, pageSize=10, showingText="Showing 1 - 10 of 15 rows")
+    check(len(ui.last["activeRows"]) == 10 and len(ui.last["data_table_view_display_rows"]) == 10,
+          "expected 10 initial customer rows")
+    ui.capture("customers-p1", "Database Studio", "Alfreds Futterkiste", "第 1 / 2 页")
+    # Pagination via PaginationControl -> DataTableView -> App.PageChanged.
+    binding = ui.last["data_table_view_binding"]
+    press(ui, r"^下一页$", "pagination_control_Next", binding, page=2,
+          showingText="Showing 11 - 15 of 15 rows")
+    check(len(ui.last["activeRows"]) == 5, "expected 5 rows on page 2")
+    binding = ui.last["data_table_view_binding"]
+    press(ui, r"^上一页$", "pagination_control_Prev", binding, page=1,
+          showingText="Showing 1 - 10 of 15 rows")
+    # Sort column via DataTableView header button.
+    binding = ui.last["data_table_view_binding"]
+    press(ui, r"^Company Name", "data_table_view_Sort", [binding, "col1"], sortCol="col1", sortDir="asc")
+    binding = ui.last["data_table_view_binding"]
+    press(ui, r"^Company Name", "data_table_view_Sort", [binding, "col1"], sortCol="col1", sortDir="desc")
+    check(ui.last["activeRows"][0]["col1"] == "Comércio Mineiro",
+          f"wrong desc sort first row: {ui.last['activeRows'][0]}")
+    binding = ui.last["data_table_view_binding"]
+    press(ui, r"^ID", "data_table_view_Sort", [binding, "id"], sortCol="id", sortDir="asc")
+    # Search filter.
+    ui.type("Filter records in customers...", "Berlin", "SearchChanged", "searchKw")
+    check(ui.last["filteredCount"] == 1 and ui.last["activeRows"][0]["col1"] == "Alfreds Futterkiste",
+          "search filter failed")
+    ui.type("Filter records in customers...", "", "SearchChanged", "searchKw")
+    check(ui.last["filteredCount"] == 15, "clearing search did not restore 15 rows")
+    # Select row 1 & open record.
+    binding = ui.last["data_table_view_binding"]
+    press(ui, r"^1$", "data_table_view_Select", [binding, "1"], selectedId="1", selectedOnPage=True)
+    ui.button("Open selected record", "OpenRecord", ["1", ui.last["browseRevision"]])
+    check("Alfreds Futterkiste" in ui.last["openedRecord"], f"bad openedRecord: {ui.last['openedRecord']!r}")
+    # Transaction staging -> Rollback -> Add -> Commit -> Reset DB.
+    ui.button("+ Add Row", "ToggleNewRowModal", showNewRowModal=True)
+    ui.type("Company / Name", "Spark Corp", "InputNameChanged", "newName")
+    ui.type("Contact / Category", "ZPM", "InputContactChanged", "newContact")
+    ui.type("City / Stock", "Shanghai", "InputCityChanged", "newCity")
+    ui.type("Country / Price", "China", "InputCountryChanged", "newCountry")
+    ui.button("Save Record", "SaveNewRow", dirtyCount=1, filteredCount=16, showNewRowModal=False)
+    ui.button("↺ Rollback", "RollbackTx", dirtyCount=0, filteredCount=15)
+    ui.button("+ Add Row", "ToggleNewRowModal", showNewRowModal=True)
+    ui.type("Company / Name", "Spark Corp", "InputNameChanged", "newName")
+    ui.button("Save Record", "SaveNewRow", dirtyCount=1, filteredCount=16)
+    ui.button("✓ Commit", "CommitTx", dirtyCount=0, filteredCount=16)
+    check("COMMITTED" in ui.last["txStatusMsg"], "commit message missing")
+    ui.button("↺ Reset DB", "ResetDb", dirtyCount=0, filteredCount=15)
+    # TreeView switch to products table.
+    press(ui, r"^products ", "tree_view_WantSelect", "t/products", activeTable="products", filteredCount=12)
+    ui.capture("products", "Chai Tea", "Showing 1 - 10 of 12 rows")
+    # Schema tab.
+    ui.button("Schema", "SelectTab", "schema", activeTab="schema")
+    check("CREATE TABLE products" in ui.last["schemaDdl"] and len(ui.last["schemaColumns"]) == 6,
+          "schema metadata mismatch")
+    ui.capture("schema", "Column Definitions", "CREATE TABLE products")
+    # SQL Console tab: preset success + preset error.
+    ui.button("SQL", "SelectTab", "console", activeTab="console")
+    ui.button("High-Value Products", "PresetSqlProducts")
+    ui.button("▶ Run SQL (Ctrl+Enter)", "RunSql", sqlStatus="success", sqlResultCount=12)
+    ui.button("Error Syntax Test", "PresetSqlError")
+    ui.button("▶ Run SQL (Ctrl+Enter)", "RunSql", sqlStatus="error", sqlResultCount=0)
+    check("no such table" in ui.last["sqlErrorMsg"], "missing SQL error message")
+    ui.capture("sql-error", "SQL Execution Error", "no such table")
+
+
 def sys_monitor(ui):
     ui.verify("Init", running="true", speedDiv=4, sys_store_backend_ok="true",
               sys_store_active_tab="processes", sys_store_perf_tab="cpu")
@@ -617,9 +687,9 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
-         "022": kanban, "023": realworld, "024": charts, "025": sys_monitor}
+         "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
-           "024": ChartsWindow, "025": SysMonitorWindow}
+           "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow}
 
 
 def main():
