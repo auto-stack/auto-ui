@@ -1,7 +1,7 @@
 ---
 roadmap_id: AACE-U1
 plan_id: PLAN-299
-status: reviewed
+status: archived
 feature_name: aace-u1-pure-auto-aav-engine-and-theme-resolution
 author: [Antigravity]
 created_at: 2026-12-31
@@ -13,13 +13,13 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-ui/runtime, auto-ui/tools]
-current_step: 3
+current_step: 4
 total_steps: 4
 ---
 
 # PLAN-299（AACE-U1）· 纯 Auto AACE AAV 组件执行引擎、主题包解析与双轨收口
 
-> 架构依据：[AutoOS Design 17](../../../../auto-os/docs/design/17-aace-desktop-parity.md) · [AACE 桌面齐平路线图 §4](../../../../auto-os/docs/roadmaps/autoos-aace-desktop-parity.md) · [AutoUI M3 接入设计 §10](../design/autoui/m3-linux-runtime-and-delivery.md#aace-desktop-parity) · [OS PLAN-157 阶段 1 复审](../../../../auto-os/docs/reviews/plan-157-phase1.md)
+> 架构依据：[AutoOS Design 17](../../../../../auto-os/docs/design/17-aace-desktop-parity.md) · [AACE 桌面齐平路线图 §4](../../../../../auto-os/docs/roadmaps/autoos-aace-desktop-parity.md) · [AutoUI M3 接入设计 §10](../../design/autoui/m3-linux-runtime-and-delivery.md#aace-desktop-parity) · [OS PLAN-157 阶段 1 复审](../../../../../auto-os/docs/reviews/plan-157-phase1.md)
 
 ---
 
@@ -83,7 +83,7 @@ total_steps: 4
 - [x] **T-01**：实现 `crates/auto-ui-runtime/src/ui/aace_aav_engine.rs`（`AaceAavEngine` 编译、HIR 映射、纯 Auto `aav age-dispatch` 执行与零泄漏校验）及单元测试。
 - [x] **T-02**：在 `ace_node_desktop.rs` 接入 `BridgeEngine::AaceAav`，在 `auto-ui-tools/src/run_vm.rs` 实现 `discover_aace_theme_package`、修复空父目录边界、并将 `AUTO_UI_IMPL=auto && AUTO_UI_ENGINE=ace` 接线至 `AaceAavEngine`。
 - [x] **T-03**：在 debug profile 下编译并实测全部单测与冻结 `m8.aace-sdk/1` 端到端 Counter 用例，记录逐例耗时（均 `<=10.000s`）。
-- [ ] **T-04**：独立复审（`auto-plan:review`）与合入归档（`auto-plan:merge`），并同步更新 `auto-os` 路线图状态。
+- [x] **T-04**：独立复审（`auto-plan:review`）与合入归档（`auto-plan:merge`），并同步更新 `auto-os` 路线图状态。
 
 ---
 
@@ -93,7 +93,8 @@ total_steps: 4
 |---|---|---|---|---|---|
 | 2026-12-31 | `new` | `PLAN-299 r1` | `pass` | `work` | 基于 `auto-ui@5a84e46b` 与 `OS PLAN-157` 阶段 1 复审结论立项，`.next-id` 推进至 `300`。 |
 | 2026-12-31 | `work` | `PLAN-299 r1` | `pass` (`execution_done`) | `review`（独立终审） | 专树 `/home/zpm/autostack/.wt/ui-299/auto-ui`（`plan-299-dev`，基线 `5a84e46b`），只读依赖 `auto-lang@8fa5460e5f`、冻结 SDK `plan-artifacts/plan-1526/sdk-v1`（`d44380cd6153ec87...`）。`T-01`～`T-03` 全部完成，8 项单测与冻结 M8.5 SDK 实跑用例全绿（最慢 `3.93s` 墙钟 / `3.52s` 用例耗时，远低于 `10s` 红线）。 |
-| 2026-12-31 | `review (final)` | `PLAN-299 r1` | `final pass` (`reviewed`) | `merge` | 独立终审绑定实现提交 `fdfd038bc741a72ba809af5c5269d105333fa425`（基线 `5a84e46b`，冻结 SDK `d44380cd6153ec87...`）。`AC-01`～`AC-04` 全部实证通过：4 个新增 `plan299_*` 用例 `0.007s`～`2.527s`（均 `<=10.000s`），无 SDK 干净跳过，4 个 `plan157_*` 与 12 个默认 `rust` 轨用例全绿，零 symlink / 零 `specs.json` 写入 / 零 RACE 调用。详见 [独立终审记录](../reviews/plan-299.md)。 |
+| 2026-12-31 | `review (final)` | `PLAN-299 r1` | `final pass` (`reviewed`) | `merge` | 独立终审绑定实现提交 `fdfd038bc741a72ba809af5c5269d105333fa425`（基线 `5a84e46b`，冻结 SDK `d44380cd6153ec87...`）。`AC-01`～`AC-04` 全部实证通过：4 个新增 `plan299_*` 用例 `0.007s`～`2.527s`（均 `<=10.000s`），无 SDK 干净跳过，4 个 `plan157_*` 与 12 个默认 `rust` 轨用例全绿，零 symlink / 零 `specs.json` 写入 / 零 RACE 调用。详见 [独立终审记录](../../reviews/plan-299.md)。 |
+| 2026-12-31 | `merge` | `PLAN-299 r1` | `pass`（`archived`） | 清理 `.wt/ui-299` 并同步 `auto-os` 路线图 | 交付报告 [plan-299.md](../../reports/plan-299.md)、更新 M3 设计 §10、移入 `docs/plans/archive/` 并快进推送至 `auto-ui/master`；受保护清理专树 `.wt/ui-299`。 |
 
 ### 本阶段实测记录（2026-12-31，debug/test profile）
 
