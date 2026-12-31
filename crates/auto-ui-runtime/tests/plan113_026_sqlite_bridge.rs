@@ -8,7 +8,7 @@
 //!     桥不崩、后续事务可续（失败恢复）；
 //!   - SaveNewRow 真实 INSERT（首个 staging 写 BEGIN）→ CommitTx COMMIT；
 //!     第二个 SaveNewRow → RollbackTx ROLLBACK；
-//!   - 独立 rusqlite 连接（同受检 a2r-std 库新连接）核对：commit 后新增行
+//!   - 独立 rusqlite 连接（同受检 auto-native-std 库新连接）核对：commit 后新增行
 //!     可见、rollback 的行不存在、customers=16（15 种子 + 1 已提交）；
 //!   - 窗口进程退出后临时库文件可删除 = 连接释放。
 //!
@@ -164,9 +164,9 @@ fn p113_026_sqlite_host_bridge_realdb() {
     assert_eq!(rollbacks.len(), 1);
     assert_eq!(rollbacks[0]["detail"]["ok"], true);
 
-    // --- 独立连接核对（同受检 a2r-std 库，新连接开同一文件） ---
-    let check = a2r_std::sqlite::open(db.to_string_lossy().as_ref());
-    a2r_std::sqlite::clear_error();
+    // --- 独立连接核对（同受检 auto-native-std 库，新连接开同一文件） ---
+    let check = auto_native_std::sqlite::open(db.to_string_lossy().as_ref());
+    auto_native_std::sqlite::clear_error();
     let count = check.query("SELECT COUNT(*) FROM customers");
     assert_eq!(count[0][0], "16", "15 种子 + 1 已提交: {count:?}");
     let committed = check.query(
@@ -181,7 +181,7 @@ fn p113_026_sqlite_host_bridge_realdb() {
         "SELECT COUNT(*) FROM customers WHERE company_name = 'Rollback Co'",
     );
     assert_eq!(rolled_back[0][0], "0", "rollback 的行不存在");
-    assert_eq!(a2r_std::sqlite::last_error(), "");
+    assert_eq!(auto_native_std::sqlite::last_error(), "");
 
     // 其余两表种子仍在（回滚未污染）。
     assert_eq!(check.query("SELECT COUNT(*) FROM products")[0][0], "12");

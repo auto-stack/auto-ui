@@ -8198,7 +8198,7 @@ fn collect_local_elems(
                         let variant = self.extract_variant_name(&handler.handler);
                         let msg_name = self.current_msg_name();
                         let message = if !handler.params.is_empty() {
-                            self.handler_to_rust_direct_msg(&handler.handler, &handler.params)
+                            self.handler_to_rust_direct_msg(&handler.handler, &handler.params, handler.src)
                         } else if let Some(args) = self.variant_default_args(&variant) {
                             format!("{msg_name}::{variant}({args})")
                         } else {
