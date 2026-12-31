@@ -72,6 +72,12 @@ class StoreIndex(unittest.TestCase):
         self.assertIn("transport_controls", index["modules"])
         self.assertEqual(index["store"]["module"], "player_store")
 
+    def test_blog_viewer_resolves_root_store_and_routes(self):
+        index = self.package("021-blog-viewer")
+        self.assertEqual(index["routes"], {"/": "pages.home", "/post/:id": "pages.detail", "/new": "pages.editor"})
+        self.assertEqual(index["store"]["module"], "blog_store")
+        self.assertIn("store", index["modules"]["app"]["imports"])
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

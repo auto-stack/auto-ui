@@ -300,6 +300,11 @@ impl Arena {
             }
             53 => return integer(self.get(x)?),
             54 => scan_local_media(),
+            55 => {
+                let s = self.get(x)?.as_str()?;
+                let sep = self.get(y)?.as_str()?;
+                V::Array(s.split(sep).map(|p| V::String(p.to_owned())).collect())
+            }
             _ => return None,
         };
         Some(self.put(value))

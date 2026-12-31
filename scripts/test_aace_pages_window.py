@@ -282,6 +282,62 @@ def music_missing_root(ui):
     ui.capture("missing", "音乐目录不存在")
 
 
+def blog(ui):
+    ui.verify("Init", blog_store_loading=False, blog_store_category="All")
+    check(len(ui.last["blog_store_articles"]) == 6, "expected 6 seeded articles")
+    ui.capture("home", "Stories & Ideas", "Getting Started with Rust")
+    ui.button("Rust", "pages_home_TagChanged", "Rust", blog_store_category="Rust")
+    check(all(a["category"] == "Rust" for a in ui.last["blog_store_articles"])
+          and len(ui.last["blog_store_articles"]) == 2, "wrong Rust filter")
+    ui.button("All", "pages_home_TagChanged", "All", blog_store_category="All")
+    press(ui, "Getting Started with Rust", "pages_home_OpenPost", 6,
+          pages_detail_post_id=6, pages_detail_loaded=True)
+    check(len(ui.last["pages_detail_paragraphs"]) == 3, "expected 3 split paragraphs")
+    ui.capture("detail", "Getting Started with Rust", "12 claps")
+    press(ui, r"12 claps", "pages_detail_Clap")
+    check(ui.last["pages_detail_article"]["claps"] == 13, "clap did not increment")
+    press(ui, r"13 claps", "pages_detail_Clap")
+    check(ui.last["pages_detail_article"]["claps"] == 12, "clap did not toggle off")
+    press(ui, r"12 claps", "pages_detail_Clap")
+    check(ui.last["pages_detail_article"]["claps"] == 13, "clap did not re-increment")
+    ui.button("← Back to Stories", "pages_detail_Back")
+    ui.button("Write", "WritePost")
+    # Failed submit keeps draft intact and displays validation error.
+    ui.button("Publish", "pages_editor_PublishClicked", pages_editor_show_error=True,
+              pages_editor_error_message="Title cannot be empty")
+    ui.type("Title of your story...", "Spark ARM64 Blog", "pages_editor_Input_title", "pages_editor_title")
+    check(ui.last["pages_editor_show_error"] is False, "title error not cleared")
+    ui.button("Publish", "pages_editor_PublishClicked", pages_editor_show_error=True,
+              pages_editor_error_message="Content cannot be empty", pages_editor_title="Spark ARM64 Blog")
+    ui.button("AutoUI", "pages_editor_SelectCategory", "AutoUI", pages_editor_category="AutoUI")
+    ui.type("Your name (e.g. Jane Doe)", "ZPM", "pages_editor_Input_author", "pages_editor_author")
+    ui.type("Brief subtitle or lead summary...", "Three-path check",
+            "pages_editor_Input_summary", "pages_editor_summary")
+    body_el, _ = ui.inputs()["Write your story here... Separate paragraphs with blank lines."]
+    body_text = "First paragraph.\n\nSecond paragraph."
+    ui.call("action", element_id=body_el, action="type_text", value=body_text)
+    ui.verify("pages_editor_Input_body", body_text, pages_editor_body=body_text)
+    ui.button("Publish", "pages_editor_PublishClicked")
+    check(len(ui.last["blog_store_articles"]) == 7
+          and ui.last["blog_store_articles"][0]["title"] == "Spark ARM64 Blog", "missing published post")
+    ui.capture("published", "Spark ARM64 Blog", "7 articles")
+    press(ui, "High Performance WASI", "pages_home_OpenPost", 1, pages_detail_post_id=1)
+    ui.button("🗑️ Delete", "pages_detail_AskDelete", pages_detail_show_delete_confirm=True)
+    ui.button("Cancel", "pages_detail_CancelDelete", pages_detail_show_delete_confirm=False)
+    ui.button("🗑️ Delete", "pages_detail_AskDelete", pages_detail_show_delete_confirm=True)
+    ui.button("Yes, Delete", "pages_detail_ConfirmDelete")
+    check(len(ui.last["blog_store_articles"]) == 6
+          and all(a["id"] != 1 for a in ui.last["blog_store_articles"]), "deleted post still present")
+
+
+def blog_reopened(ui):
+    ui.verify("Init", blog_store_loading=False)
+    by_id = {a["id"]: a for a in ui.last["blog_store_articles"]}
+    check(7 in by_id and by_id[7]["title"] == "Spark ARM64 Blog" and 1 not in by_id
+          and by_id[6]["claps"] == 13, "blog persistence mismatch")
+    ui.capture("restored", "Spark ARM64 Blog")
+
+
 def chat_reopened(ui):
     ui.verify("Init", chat_store_loading=False)
     sent, reply = ui.last["chat_store_messages"][-2:]
@@ -306,9 +362,10 @@ def video_reopened(ui):
     check(movie["views"] == 856001 and movie["likes"] == 42001, "lost view or like")
 
 
-RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened, "020": music_missing_root}
+RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
+           "020": music_missing_root, "021": blog_reopened}
 
-DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music}
+DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow}
 
 

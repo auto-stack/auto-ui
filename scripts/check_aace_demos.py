@@ -198,7 +198,7 @@ def collect(root, out, number, package):
         restored = events(desk / "reopened", again["pid"], view)
         key = {"012": "alarm1", "013": "todo_store_todos", "015": "notes_store_notes",
                "017": "chat_store_messages", "018": "book_store_books", "019": "video_store_videos",
-               "020": "player_store_status_text"}[number]
+               "020": "player_store_status_text", "021": "blog_store_articles"}[number]
         same["restored"] = restored[0]["state"][key]
     if number == "015":
         frame = read(desk / "saved-client.json")

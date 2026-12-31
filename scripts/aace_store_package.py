@@ -311,7 +311,7 @@ def resolve_store(root, entry):
             if target == 'themes.themes':
                 theme_names.extend(names)
                 continue
-            if target == "store" and key.startswith("pages."):
+            if target == "store" and not key.startswith("back."):
                 origin = modules[stores[0]]
             elif target in modules:
                 origin = modules[target]

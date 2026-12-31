@@ -314,7 +314,7 @@ class Program:
         """Bind an input value before executing its original zero-arg callback."""
         for (module, _), tokens in self.views.items():
             for i, t in enumerate(tokens[:-1]):
-                if t.text != "input" or tokens[i+1].text != "{":
+                if t.text not in ("input", "textarea") or tokens[i+1].text != "{":
                     continue
                 props = Reader(tokens[i+1:]).block()
                 indices = {p.text:j + 2 for j,p in enumerate(props[:-2])
@@ -663,7 +663,7 @@ class Lower:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
                              "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0),
-                             "parse_float": (52, 0)}[key]
+                             "parse_float": (52, 0), "split": (55, 1)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
