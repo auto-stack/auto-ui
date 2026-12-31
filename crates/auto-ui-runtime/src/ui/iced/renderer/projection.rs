@@ -47,6 +47,72 @@ impl Drop for SelectionScopeGuard {
     }
 }
 
+// Selectable and plain text need the same background, padding and height.
+fn wrap_text_box<M: Clone + Debug + 'static>(
+    text_widget: iced::Element<'static, M>,
+    iced_style: &IcedStyle,
+) -> iced::Element<'static, M> {
+    // PLAN-619 R4: `height`（如 sidebar_group_label 契约的
+    // `h-8`）此前在这一臂被整条忽略——Text 直接进 iced，盒子
+    // 高度只剩行盒，分组标签比 Vue 矮 16px 并连带整个列表上移。
+    // `items-center` 同步折成盒内纵向居中（CSS `display:flex;
+    // align-items:center` 的行内等价）。
+    let box_height = iced_style.height.as_ref().map(iced_length).or_else(|| {
+        iced_style
+            .min_height
+            .filter(|mh| *mh < 9999.0)
+            .map(iced::Length::Fixed)
+    });
+    let has_box_style = iced_style.background_color.is_some()
+        || iced_style.border
+        || iced_style.has_border_radius()
+        || iced_style.border_width.map_or(false, |w| w > 0.0)
+        || iced_style.padding.is_some()
+        || iced_style.padding_x.is_some()
+        || iced_style.padding_y.is_some()
+        || iced_style.padding_top.is_some()
+        || iced_style.padding_bottom.is_some()
+        || iced_style.padding_left.is_some()
+        || iced_style.padding_right.is_some()
+        || iced_style.max_width.is_some()
+        || iced_style.max_height.is_some()
+        // PLAN-077: max-w-[N%] 同样要求盒承载（百分比收窄由
+        // 下方 MaxWidthPct 委托 widget 完成）。
+        || iced_style.max_width_pct.is_some()
+        || box_height.is_some()
+        || iced_style.shadow;
+
+    if has_box_style {
+        let pad = iced_padding_from_is(iced_style, 0);
+        let cs = build_container_style(iced_style);
+        let mut cont = iced::widget::container(text_widget)
+            .padding(pad)
+            .style(move |_| cs);
+        if let Some(mw) = iced_style.max_width {
+            cont = cont.max_width(mw);
+        }
+        if let Some(mh) = iced_style.max_height {
+            cont = cont.max_height(mh);
+        }
+        if let Some(h) = box_height {
+            cont = cont.height(h);
+            if matches!(
+                iced_style.align_items,
+                Some(crate::ui::style_iced_adapter::IcedAlign::Center)
+            ) {
+                cont = cont.align_y(iced::alignment::Vertical::Center);
+            }
+        }
+        let el: iced::Element<'static, M> = cont.into();
+        match iced_style.max_width_pct {
+            Some(pct) => crate::ui::iced::max_width::MaxWidthPct::new(el, pct / 100.0).into(),
+            None => el,
+        }
+    } else {
+        text_widget
+    }
+}
+
 fn current_selection_instance_id() -> Option<u64> {
     SELECTION_INSTANCE_SCOPE.with(|slot| slot.get())
 }
@@ -1029,7 +1095,8 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
 
                     let el: iced::Element<'static, M> = st.into();
                     if let Some(ref s) = style {
-                        wrap_with_margin(el, &IcedStyle::from_style(s))
+                        let iced_style = IcedStyle::from_style(s);
+                        wrap_with_margin(wrap_text_box(el, &iced_style), &iced_style)
                     } else {
                         el
                     }
@@ -1125,69 +1192,7 @@ impl<M: Clone + Debug + 'static> IntoIcedElement<M> for AbstractView<M> {
                             .into()
                     } else if let Some(ref s) = style {
                         let iced_style = IcedStyle::from_style(s);
-                        // PLAN-619 R4: `height`（如 sidebar_group_label 契约的
-                        // `h-8`）此前在这一臂被整条忽略——Text 直接进 iced，盒子
-                        // 高度只剩行盒，分组标签比 Vue 矮 16px 并连带整个列表上移。
-                        // `items-center` 同步折成盒内纵向居中（CSS `display:flex;
-                        // align-items:center` 的行内等价）。
-                        let box_height =
-                            iced_style.height.as_ref().map(iced_length).or_else(|| {
-                                iced_style
-                                    .min_height
-                                    .filter(|mh| *mh < 9999.0)
-                                    .map(iced::Length::Fixed)
-                            });
-                        let has_box_style = iced_style.background_color.is_some()
-                        || iced_style.border
-                        || iced_style.has_border_radius()
-                        || iced_style.border_width.map_or(false, |w| w > 0.0)
-                        || iced_style.padding.is_some()
-                        || iced_style.padding_x.is_some()
-                        || iced_style.padding_y.is_some()
-                        || iced_style.padding_top.is_some()
-                        || iced_style.padding_bottom.is_some()
-                        || iced_style.padding_left.is_some()
-                        || iced_style.padding_right.is_some()
-                        || iced_style.max_width.is_some()
-                        || iced_style.max_height.is_some()
-                        // PLAN-077: max-w-[N%] 同样要求盒承载（百分比收窄由
-                        // 下方 MaxWidthPct 委托 widget 完成）。
-                        || iced_style.max_width_pct.is_some()
-                        || box_height.is_some()
-                        || iced_style.shadow;
-
-                        if has_box_style {
-                            let pad = iced_padding_from_is(&iced_style, 0);
-                            let cs = build_container_style(&iced_style);
-                            let mut cont = iced::widget::container(text_widget)
-                                .padding(pad)
-                                .style(move |_| cs);
-                            if let Some(mw) = iced_style.max_width {
-                                cont = cont.max_width(mw);
-                            }
-                            if let Some(mh) = iced_style.max_height {
-                                cont = cont.max_height(mh);
-                            }
-                            if let Some(h) = box_height {
-                                cont = cont.height(h);
-                                if matches!(
-                                    iced_style.align_items,
-                                    Some(crate::ui::style_iced_adapter::IcedAlign::Center)
-                                ) {
-                                    cont = cont.align_y(iced::alignment::Vertical::Center);
-                                }
-                            }
-                            let el: iced::Element<'static, M> = cont.into();
-                            match iced_style.max_width_pct {
-                                Some(pct) => {
-                                    crate::ui::iced::max_width::MaxWidthPct::new(el, pct / 100.0)
-                                        .into()
-                                }
-                                None => el,
-                            }
-                        } else {
-                            text_widget.into()
-                        }
+                        wrap_text_box(text_widget.into(), &iced_style)
                     } else {
                         text_widget.into()
                     };
@@ -4486,14 +4491,18 @@ fn plan087_rich_drag_emits_utf16_selection() {
     };
     let mut sim = iced_test::simulator(view.into_iced());
     sim.point_at(iced::Point::new(1.0, 8.0));
-    let statuses = sim.simulate([
-        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-        iced::Event::Mouse(iced::mouse::Event::CursorMoved {
-            position: iced::Point::new(70.0, 8.0),
-        }),
+    let pressed = sim.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+        iced::mouse::Button::Left,
+    ))]);
+    // The simulator samples its cursor separately from the CursorMoved payload.
+    let end = iced::Point::new(70.0, 8.0);
+    sim.point_at(end);
+    let dragged = sim.simulate([
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: end }),
         iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
     ]);
-    assert!(statuses.iter().all(|status| *status == iced::event::Status::Captured));
+    assert_eq!(pressed, [iced::event::Status::Captured]);
+    assert_eq!(dragged, [iced::event::Status::Captured; 2]);
     let ranges: Vec<_> = sim.into_messages().collect();
     assert_eq!(ranges.len(), 1);
     assert_eq!(ranges[0].0, 0);
