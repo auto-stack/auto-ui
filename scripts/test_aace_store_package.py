@@ -271,6 +271,24 @@ class StoreFixtures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate endpoint"):
             resolve_app(self.root)
 
+    def test_auto_edit_resolves_dock_layout_actions_and_code_editor(self):
+        import aace_store_ir as ir
+        import aace_store_view as sv
+        pkg = resolve_app(EXAMPLES / "041-auto-edit")
+        self.assertTrue(pkg["store"])
+        self.assertIn("dock_layout", pkg["modules"])
+        self.assertIn("tree_view", pkg["modules"])
+        self.assertIn("bps.navigation.filetree.tree_util", pkg["modules"])
+        prog = ir.Program(pkg)
+        self.assertGreaterEqual(len(prog.actions), 15)
+        self.assertGreaterEqual(len(prog.toolbar_items), 10)
+        self.assertIn("dock_layout___supplied_slot_names", prog.fields)
+        code, _ = sv.Layout(prog).emit()
+        self.assertIn("View::CodeEditor", code)
+        self.assertIn('"panel-explorer" =>', code)
+        self.assertIn('"panel-editor" =>', code)
+        self.assertIn('"panel-console" =>', code)
+
 
 if __name__ == "__main__":
     unittest.main()

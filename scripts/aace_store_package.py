@@ -158,7 +158,7 @@ def declarations(data):
         payload = []
         result = None
         if kind == "use":
-            if r.accept('.'):
+            while r.accept('.'):
                 name += '.' + r.name()
             if r.accept(':'):
                 while True:
@@ -275,15 +275,29 @@ def _store_deps(pac, doc):
             deps.update(_dependencies(pac, doc[i:i+3]))
             continue
         dep = path / "pac.at"
-        check((path / "package.at").is_file(), f"unresolved Store dependency {name}")
-        desc = _blocks(dep.read_bytes())
-        check(name.replace("_", "-") == _string(_property(desc, "name")).replace("_", "-"),
-              f"package alias mismatch {name}")
-        modules = {f.stem: dict(path=str(f), sha256=sha256(f.read_bytes()).hexdigest())
-                   for f in sorted(path.glob("*.at")) if f != dep and f.name != "package.at"}
-        check(bool(modules), f"empty widget package {name}")
-        deps[name] = dict(root=str(path), pac=str(dep), pac_sha256=sha256(dep.read_bytes()).hexdigest(),
-                          name=name, version=_string(_property(desc, "version")), modules=modules)
+        if (path / "package.at").is_file():
+            desc = _blocks(dep.read_bytes())
+            check(name.replace("_", "-") == _string(_property(desc, "name")).replace("_", "-"),
+                  f"package alias mismatch {name}")
+            modules = {f.stem: dict(path=str(f), sha256=sha256(f.read_bytes()).hexdigest())
+                       for f in sorted(path.glob("*.at")) if f != dep and f.name != "package.at"}
+            check(bool(modules), f"empty widget package {name}")
+            deps[name] = dict(root=str(path), pac=str(dep), pac_sha256=sha256(dep.read_bytes()).hexdigest(),
+                              name=name, version=_string(_property(desc, "version")), modules=modules)
+        elif dep.is_file():
+            desc = _blocks(dep.read_bytes())
+            modules = {}
+            for f in sorted(path.rglob("*.at")):
+                if f == dep or f.name == "package.at":
+                    continue
+                rel = f.relative_to(path).with_suffix("")
+                mkey = ".".join(rel.parts)
+                modules[mkey] = dict(path=str(f), sha256=sha256(f.read_bytes()).hexdigest())
+            check(bool(modules), f"empty library package {name}")
+            deps[name] = dict(root=str(path), pac=str(dep), pac_sha256=sha256(dep.read_bytes()).hexdigest(),
+                              name=name, version=_string(_property(desc, "version")), modules=modules)
+        else:
+            raise ValueError(f"unresolved Store dependency {name}")
     return deps
 
 
@@ -353,12 +367,43 @@ def resolve_store(root, entry):
                     i += 1
         return kebab, ident
 
+    # Also discover widget-level `use { package: <alias> from "<rel>" }` packages
+    # (and their transitive deps) not listed directly in root pac.at.
+    def _discover_inline_deps(mod_infos):
+        added = False
+        for mod_info in list(mod_infos.values()):
+            p = Path(mod_info["path"])
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            for m in re.finditer(r'use\s*\{\s*package\s*:\s*([A-Za-z_]\w*)\s+from\s+"([^"]+)"\s*\}', text):
+                alias, rel = m.group(1), m.group(2)
+                if alias in deps:
+                    continue
+                target_dir = (p.parent / rel).resolve()
+                if not target_dir.is_dir() or not (target_dir / "package.at").is_file():
+                    continue
+                dep_pac = target_dir / "pac.at"
+                ver = "0.0.0"
+                if dep_pac.is_file():
+                    desc = _blocks(dep_pac.read_bytes())
+                    ver = _string(_property(desc, "version"))
+                mods = {f.stem: dict(path=str(f), sha256=sha256(f.read_bytes()).hexdigest())
+                        for f in sorted(target_dir.glob("*.at")) if f != dep_pac and f.name != "package.at"}
+                if mods:
+                    deps[alias] = dict(
+                        root=str(target_dir),
+                        pac=str(dep_pac) if dep_pac.is_file() else str(target_dir / "package.at"),
+                        pac_sha256=sha256((dep_pac if dep_pac.is_file() else target_dir / "package.at").read_bytes()).hexdigest(),
+                        name=alias, version=ver, modules=mods, inline=True,
+                    )
+                    added = True
+        return added
+
     resolved_deps = set()
     changed_deps = True
     while changed_deps:
-        changed_deps = False
+        changed_deps = _discover_inline_deps(modules)
         used_kebab, used_ident = _scan_refs(modules)
-        for alias, dep in deps.items():
+        for alias, dep in list(deps.items()):
             if alias in resolved_deps or not (Path(dep["root"]) / "package.at").is_file():
                 continue
             available = dep["modules"]
@@ -378,53 +423,62 @@ def resolve_store(root, entry):
                 if key in seen:
                     continue
                 seen.add(key)
-                check(key not in modules, f"ambiguous widget dependency {key}")
+                if key in modules:
+                    if modules[key]["sha256"] == available[key]["sha256"] or dep.get("inline"):
+                        continue
+                    raise ValueError(f"ambiguous widget dependency {key}")
                 widget = _module(Path(available[key]["path"]))
                 check(widget["sha256"] == available[key]["sha256"], f"dependency changed: {key}")
                 widget["dependency"] = alias
                 modules[key] = widget
                 pending.extend(name for name in widget["imports"] if name in available)
     for alias, dep in deps.items():
-        if (Path(dep["root"]) / "package.at").is_file():
+        if (Path(dep["root"]) / "package.at").is_file() and not dep.get("inline"):
             check(alias in resolved_deps, f"no referenced widgets in dependency {alias}")
     stores = [k for k, m in modules.items() if any(d["kind"] == "store" for d in m["declarations"])]
     has_widget_pkg = any((Path(dep["root"]) / "package.at").is_file() for dep in deps.values())
     check((len(stores) >= 1 or has_widget_pkg) and entry.stem in modules,
           "expected at least one Store or widget package and one root")
     theme_names = []
-    for key, module in modules.items():
-        for target, names in module["imports"].items():
-            if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file', 'auto.image', 'auto.path', 'auto.process'):
+    checked_mods = set()
+    while len(checked_mods) < len(modules):
+        for key, module in list(modules.items()):
+            if key in checked_mods:
                 continue
-            if target == 'themes.themes':
-                theme_names.extend(names)
-                continue
-            if target == "store" and not key.startswith("back."):
-                origin = modules[stores[0]]
-            elif target in modules:
-                origin = modules[target]
-            else:
-                alias, _, child = target.partition('.')
-                if child in modules and modules[child].get("dependency") == alias:
-                    origin = modules[child]
+            checked_mods.add(key)
+            for target, names in module["imports"].items():
+                if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file', 'auto.image', 'auto.path', 'auto.process'):
+                    continue
+                if target == 'themes.themes':
+                    theme_names.extend(names)
+                    continue
+                if target == "store" and not key.startswith("back."):
+                    origin = modules[stores[0]]
+                elif target in modules:
+                    origin = modules[target]
                 else:
-                    origin = deps.get(alias, {}).get("modules", {}).get(child)
-                    if origin is not None and "exports" not in origin:
-                        parsed = _module(Path(origin["path"]))
-                        parsed["dependency"] = alias
-                        modules[child] = parsed
-                        origin = parsed
-            check(origin is not None, f"{key}: unknown module {target}")
-            available = set(origin.get("exports", []))
-            sibling = (target in modules and "." not in target and not key.startswith("back.")
-                       and module.get("dependency") == origin.get("dependency"))
-            if not available and sibling and names:
-                # Same compatibility as aace_app_package for sibling helpers.
-                available = {d["name"] for d in origin["declarations"]
-                             if d["kind"] in ("fn", "type", "widget", "node")}
-                module.setdefault("legacy_imports", {})[target] = names.copy()
-            missing = set(names) - available
-            check(not missing, f"{key}: {target} does not export {sorted(missing)}")
+                    alias, _, child = target.partition('.')
+                    if child in modules and modules[child].get("dependency") == alias:
+                        origin = modules[child]
+                    else:
+                        origin = deps.get(alias, {}).get("modules", {}).get(child)
+                        if origin is not None and "exports" not in origin:
+                            parsed = _module(Path(origin["path"]))
+                            parsed["dependency"] = alias
+                            mkey = target if "." in child else child
+                            modules[mkey] = parsed
+                            origin = parsed
+                check(origin is not None, f"{key}: unknown module {target}")
+                available = set(origin.get("exports", []))
+                sibling = (target in modules and "." not in target and not key.startswith("back.")
+                           and module.get("dependency") == origin.get("dependency"))
+                if not available and sibling and names:
+                    # Same compatibility as aace_app_package for sibling helpers.
+                    available = {d["name"] for d in origin["declarations"]
+                                 if d["kind"] in ("fn", "type", "widget", "node")}
+                    module.setdefault("legacy_imports", {})[target] = names.copy()
+                missing = set(names) - available
+                check(not missing, f"{key}: {target} does not export {sorted(missing)}")
     endpoints = _endpoints(modules["back.api"]) if "back.api" in modules else []
     # db imports API types while API imports db functions. Resolve signatures
     # before bodies, avoiding a cycle in the value initialization order.

@@ -559,6 +559,95 @@ fn copy_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Resu
     Ok(())
 }
 
+fn build_fs_tree(root: &std::path::Path, dir: &std::path::Path, depth: i32) -> Vec<V> {
+    if depth <= 0 {
+        return Vec::new();
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
+        if name.is_empty() || name.starts_with('.') || name == "target" || name == "node_modules" {
+            continue;
+        }
+        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        if p.is_dir() {
+            dirs.push((name, rel, p));
+        } else if p.is_file() {
+            files.push((name, rel));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (name, rel, p) in dirs {
+        let children = build_fs_tree(root, &p, depth - 1);
+        out.push(json!({
+            "id": rel, "label": name, "children": children,
+            "kind": "dir", "icon": "folder", "is_leaf": false, "badge": ""
+        }));
+    }
+    for (name, rel) in files {
+        out.push(json!({
+            "id": rel, "label": name, "children": [],
+            "kind": "file", "icon": "file-text", "is_leaf": true, "badge": ""
+        }));
+    }
+    out
+}
+
+fn console_buf() -> &'static std::sync::Mutex<Vec<String>> {
+    static BUF: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+    BUF.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn console_op(sub: i32, a: Option<&V>) -> Option<V> {
+    let mut buf = console_buf().lock().unwrap_or_else(|e| e.into_inner());
+    match sub {
+        0 => {
+            buf.push(text(a?));
+            Some(V::Null)
+        }
+        1 => Some(V::String(buf.join("\n"))),
+        2 => {
+            buf.clear();
+            Some(V::Null)
+        }
+        _ => None,
+    }
+}
+
+fn code_editor_op(sub: i32, a: Option<&V>, b: Option<&V>) -> Option<V> {
+    use auto_ui_runtime::ui::code_editor::{
+        code_editor_clipboard_op, code_editor_cursor, code_editor_redo, code_editor_select_all,
+        code_editor_set_text, code_editor_text, code_editor_undo, code_editor_with, ClipboardOp,
+    };
+    let key = a?.as_str()?;
+    match sub {
+        0 => Some(V::String(code_editor_text(key).unwrap_or_default())),
+        1 => Some(V::Bool(code_editor_set_text(key, b?.as_str()?))),
+        2 => Some(V::from(code_editor_cursor(key).map(|c| c.0 as i32).unwrap_or(0))),
+        3 => Some(V::from(code_editor_cursor(key).map(|c| c.1 as i32).unwrap_or(0))),
+        4 => Some(V::from(code_editor_cursor(key).map(|c| c.2 as i32).unwrap_or(0))),
+        5 => Some(V::Bool(code_editor_undo(key))),
+        6 => Some(V::Bool(code_editor_redo(key))),
+        7 => Some(V::Bool(code_editor_clipboard_op(key, ClipboardOp::Cut))),
+        8 => Some(V::Bool(code_editor_clipboard_op(key, ClipboardOp::Copy))),
+        9 => Some(V::Bool(code_editor_clipboard_op(key, ClipboardOp::Paste))),
+        10 => Some(V::Bool(code_editor_select_all(key))),
+        11 => {
+            let line = integer(b?)?.max(0) as usize;
+            Some(V::Bool(code_editor_with(key, |c| c.fold_toggle(line)).unwrap_or(false)))
+        }
+        12 => Some(V::from(code_editor_with(key, |c| c.fold_hidden_count() as i32).unwrap_or(0))),
+        _ => None,
+    }
+}
+
 fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
     use std::path::Path;
     Some(match sub {
@@ -640,6 +729,13 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
             V::String(ext)
         }
         18 => V::String(a?.as_str()?.to_owned()),
+        19 => {
+            let dir = Path::new(a?.as_str()?);
+            let depth = integer(b?)?;
+            let nodes = build_fs_tree(dir, dir, depth);
+            V::String(V::Array(nodes).to_string())
+        }
+        20 => V::String(std::fs::read_to_string(a?.as_str()?).unwrap_or_default()),
         _ => return None,
     })
 }
@@ -733,7 +829,11 @@ impl Arena {
             43 => {
                 let value = self.get(x)?;
                 if let Some(s) = value.as_str() {
-                    V::from(s.parse::<i32>().ok()?)
+                    match s.trim().parse::<i32>() {
+                        Ok(n) => V::from(n),
+                        Err(_) if self.checkpoints.is_empty() => V::from(0),
+                        Err(_) => return None,
+                    }
                 } else if let Some(n) = integer(value) {
                     V::from(n)
                 } else {
@@ -981,6 +1081,23 @@ impl Arena {
                 let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
                 image_session_op(x, a, b, c)?
             }
+            88 => {
+                let a = if y != 0 { self.get(y) } else { None };
+                let b = if z != 0 { self.get(z) } else { None };
+                code_editor_op(x, a, b)?
+            }
+            89 => {
+                let v = self.get(x)?;
+                match v {
+                    V::String(s) => serde_json::from_str::<V>(s).unwrap_or_else(|_| v.clone()),
+                    _ => v.clone(),
+                }
+            }
+            90 => {
+                let a = if y != 0 { self.get(y) } else { None };
+                console_op(x, a)?
+            }
+            91 => json!({"viewport_w": 1120, "viewport_h": 640, "scroll_x": 0, "scroll_y": 0}),
             _ => return None,
         };
         Some(self.put(value))

@@ -29,6 +29,7 @@ class Layout:
         self.sensitive_fields = []
         self.sensitive_messages = []
         self.slot_stack = []
+        self.named_slots_stack = []
         for (mod, name), tokens in p.recipes.items():
             check(len(tokens) == 1 and tokens[0].text.startswith('"'), f"invalid style {name}")
             self.styles[mod, name] = tokens[0].text
@@ -193,9 +194,16 @@ class Layout:
             return "&" + self.string(value)
         raise ValueError(f"unsupported style {value}")
 
+    def _is_prop_start(self, r):
+        if not r.peek() or not r.peek().isidentifier():
+            return False
+        j = 1
+        while r.peek(j) in (".", "-") and r.peek(j + 1) and r.peek(j + 1).isidentifier():
+            j += 2
+        return r.peek(j) == ":"
+
     def props(self, r, props):
-        while r.peek() and (r.peek(1) == ':' or (r.peek(1) == '.' and r.peek().startswith('on'))
-                            or (r.peek(1) == '-' and r.peek(3) == ':')):
+        while self._is_prop_start(r):
             name = r.name()
             while r.peek() in (".", "-"):
                 name += r.take() + r.name()
@@ -393,16 +401,42 @@ class Layout:
         if kind in self.p.widgets:
             mod = self.p.widgets[kind]
             if mod not in self.p.props:
-                args = {k for k in props if self.p.name(mod,k) not in self.p.input_fields}
+                args = {k for k in props if k != "key" and self.p.name(mod,k) not in self.p.input_fields}
                 check(args == self.p.callbacks[mod].keys(), f"unexpected widget arguments {kind}")
             slot_tokens = r.block() if r.peek() == "{" else []
+            named_slots = {}
             if slot_tokens:
-                slot_expr = self.group(slot_tokens, "col", '"w-full"')
-                self.slot_stack.append(slot_expr)
+                # Check if widget body supplies named `slot (name: "...") { ... }` blocks.
+                sr = Reader(slot_tokens)
+                all_named = True
+                while sr.peek():
+                    if sr.peek() == "slot" and sr.peek(1) == "(":
+                        sr.take("slot")
+                        sp = Reader(sr.block("("))
+                        sprops = {}
+                        self.props(sp, sprops)
+                        sbody = sr.block() if sr.peek() == "{" else []
+                        if "name" in sprops and sprops["name"][0] == "lit":
+                            named_slots[sprops["name"][1]] = self.group(sbody, "col", '"w-full h-full"')
+                        else:
+                            all_named = False
+                            break
+                    else:
+                        all_named = False
+                        break
+                if all_named and named_slots:
+                    self.slot_stack.append('View::Empty')
+                    self.named_slots_stack.append(named_slots)
+                else:
+                    slot_expr = self.group(slot_tokens, "col", '"w-full"')
+                    self.slot_stack.append(slot_expr)
+                    self.named_slots_stack.append({})
             else:
                 self.slot_stack.append('View::Empty')
+                self.named_slots_stack.append({})
             result = self.inline(mod, self.p.views[mod,""], {})
             self.slot_stack.pop()
+            self.named_slots_stack.pop()
             return result
         if kind in self.p.fragments:
             mod, params, tokens = self.p.fragments[kind]
@@ -425,7 +459,8 @@ class Layout:
             return self.inline(mod, tokens, scope, width="w-auto")
 
         label = None
-        if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description', 'dialog-title', 'dialog-description')
+        if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description',
+                     'dialog-title', 'dialog-description', 'menubar-trigger')
                 or (kind in ('button', 'alert-dialog-cancel', 'alert-dialog-action')
                     and r.peek() != '{' and not props)):
             if kind == 'text' and r.peek() == '{':
@@ -518,8 +553,15 @@ class Layout:
             else:
                 out = self.group(nodes, "row", bstyle)
         elif kind == "slot":
-            check(not nodes, "unexpected slot children")
-            out = self.slot_stack[-1] if self.slot_stack else "View::Empty"
+            if "name" in props:
+                slot_name = self.string(props.pop("name"))
+                fallback = self.group(nodes, "col", '"w-full"') if nodes else "View::Empty"
+                supplied = self.named_slots_stack[-1] if self.named_slots_stack else {}
+                arms = [f'{quote(k)} => {v},' for k, v in supplied.items()]
+                out = f'match ({slot_name}).as_str() {{ {" ".join(arms)} _ => {fallback} }}'
+            else:
+                check(not nodes, "unexpected slot children")
+                out = self.slot_stack[-1] if self.slot_stack else "View::Empty"
         elif kind in ("alert-dialog", "dialog"):
             open_expr = self.test(props.pop("open"))
             if "onclose" in props:
@@ -579,14 +621,95 @@ class Layout:
                 else:
                     out = self.group(nodes, "row", cstyle)
         elif kind == "scroll":
-            orientation = props.pop("orientation", ("lit", "vertical"))
+            orientation = props.pop("orientation", props.pop("axis", ("lit", "vertical")))
+            props.pop("controller", None)
             axes = {
                 "horizontal": "ScrollAxes::X",
+                "x": "ScrollAxes::X",
                 "both": "ScrollAxes::BOTH",
             }.get(orientation[1] if orientation[0] == "lit" else "vertical", "ScrollAxes::Y")
             inner = self.group(nodes, "col", '"w-full"')
             out = (f'View::scrollable({inner})'
                    f'.axes(auto_ui_runtime::ui::scroll::{axes}).style({style}).build()')
+        elif kind in ("menubar", "menubar-menu"):
+            props.pop("value", None)
+            out = self.group(nodes, "row", f'&format!("items-center gap-1 {{}}", {style})')
+        elif kind == "menubar-trigger":
+            tlabel = props.pop("title", label) or ("lit", "")
+            out = f'crate::display_text({self.string(tlabel)}, &format!("px-2 py-1 text-xs text-foreground {{}}", {style}))'
+        elif kind == "menubar-content":
+            # Validate menu item actions while keeping popup content closed until opened.
+            self.group(nodes, "col", '"w-auto"')
+            out = "View::Empty"
+        elif kind in ("menubar-item", "menubar-checkbox-item"):
+            tlabel = props.pop("title", label) or ("lit", "")
+            props.pop("icon", None)
+            props.pop("shortcut", None)
+            props.pop("checked", None)
+            enabled = props.pop("enabled", None)
+            disabled = f'!({self.test(enabled)})' if enabled is not None else 'false'
+            action = self.action(props.pop("onclick")) if "onclick" in props else self.no_action()
+            out = ('View::Button {' + f'label:{self.string(tlabel)}, onclick:{action}, disabled:{disabled}, '
+                   + f'content:None, style:Style::parse({style}).ok(), on_right_click:None, keyboard:None' + '}')
+        elif kind == "menubar-separator":
+            out = 'View::row().style("h-px w-full bg-border").build()'
+        elif kind == "toolbar":
+            titems = getattr(self.p, "toolbar_items", [])
+            actions = getattr(self.p, "actions", {})
+            parts = []
+            for tkind, aid in titems:
+                if tkind == "sep":
+                    parts.append('View::row().style("w-px h-4 bg-border mx-1").build()')
+                elif tkind == "action" and aid in actions:
+                    amod, spec = actions[aid]
+                    saved_m = self.module
+                    self.module = amod
+                    act = self.action(spec["handler"])
+                    lbl = self.string(spec.get("title", ("lit", aid)))
+                    dis = "false"
+                    if "enabled_if" in spec and spec["enabled_if"][0] == "lit":
+                        er = Reader(lex(spec["enabled_if"][1].encode()))
+                        dis = f'!({self.test(self.read(er))})'
+                    self.module = saved_m
+                    parts.append(
+                        f'View::Button {{ label:{lbl}, onclick:{act}, disabled:{dis}, '
+                        'content:None, style:Style::parse("h-6 px-2 text-xs rounded hover:bg-muted").ok(), '
+                        'on_right_click:None, keyboard:None }'
+                    )
+            self.depth += 1
+            tname = f"row{self.depth}"
+            body = "".join(f"{tname} = {tname}.child({p});\n" for p in parts)
+            out = f'{{ let mut {tname} = View::row().style(&format!("items-center gap-1 {{}}", {style}));\n{body}{tname}.build() }}'
+        elif kind == "popover":
+            open_expr = self.test(props.pop("open"))
+            props.pop("x", None)
+            props.pop("y", None)
+            if "ondismiss" in props:
+                self.action(props.pop("ondismiss"))
+            inner = self.group(nodes, "col", style)
+            out = f'if {open_expr} {{ {inner} }} else {{ View::Empty }}'
+        elif kind == "code_editor":
+            key_expr = self.string(props.pop("key", ("lit", "editor")))
+            val_expr = self.string(props.pop("content", props.pop("value", ("lit", ""))))
+            lang_expr = self.string(props.pop("lang", ("lit", "auto")))
+            on_chg = f'Some({self.action(props.pop("oninput"))})' if "oninput" in props else "None"
+            on_cur = f'Some({self.action(props.pop("oncursor"))})' if "oncursor" in props else "None"
+            on_ctx = "None"
+            if "oncontextmenu" in props:
+                ev = props.pop("oncontextmenu")
+                ref = ev[1] if ev[0] == "call" else ev
+                if ref[0] == "model" and (self.module, ref[1]) in self.p.names:
+                    fn = self.p.names[self.module, ref[1]]
+                    if not fn.params:
+                        on_ctx = f"Some(AppMsg::{fn.name})"
+                    elif len(fn.params) == 2:
+                        on_ctx = f"Some(AppMsg::{fn.name}(V::from(0), V::from(0)))"
+            check(not nodes, "unexpected code_editor children")
+            out = (f'View::CodeEditor {{ key: {key_expr}, value: {val_expr}, lang: {lang_expr}, '
+                   f'line_numbers: true, wrap: false, vi: false, highlight_current_line: true, '
+                   f'readonly: false, tab_width: 4, font_size: 13.0, on_change: {on_chg}, '
+                   f'on_cursor: {on_cur}, on_context_menu: {on_ctx}, search: String::new(), '
+                   f'style: Style::parse({style}).ok() }}')
         elif kind in ('row','col','div','span','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
@@ -608,6 +731,8 @@ class Layout:
             props.pop('row-height', None)
             props.pop('list-top', None)
             props.pop('item-count', None)
+            props.pop('positioned-children', None)
+            props.pop('retain-hidden', None)
             for ev in list(props):
                 if ev in ('ondragstart', 'ondragover.prevent', 'ondrop') or ev.startswith('onkeydown.'):
                     self.action(props.pop(ev))
@@ -690,7 +815,9 @@ class Layout:
         elif kind == "checkbox":
             action = self.action(props.pop('onclick'))
             checked = self.test(props.pop('checked'))
-            out = ('View::Checkbox {' + f'is_checked:{checked}, label:String::new(), '
+            clabel = self.string(props.pop('text', ('lit', '')))
+            props.pop('disabled', None)
+            out = ('View::Checkbox {' + f'is_checked:{checked}, label:{clabel}, '
                    + f'on_toggle:Some({action}), style:Style::parse({style}).ok()' + '}')
             check(not nodes, "unexpected checkbox children")
         elif kind == "progress":
@@ -783,11 +910,21 @@ class Layout:
                    f'{buf}.push_str("</svg>"); View::image_styled({buf}, {style}) }}')
         elif kind == "mouse-area":
             props.pop("key", None)
+            props.pop("sample-button-positions", None)
+            props.pop("escape-active", None)
             on_enter = f"Some({self.action(props.pop('onmouseenter'))})" if "onmouseenter" in props else "None"
             on_exit = f"Some({self.action(props.pop('onmouseleave'))})" if "onmouseleave" in props else "None"
             on_click = f"Some({self.action(props.pop('onclick'))})" if "onclick" in props else "None"
+            if "onmousedown.prevent" in props:
+                md = self.action(props.pop("onmousedown.prevent"))
+                if on_click == "None":
+                    on_click = f"Some({md})"
             on_dbl = f"Some({self.action(props.pop('ondblclick'))})" if "ondblclick" in props else "None"
             on_ctx = f"Some({self.action(props.pop('oncontextmenu.prevent'))})" if "oncontextmenu.prevent" in props else "None"
+            on_rel = f"Some({self.action(props.pop('onmouseup'))})" if "onmouseup" in props else "None"
+            for k in list(props):
+                if k.startswith("onkeydown."):
+                    self.action(props.pop(k))
             if "onmousemove" in props:
                 mv = props.pop("onmousemove")
                 ref = mv[1] if mv[0] == "call" else mv
@@ -807,7 +944,7 @@ class Layout:
             content = self.group(nodes, "col", '"w-full h-full"') if nodes else 'View::row().style("w-full h-full").build()'
             out = (f'View::MouseArea {{ content: Box::new({content}), on_enter: {on_enter}, '
                    f'on_exit: {on_exit}, on_double_click: {on_dbl}, on_click: {on_click}, '
-                   f'on_context_menu: {on_ctx}, on_release: None, on_move: {on_move}, '
+                   f'on_context_menu: {on_ctx}, on_release: {on_rel}, on_move: {on_move}, '
                    f'logical_extent: {extent}, style: Style::parse({style}).ok() }}')
         elif kind == "canvas":
             scene = props.pop("scene")
@@ -891,7 +1028,7 @@ class Layout:
                 self.has_no_action = True
                 action = 'AppMsg::__NoAction'
             if 'variant' in props:
-                check(props.pop("variant") == ('lit', 'ghost'), "unknown button variant")
+                check(props.pop("variant") in (('lit', 'ghost'), ('lit', 'text')), "unknown button variant")
                 style = f'&format!("bg-transparent {{}}", {style})'
             if 'active' in props:
                 active = self.test(props.pop('active'))

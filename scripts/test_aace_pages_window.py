@@ -785,6 +785,61 @@ class PhotoGalleryWindow(FileManagerWindow):
         return {"AUTO_PHOTO_ROOT": str(root)}
 
 
+class AutoEditWindow(FileManagerWindow):
+    tick = "__TickAll"
+    background = ("__TickAll", "Tick", "dock_layout_Tick", "file_dialog_Tick")
+    workspace_dir = None
+
+    def extra_env(self):
+        root = self.workspace_dir or (self.out / "workspace")
+        if not root.exists():
+            (root / "src").mkdir(parents=True)
+            (root / "src" / "hello.at").write_text(
+                'fn greet() -> str {\n    return "spark"\n}\n', encoding="utf-8"
+            )
+            (root / "README.md").write_text("# AutoEdit Workspace\n", encoding="utf-8")
+        return {"AUTO_PROJECT_DIR": str(root)}
+
+
+def auto_edit(ui):
+    ui.verify("Init", editor_store_ws_name="workspace", editor_store_tab_count=2,
+              editor_store_active_key="tab-main", editor_store_title_active="main.at",
+              editor_store_console_open=False, dock_layout_problem="", dock_layout_group_count=2)
+    check(len(ui.last["editor_store_tree_nodes"]) >= 2,
+          f"expected workspace tree nodes, got {ui.last['editor_store_tree_nodes']!r}")
+    ui.capture("initial", "EXPLORER", "workspace", "main.at", "util.at", "Auto", "UTF-8")
+    # Switch tab to util.at.
+    ui.button("util.at", "TabActivate", 1, editor_store_tab=1,
+              editor_store_active_key="tab-util", editor_store_title_active="util.at")
+    # Open real file src/hello.at from Explorer TreeView (exercises fs.tree + File.read_text).
+    press(ui, r"hello\.at", "tree_view_WantSelect", "src/hello.at",
+          editor_store_tab_count=3, editor_store_title_active="hello.at")
+    check("spark" in ui.last["editor_store_src_active"],
+          f"unexpected file content: {ui.last['editor_store_src_active']!r}")
+    # Exercise toolbar action (ActNew clears active tab & syncs code_editor).
+    ui.button("新建", "ActNew", editor_store_title_active="untitled.at", editor_store_src_active="")
+    # Toggle Console via StatusBar -> App.ActConsole -> dock_apply + storage persistence.
+    snap = ui.snapshot()
+    # StatusBar console toggle is the last unlabeled icon button in the bottom status bar.
+    empty_btns = re.findall(r'button #(vnode_\d+) ""', snap)
+    check(bool(empty_btns), "missing StatusBar console toggle button")
+    ui.call("action", element_id=empty_btns[-1], action="press")
+    ui.verify("status_bar_ToggleConsole", editor_store_console_open=True, dock_revision=1)
+    ui.wait_state(
+        lambda s: s.get("dock_layout_group_count") == 3 and s.get("dock_layout_seen_revision") == 1,
+        "DockLayout did not project console panel",
+    )
+    ui.capture("console-open", "CONSOLE", "Clear", "untitled.at")
+    # Clear console via ConsolePanel button.
+    ui.button("Clear", "console_panel_Clear", editor_store_console="")
+
+
+def auto_edit_reopened(ui):
+    ui.verify("Init", editor_store_ws_name="workspace", editor_store_console_open=True,
+              dock_layout_problem="", dock_layout_group_count=3)
+    ui.capture("restored", "CONSOLE", "Clear", "main.at")
+
+
 def photo_gallery(ui):
     ui.verify("Init", mode="grid")
     st = ui.wait_state(
@@ -1214,17 +1269,18 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
            "028": launcher_reopened, "029": photo_gallery_reopened, "030": video_player_missing_root,
-           "031-paint": paint_reopened}
+           "031-paint": paint_reopened, "041": auto_edit_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
          "027": file_manager, "028": launcher, "029": photo_gallery, "030": video_player,
-         "031-image-viewer": image_viewer, "031-paint": paint, "038": minesweeper}
+         "031-image-viewer": image_viewer, "031-paint": paint, "038": minesweeper,
+         "041": auto_edit}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
            "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
            "030": VideoPlayerWindow, "031-image-viewer": ImageViewerWindow, "031-paint": PaintWindow,
-           "038": MinesweeperWindow}
+           "038": MinesweeperWindow, "041": AutoEditWindow}
 
 
 def main():
@@ -1247,6 +1303,8 @@ def main():
             check(second.profile.is_file(), "no saved profile")
             if args.demo == "029":
                 second.photo_root = out / "photo_root"
+            elif args.demo == "041":
+                second.workspace_dir = out / "workspace"
         again = second.run(RESTORE[args.demo])
         write_json(second.out / "report.json", again)
         report["reopened"] = again

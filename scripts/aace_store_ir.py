@@ -155,6 +155,8 @@ class Program:
         self.initial = {}
         self.input_fields, self.computed, self.outputs, self.props, self.watches = {}, {}, {}, {}, {}
         self.web_components = set()
+        self.actions = {}
+        self.toolbar_items = []
         self.fragment_defaults = {}
         self.symbols = {}
         for module in package["order"]:
@@ -381,7 +383,25 @@ class Program:
                     mounted = None
                     for _, cexpr in cond_scopes:
                         mounted = cexpr if mounted is None else ("binary", "&&", mounted, cexpr)
-                    owners.append((parent, Reader(Reader(body[paren:]).block("(")), env, mounted))
+                    preader = Reader(body[paren:])
+                    pblock = preader.block("(")
+                    slot_names = []
+                    if preader.peek() == "{":
+                        sbody = preader.block()
+                        si = 0
+                        while si + 2 < len(sbody):
+                            if sbody[si].text == "slot" and sbody[si + 1].text == "(":
+                                sr = Reader(sbody[si + 1:])
+                                sp = Reader(sr.block("("))
+                                while sp.peek():
+                                    sk = sp.name()
+                                    sp.take(":")
+                                    sv = expression(sp, types)
+                                    if sk == "name" and sv[0] == "lit" and isinstance(sv[1], str):
+                                        slot_names.append(sv[1])
+                                    sp.accept(",")
+                            si += 1
+                    owners.append((parent, Reader(pblock), env, mounted, slot_names))
                 i += 1
         return owners
 
@@ -411,7 +431,11 @@ class Program:
                 return
         outputs = self.outputs[module]
         if len(owners) == 1:
-            parent, r, env, mounted = owners[0]
+            parent, r, env, mounted, slot_names = owners[0]
+            if slot_names and self.name(module, "__supplied_slot_names") in self.defaults:
+                self.defaults[self.name(module, "__supplied_slot_names")] = (
+                    module, lex(json.dumps(json.dumps(slot_names)).encode())
+                )
             while r.peek():
                 name = r.name()
                 r.take(":")
@@ -441,7 +465,7 @@ class Program:
         else:
             prop_branches = {name: [] for name in self.props[module]}
             event_branches = {ekey: [] for ekey in outputs}
-            for parent, r, env, mounted in owners:
+            for parent, r, env, mounted, _slot_names in owners:
                 while r.peek():
                     name = r.name()
                     r.take(":")
@@ -483,7 +507,8 @@ class Program:
 
     def wire_callbacks(self):
         for key, module in list(self.widgets.items()):
-            if module in self.props:
+            if module in self.props or self.outputs.get(module):
+                self.props.setdefault(module, {})
                 self.wire_props(key, module)
                 continue
             required = self.callbacks[module]
@@ -620,9 +645,45 @@ class Program:
             elif key == 'use':
                 uses.append(r.block())
             else:
-                check(key in ('model','on','msg','design','bind','computed','timer','routes','style','watch') and key not in blocks,
+                check(key in ('model','on','msg','design','bind','computed','timer','routes','style','watch','actions') and key not in blocks,
                       f"unsupported or duplicate component member {key}")
                 blocks[key] = r.block()
+        if 'actions' in blocks:
+            ar = Reader(blocks['actions'])
+            while ar.peek():
+                ak = ar.name()
+                if ak == 'action':
+                    pr = Reader(ar.block('('))
+                    spec = {}
+                    while pr.peek():
+                        pk = pr.name()
+                        pr.take(':')
+                        spec[pk] = expression(pr, self.types_for(module))
+                        pr.accept(',')
+                    aid = spec.get('id', ('lit', ''))[1]
+                    if aid:
+                        self.actions[aid] = (module, spec)
+                elif ak == 'toolbar':
+                    tr = Reader(ar.block())
+                    while tr.peek():
+                        tk = tr.name()
+                        if tk == 'sep':
+                            self.toolbar_items.append(('sep', None))
+                        elif tk == 'item':
+                            ir = Reader(tr.block('('))
+                            spec = {}
+                            while ir.peek():
+                                ik = ir.name()
+                                ir.take(':')
+                                spec[ik] = expression(ir, self.types_for(module))
+                                ir.accept(',')
+                            if 'action' in spec and spec['action'][0] == 'lit':
+                                self.toolbar_items.append(('action', spec['action'][1]))
+                else:
+                    if ar.peek() == '(':
+                        ar.block('(')
+                    if ar.peek() == '{':
+                        ar.block()
         for use_block in uses:
             s = Reader(use_block)
             s.take('package')
@@ -715,7 +776,6 @@ class Program:
         self.outputs[module] = {}
         declared = {}
         has_msg = 'msg' in blocks
-        check(has_msg or is_store, f"missing msg block in {module}")
         while s.peek():
             emitted = s.peek().startswith('"')
             name = json.loads(s.take()) if emitted else s.name()
@@ -1096,7 +1156,7 @@ class Lower:
                     "join": (0, 2), "mtime": (1, 1), "read_dir_names": (2, 1),
                     "read_dir": (3, 1), "rename": (4, 2), "copy_recursive": (5, 2),
                     "canonical": (6, 1), "session_root": (7, 0), "session_list": (8, 1),
-                    "session_mutate": (9, 3),
+                    "session_mutate": (9, 3), "tree": (19, 2),
                 }
                 check(key in fs_ops, f"unsupported fs.{key}")
                 sub, count = fs_ops[key]
@@ -1105,11 +1165,11 @@ class Lower:
                     self.line(api(50, 0, args[2]))
                     return api(77, sub, args[0], args[1])
                 return api(77, sub, *args)
-            elif owner == ("id", "file"):
+            elif owner in (("id", "file"), ("id", "File")):
                 file_ops = {
                     "is_dir": (10, 1), "size": (11, 1), "exists": (12, 1),
                     "create_dir": (13, 1), "write_text": (14, 2), "remove_dir": (15, 1),
-                    "delete": (16, 1),
+                    "delete": (16, 1), "read_text": (20, 1),
                 }
                 check(key in file_ops, f"unsupported file.{key}")
                 sub, count = file_ops[key]
@@ -1161,9 +1221,13 @@ class Lower:
                 return api(75)
             elif owner == ("id", "json"):
                 if key == "to_value" and len(args) == 1:
-                    return args[0]
+                    return api(89, *args)
                 if key == "has_key" and len(args) == 2:
                     return api(71, *args)
+                if key == "object_text" and len(args) == 3:
+                    return api(72, *args)
+                if key == "object_i32" and len(args) == 3:
+                    return api(73, *args)
                 check(len(args) == 1 and key in ("parse", "stringify"), f"unsupported json.{key}")
                 return api({"parse": 17, "stringify": 18}[key], *args)
             elif owner[0] == "id" and "back." + owner[1] in imports:
@@ -1198,6 +1262,34 @@ class Lower:
                 return api(85, *(args or [self.p.literal("")]))
             if key == "file_basename" and len(args) == 1:
                 return api(86, *args)
+            if key == "console_log" and len(args) == 1:
+                return api(90, 0, args[0])
+            if key == "console_lines" and not args:
+                return api(90, 1)
+            if key == "console_clear" and not args:
+                return api(90, 2)
+            if key == "scroll_state" and len(args) == 1:
+                return api(91, args[0])
+            if key.startswith("code_editor_"):
+                ce_ops = {
+                    "code_editor_text": (0, 1),
+                    "code_editor_set_text": (1, 2),
+                    "code_editor_cursor_line": (2, 1),
+                    "code_editor_cursor_col": (3, 1),
+                    "code_editor_selection_len": (4, 1),
+                    "code_editor_undo": (5, 1),
+                    "code_editor_redo": (6, 1),
+                    "code_editor_cut": (7, 1),
+                    "code_editor_copy": (8, 1),
+                    "code_editor_paste": (9, 1),
+                    "code_editor_select_all": (10, 1),
+                    "code_editor_fold_toggle": (11, 2),
+                    "code_editor_fold_hidden_count": (12, 1),
+                }
+                check(key in ce_ops, f"unsupported {key}")
+                sub, count = ce_ops[key]
+                check(count == len(args), f"incorrect argument count {key}")
+                return api(88, sub, *args)
             if key in self.p.callbacks.get(module, {}):
                 module, key = self.p.entry, self.p.callbacks[module][key]
             else:

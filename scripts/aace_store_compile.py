@@ -90,11 +90,11 @@ def bindings(p, groups, backend):
     def valid(ty, var, mod):
         if ty.startswith("?"):
             return f'(({var}).is_null() || ({valid(ty[1:], var, mod)}))'
-        if ty == "Val":
+        if ty in ("Val", "any"):
             return "true"
-        if ty == "Object":
+        if ty in ("Object", "object", "Map", "map"):
             return f'({var}).is_object()'
-        if ty == "List":
+        if ty in ("List", "list"):
             return f'({var}).is_array()'
         if length := re.fullmatch(r"\[(\d+)\](.+)", ty):
             size, element = length.groups()
