@@ -280,5 +280,16 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
   - **024 Charts**（9 步）：支持多组件库按需闭包（`chart-widgets`）、kebab-case 标签、`svgdoc:` 矢量绘制、`View::MouseArea`、`math.{cos,sin,atan2}`、`str.replace`、条件 `when:` 定时器、ADR-19 prop 变更重算 `Init`、`float` 声明/赋值强转与深表达式溢出，验 Line/Bar/Area/Donut 四图几何与流式 `Tick`/Reset。三路零 PNG 差异 `[]`（1155 / 1129 / 1096 ms）。
 - **第三阶段（性能基线，产物位于 `/home/zpm/autostack/plan-artifacts/aace-spark/bench/`）**：完成 12 应用宏观构建/体积/冷启/内存矩阵与 AutoCalc 10 项微基准 + 宿主调用计数归因。
 
+### 2026-12-31 · Spark Linux ARM64 试点（r11：025–029 复杂多包原例三路实窗 + AutoCalc 热点下沉复验）
+
+在同工作树（`aace-spark-ui`，未修改 `examples/ui/*`、`packages/*`、`auto-calc` 与 Cranelift，未推送远端）继续逐项打通 5 个复杂多包桌面应用，全部经 `AGE ui-frontend` 校验与 Xorg `DISPLAY=:1` 三路（AAV/AAC/AA2R）真窗交互及重开持久化实测：
+
+- **025 System Monitor**（`a6ee9faa`）：补齐模块级作用域记录类型（保留 `service:*` 契约校验）、`.as(float/int/str)`、`s.sub`、`auto_native_std::sys` 系统遥测（op 64）、`badge`/`alert-dialog*`/`table*`（含右键 `oncontextmenu.prevent`）、`view mini` 与隐式尾返回修正。三路 `--self-check` 均 `1517 view nodes`，真窗实时遥测/排序/选中/性能子页/重开恢复全通过（AAV 3495ms / AAC 2713ms / AA2R 2733ms）。
+- **026 Database Studio**（`4bafd4a3`）：补齐 `src/front/components/` 模块发现、传递依赖包不动点解析（`DataTableView → PaginationControl`）、多 `use { package }` 块、无状态依赖组件（`TreeIcon`）、外层 `for` 变量替换、`watch` 属性变更触发、`list.remove/pop`/`starts_with`/`ends_with`/`slice(1)`/`Process.exit`、纯 JSON 常量折叠（消除大初始化表 AA2R 发射超时）、`scroll`/`div`/`span`/内联 `onclick`。三路真窗分页/排序/检索/事务增删改提交与回滚/TreeView/Schema/SQL 控制台全通过（AAV 2514ms / AAC 2338ms / AA2R 2225ms，AAC vs AA2R PNG 零差异 `[]`）。
+- **028 Launcher**（`f7643809`）：补齐多行 `computed`、键盘与存储绑定、`json.has_key`、`dialog*`、`slot {}` 子树透传与外层 `if` 挂载守卫。三路 `--self-check` 均 `4 view nodes`，真窗 CommandPalette 检索/分类槽位/独立模式拒绝反馈/Grid 启动与 `Recent` 重开持久化全通过（AAV 1001ms / AAC 947ms / AA2R 969ms，**三路含重开全截图零差异 `[]`**）。
+- **027 File Manager**（`8b398ddc`）：补齐 24 模块多包闭包（`collection_view`/`prompt_dialog`/`form_field_layout`/`search_field`/`thumbnail`）、片段依赖提升（`Thumbnail → ThumbnailContent`）、`try/catch` 内事务安全 `return`、`auto_host_runtime::file_session::FileSession` 与 `fs.*`/`file.*`/`path.extension`/`image.thumb`/`Env.get`/`Time.now_ms`/`math.random`/`std.json`/`widget:context` 绑定、`image_surface` 与多定时器 `__TickAll`。三路真窗隔离根目录列表/网格切换/排序/隐藏文件/新建文件夹/重开持久化全通过（AAV 3399ms / AAC 3300ms / AA2R 3267ms）。
+- **029 Photo Gallery**（`f57fb1ee`）：补齐 `AGE` 前端事件属性/位置参数投影（`$event.deltaY`/`($0,$1,$2)`）、多宿主组件条件合并（`ImageViewport` 在 `app` 与 `asset_browser` 双实例互斥挂载）、`auto_ui_runtime::ui::photo_service` 原生扫描（`/api/photos/scan`）与窗口查询服务（`PhotoQueryService` 的 `/api/photos/window` + `/api/photos/neighbors`）、多定时器合成 `__tick_all` 与派发起点 `watch` 快照捕获、`json.has_key` JSON 字符串支持。三路 `--self-check` 均 `67 view nodes`，实窗覆盖 AAV 整目录扫描轨与 AAC/AA2R 窗口化 `GalleryStore` 轨（排序/FilterBar 检索/CollectionView 选中/收藏持久化/`ImageViewport` 1:1+右转 90°+下一张+返回网格+重开恢复），全通过（AAV 1515ms / AAC 1213ms / AA2R 1155ms，**AAC vs AA2R 五张截图零差异 `[]`**）。
+- **AutoCalc 热点宿主下沉复验**：配合 `auto-lang` `ec33f7603a`，在 `AutoCalc` 三路 24 场真窗全通过的前提下，`root` 宿主总调用降 `-53.3%`（`133,857 → 62,465`），同核交错微基准 AAC 提速 `1.12×–1.20×`、AA2R 提速 `1.11×–1.33×`。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。
