@@ -78,13 +78,19 @@ class Layout:
             return f'V::Bool(!{self.test(node[2])})'
         if kind == "unary" and node[1] == "-":
             return f'binary(29, &json!(0), &({self.expr(node[2])})).unwrap()'
+        if kind == "call" and node[1] == ("member", ("id", "Env"), "track") and not node[2]:
+            return 'V::String(TRACK.to_owned())'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "len" and not node[2]:
             sequence = self.expr(node[1][1]).removesuffix(".clone()")
             return f'V::from(size(&({sequence})).unwrap())'
-        if kind == "call" and node[1][0] == "member" and node[1][2] == "to_string" and not node[2]:
+        if kind == "call" and node[1][0] == "member" and node[1][2] in ("to_string", "str") and not node[2]:
             return f'V::String({self.string(node[1][1])})'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "contains" and len(node[2]) == 1:
             return f'V::Bool({self.string(node[1][1])}.contains(&{self.string(node[2][0])}))'
+        if kind == "call" and node[1][0] == "member" and node[1][2] == "starts_with" and len(node[2]) == 1:
+            return f'V::Bool({self.string(node[1][1])}.starts_with(&{self.string(node[2][0])}))'
+        if kind == "call" and node[1][0] == "member" and node[1][2] == "ends_with" and len(node[2]) == 1:
+            return f'V::Bool({self.string(node[1][1])}.ends_with(&{self.string(node[2][0])}))'
         if kind == "call" and node[1][0] == "id":
             name = node[1][1]
             imports = self.p.package["modules"][self.module]["imports"]
@@ -396,11 +402,22 @@ class Layout:
             return result
         if kind in self.p.fragments:
             mod, params, tokens = self.p.fragments[kind]
-            check({name for name,ty in params} == set(props), f"wrong view arguments {kind}")
+            pdefs = getattr(self.p, "fragment_defaults", {}).get(kind, {})
+            props.pop("key", None)
+            param_names = {name for name, _ in params}
+            check(set(props).issubset(param_names) and (param_names - set(props)).issubset(pdefs),
+                  f"wrong view arguments {kind}")
             if r.peek() == "{":
                 check(not r.block(), f"unexpected children of {kind}")
             scope = dict(self.scope)
-            scope.update({name:self.expr(v) for name,v in props.items()})
+            saved_mod = self.module
+            for name, val in pdefs.items():
+                if name not in props:
+                    self.module = mod
+                    scope[name] = self.expr(val)
+            self.module = saved_mod
+            for name, v in props.items():
+                scope[name] = self.expr(v)
             return self.inline(mod, tokens, scope, width="w-auto")
 
         label = None
@@ -413,8 +430,12 @@ class Layout:
                 check(not peek_block.peek(), "unexpected trailing tokens in text block")
             # In 'button "OK" (onclick: .Submit)' the argument list belongs
             # to the element, not the quoted label.
-            elif r.peek().startswith('"') and r.peek(1) == '(':
-                label = ("lit", decode_string(r.take()))
+            elif (r.peek().startswith('"') and r.peek(1) == '(') or (r.peek() == '.' and r.peek(2) == '('):
+                if r.peek() == '.':
+                    r.take('.')
+                    label = ("model", r.name())
+                else:
+                    label = ("lit", decode_string(r.take()))
                 args = Reader(r.block("("))
                 self.props(args, props)
                 check(not args.peek(), f"unparsed attributes on {kind}")
@@ -448,10 +469,14 @@ class Layout:
                     + f'if {is_current} {{"bg-accent"}} else {{"bg-transparent"}})).ok(), '
                     + 'on_right_click:None, keyboard:None })')
         if kind == "grid":
-            cols, gap = props.pop("cols"), props.pop("gap", ("lit", 0))
-            check(cols[0] == gap[0] == "lit" and type(cols[1]) is int and cols[1] > 0
-                  and type(gap[1]) is int and gap[1] >= 0, "invalid grid size")
-            out = self.group(nodes, 'grid', style, f'.cols({cols[1]}).spacing({gap[1]})')
+            cols = props.pop("cols", None)
+            gap = props.pop("gap", ("lit", 0))
+            if cols is not None:
+                check(cols[0] == gap[0] == "lit" and type(cols[1]) is int and cols[1] > 0
+                      and type(gap[1]) is int and gap[1] >= 0, "invalid grid size")
+                out = self.group(nodes, 'grid', style, f'.cols({cols[1]}).spacing({gap[1]})')
+            else:
+                out = self.group(nodes, 'col', style)
         elif kind == "badge":
             variant = props.pop("variant", ("lit", "default"))
             vcls = {
@@ -552,6 +577,11 @@ class Layout:
             props.pop('key', None)
             props.pop('draggable', None)
             props.pop('title', None)
+            props.pop('id', None)
+            props.pop('tabindex', None)
+            props.pop('row-height', None)
+            props.pop('list-top', None)
+            props.pop('item-count', None)
             for ev in list(props):
                 if ev in ('ondragstart', 'ondragover.prevent', 'ondrop') or ev.startswith('onkeydown.'):
                     self.action(props.pop(ev))
@@ -624,6 +654,9 @@ class Layout:
                 out += '.navigation(vec![' + ', '.join(keys) + '])'
             if 'onenter' in props:
                 out += f'.on_submit({self.action(props.pop("onenter"))})'
+            for opt in ('oncompositionstart', 'oncompositionend', 'onfocus', 'onblur',
+                        'aria-label', 'aria-describedby', 'aria-invalid', 'required', 'readonly', 'title'):
+                props.pop(opt, None)
             if 'disabled' in props:
                 out += f'.disabled({self.test(props.pop("disabled"))})'
             out += f'.style({style}).build()'
@@ -727,6 +760,8 @@ class Layout:
             on_enter = f"Some({self.action(props.pop('onmouseenter'))})" if "onmouseenter" in props else "None"
             on_exit = f"Some({self.action(props.pop('onmouseleave'))})" if "onmouseleave" in props else "None"
             on_click = f"Some({self.action(props.pop('onclick'))})" if "onclick" in props else "None"
+            on_dbl = f"Some({self.action(props.pop('ondblclick'))})" if "ondblclick" in props else "None"
+            on_ctx = f"Some({self.action(props.pop('oncontextmenu.prevent'))})" if "oncontextmenu.prevent" in props else "None"
             if "onmousemove" in props:
                 mv = props.pop("onmousemove")
                 ref = mv[1] if mv[0] == "call" else mv
@@ -745,15 +780,25 @@ class Layout:
                 extent = "None"
             content = self.group(nodes, "col", '"w-full h-full"') if nodes else 'View::row().style("w-full h-full").build()'
             out = (f'View::MouseArea {{ content: Box::new({content}), on_enter: {on_enter}, '
-                   f'on_exit: {on_exit}, on_double_click: None, on_click: {on_click}, '
-                   f'on_context_menu: None, on_release: None, on_move: {on_move}, '
+                   f'on_exit: {on_exit}, on_double_click: {on_dbl}, on_click: {on_click}, '
+                   f'on_context_menu: {on_ctx}, on_release: None, on_move: {on_move}, '
                    f'logical_extent: {extent}, style: Style::parse({style}).ok() }}')
+        elif kind == "image_surface":
+            src = self.string(props.pop("src"))
+            for opt in ("cache_identity", "alt", "fit", "zoom", "offset_x", "offset_y", "rotation"):
+                props.pop(opt, None)
+            for ev in ("onload", "onerror", "onwheel", "ondragstart", "ondrag", "ondragend"):
+                props.pop(ev, None)
+            check(not nodes, "unexpected image_surface children")
+            out = f'View::image_styled({src}, {style})'
         elif kind == 'icon':
             icon = self.string(props.pop("name"))
             size = self.string(props.pop("size", ("lit",16)))
             out = f'store_icon({icon}, {size}, {style})'
             check(not nodes, "unexpected icon children")
         elif kind in ("text", "h1", "h2", "alert-dialog-title", "alert-dialog-description", "dialog-title", "dialog-description") and "onclick" not in props:
+            props.pop("id", None)
+            props.pop("role", None)
             # Native selectable text draws glyphs only. Keep the selection
             # surface, but paint its background and padding on a content box.
             classes = json.loads(style).split() if style.startswith('"') else []
@@ -803,7 +848,6 @@ class Layout:
             if focus:
                 keyboard = ('Some(auto_ui_runtime::ui::view::ButtonKeyboard {'
                             f'focus_key:{self.string(focus)}, bindings:vec![{",".join(bindings)}]' + '})')
-            check(not bindings or focus, "scoped button bindings require an id")
             if "icon" in props:
                 content = f'Some(Box::new(store_icon({self.string(props.pop("icon"))}, "14".into(), "")))'
             elif nodes:
@@ -839,7 +883,8 @@ class Layout:
                         changed = True
         expected_widgets = {m for m in p.widgets.values()
                             if m in referenced_mods or p.package["modules"][m].get("dependency")}
-        used_widgets = self.used - {m for m, _, _ in p.fragments.values()}
+        fragment_only = {m for m, _, _ in p.fragments.values()} - set(p.widgets.values())
+        used_widgets = self.used - fragment_only
         check(used_widgets == expected_widgets, "unresolved Store widget ownership")
         design = Reader(p.design[p.entry])
         for token in ("theme",":","."):
@@ -899,10 +944,22 @@ class Layout:
                     msg_arms.append(f"return Some(AppMsg::{mname});")
                     ms_arms.append(f"return Some({int(period)});")
             if timers:
-                timer, = timers
-                interval = p.name(timer.module, "interval")
-                msg_arms.append(f"Some(AppMsg::{timer.name})")
-                ms_arms.append(f'u32::try_from(integer(&self.model["{interval}"])?).ok().filter(|v| *v != 0)')
+                if len(timers) == 1 and not getattr(p, "timers", None):
+                    timer, = timers
+                    interval = p.name(timer.module, "interval")
+                    msg_arms.append(f"Some(AppMsg::{timer.name})")
+                    ms_arms.append(f'u32::try_from(integer(&self.model["{interval}"])?).ok().filter(|v| *v != 0)')
+                else:
+                    variants.append("__TickAll")
+                    msg_arms.append("Some(AppMsg::__TickAll)")
+                    iv_exprs = [
+                        f'u32::try_from(integer(&self.model["{p.name(t.module, "interval")}"])?).ok().filter(|v| *v != 0)'
+                        for t in timers if p.name(t.module, "interval") in p.fields
+                    ]
+                    if iv_exprs:
+                        ms_arms.append("[" + ", ".join(iv_exprs) + "].into_iter().flatten().min()")
+                    else:
+                        ms_arms.append("Some(100)")
             else:
                 if not any(a.startswith("return Some") for a in msg_arms):
                     msg_arms.append("None")

@@ -146,6 +146,10 @@ def bindings(p, groups, backend):
     lines.append(support)
     if getattr(p, "routes", []):
         routes.append("AppMsg::__Navigate(url) => { heap(|a| a.navigate = Some(url)); 0 },")
+    tick_fns = [f for f in p.functions if f.handler and f.local_name == "Tick"]
+    if len(tick_fns) > 1 or (tick_fns and getattr(p, "timers", None)):
+        tick_calls = "; ".join(call(f, []) for f in tick_fns)
+        routes.append(f"AppMsg::__TickAll => {{ {tick_calls}; 0 }},")
     routes.append("#[allow(unreachable_patterns)] _ => 0,")
     end = ""
     if any("ui.focus(" in "".join(t.text for t in f.tokens) for f in p.functions):
@@ -153,6 +157,69 @@ def bindings(p, groups, backend):
         end = "next_focus = heap(|a| a.focus.take());"
         commit += "\nif next_focus.is_some() { self.focus = next_focus; }"
     complete = "\n".join(_service(p, *s, call) for s in p.services.items())
+    if getattr(p, "storage_bindings", None):
+        restore_lines = []
+        for sidx, (skey, sfld, smod, shandler) in enumerate(p.storage_bindings):
+            sslot = p.fields[p.name(smod, sfld)][1]
+            begin += f"\nlet _sprev_{sidx} = field({sslot});"
+            restore_lines.append(
+                f'let _sv_{sidx} = storage_get({quote(skey)}); '
+                f'if !_sv_{sidx}.is_empty() {{ {call(p.names[smod, shandler], [f"arg(V::String(_sv_{sidx}))"])}; }}'
+            )
+            complete += (
+                f'\nlet _snow_{sidx} = field({sslot}); '
+                f'if !_initial && _snow_{sidx} != _sprev_{sidx} {{ '
+                f'heap(|a| a.writes.push(({quote(skey)}.to_owned(), text(&_snow_{sidx})))); }}'
+            )
+        complete = f'if _initial {{ {" ".join(restore_lines)} }}\n' + complete
+    if getattr(p, "file_bindings", None):
+        fb = p.file_bindings
+        drain = []
+        if "file:mutate" in fb:
+            fmod, fhandler = fb["file:mutate"]
+            s_pend = p.fields[p.name(fmod, "file_mutation_pending")][1]
+            s_op = p.fields[p.name(fmod, "file_mutation_operation")][1]
+            s_path = p.fields[p.name(fmod, "file_mutation_path")][1]
+            s_tgt = p.fields[p.name(fmod, "file_mutation_target")][1]
+            drain.append(f'''
+            if field({s_pend}) == true {{
+                let _op = text(&field({s_op}));
+                let _path = text(&field({s_path}));
+                let _tgt = text(&field({s_tgt}));
+                let _ok = auto_host_runtime::file_session::FileMutation::from_request(&_op, &_path, &_tgt)
+                    .is_some_and(|m| file_session().mutate(m).is_ok());
+                {call(p.names[fmod, fhandler], ["arg(V::Bool(_ok))"])};
+                _progressed = true;
+            }}''')
+        if "file:list" in fb:
+            fmod, fhandler = fb["file:list"]
+            s_pend = p.fields[p.name(fmod, "file_request_pending")][1]
+            s_path = p.fields[p.name(fmod, "file_request_path")][1]
+            drain.append(f'''
+            if field({s_pend}) == true {{
+                let _path = text(&field({s_path}));
+                let _res = if _path.is_empty() {{
+                    file_session().list_root()
+                }} else {{
+                    file_session().list(std::path::Path::new(&_path))
+                }};
+                let _listing = match _res {{
+                    Ok(l) => json!({{"ok": true, "path": l.path, "entries": l.entries}}),
+                    Err(_) => json!({{"ok": false, "path": "", "entries": []}}),
+                }};
+                {call(p.names[fmod, fhandler], ["arg(_listing)"])};
+                _progressed = true;
+            }}''')
+        if "file:open" in fb:
+            fmod, fhandler = fb["file:open"]
+            s_pend = p.fields[p.name(fmod, "file_open_pending")][1]
+            drain.append(f'''
+            if field({s_pend}) == true {{
+                {call(p.names[fmod, fhandler], ["arg(V::from(0))"])};
+                _progressed = true;
+            }}''')
+        if drain:
+            complete += "\nfor _ in 0..4 { let mut _progressed = false;" + "\n".join(drain) + "\nif !_progressed { break; } }"
     if "inputs" in p.initial:
         # Capture prop values for dependency widgets with Init or watch so ADR-19
         # prop changes re-run their Init / watch handlers automatically.
@@ -174,12 +241,19 @@ def bindings(p, groups, backend):
         for widx, (mod, _, watched, fn) in enumerate(watch_mods):
             w_slots = [p.fields[p.name(mod, k)][1] for k in watched]
             now = "vec![" + ", ".join(f"field({s})" for s in w_slots) + "]"
-            complete += f"\nif !_initial && _wprev_{widx} != {now} {{ " + call(fn, []) + "; }"
+            complete += f"\nif _initial || _wprev_{widx} != {now} {{ " + call(fn, []) + "; }"
         # A newly mounted controlled widget needs its first identity and
         # revision before it can accept input, even before the timer fires.
         for module in p.props:
             if (module, "Tick") in p.names:
                 complete += "\nif _initial { " + call(p.names[module, "Tick"], []) + "; }"
+    if getattr(p, "widget_context_bindings", None):
+        ctx_calls = []
+        for cidx, (cmod, chandler) in enumerate(p.widget_context_bindings):
+            cfn = p.names[cmod, chandler]
+            cargs = [f'arg(V::String(format!("ctx-{cmod}-{cidx}")))', 'arg(V::from(1200))'][:len(cfn.params)]
+            ctx_calls.append(call(cfn, cargs) + ";")
+        complete += "\nif _initial { " + " ".join(ctx_calls) + " }"
     lines.append(f'''
 const DATABASE_KEY: &str = concat!("aace.store.v1.", {quote(p.package["name"])});
 impl App {{

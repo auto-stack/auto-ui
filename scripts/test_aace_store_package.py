@@ -134,6 +134,21 @@ class StoreIndex(unittest.TestCase):
         self.assertEqual(inv["controls"]["slot"], 1)
         self.assertIn("Grid view", component)
 
+    def test_file_manager_resolves_session_and_packages(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("027-file-manager")
+        self.assertTrue({"collection_view", "prompt_dialog", "form_field_layout", "search_field", "thumbnail_content"}
+                        .issubset(index["modules"]))
+        p = Program(index)
+        self.assertIn("file:list", p.file_bindings)
+        self.assertIn("file:mutate", p.file_bindings)
+        self.assertEqual(len(p.storage_bindings), 4)
+        self.assertIn("ThumbnailContent", p.fragments)
+        component, inv = Layout(p).emit()
+        self.assertIn("CollectionView", inv["controls"])
+        self.assertIn("SearchField", inv["controls"])
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

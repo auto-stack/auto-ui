@@ -497,6 +497,124 @@ class DatabaseWindow(TimerWindow):
 class LauncherWindow(TimerWindow):
     tick = "command_palette_Tick"
 
+
+class FileManagerWindow(TimerWindow):
+    tick = "BootTick"
+    background = ("BootTick", "__TickAll", "search_field_Tick", "prompt_dialog_Tick", "form_field_layout_Tick")
+
+    def verify(self, event, arg=None, **expected):
+        while True:
+            self.remaining()
+            rows = self.trace.read_bytes().split(b"\n")[:-1] if self.trace.exists() else []
+            if len(rows) <= len(self.steps):
+                time.sleep(0.01)
+                continue
+            nxt = json.loads(rows[len(self.steps)])["event"]
+            if event == nxt or nxt not in self.background:
+                break
+            DemoWindow.verify(self, nxt, json.loads(rows[len(self.steps)])["arg"])
+        DemoWindow.verify(self, event, arg, **expected)
+
+    def check_events(self):
+        for line in self.trace.read_bytes().split(b"\n")[len(self.steps):-1]:
+            row = json.loads(line)
+            check(row["pid"] == self.process.pid and row["event"] in self.background,
+                  f"unexpected event {row['event']}")
+
+    def wait_state(self, predicate, message, timeout=5.0):
+        end = time.monotonic() + min(timeout, self.remaining())
+        while time.monotonic() < end:
+            self.remaining()
+            rows = self.trace.read_bytes().split(b"\n")[:-1] if self.trace.exists() else []
+            while len(rows) > len(self.steps):
+                nxt = json.loads(rows[len(self.steps)])
+                if nxt["event"] not in self.background:
+                    break
+                DemoWindow.verify(self, nxt["event"], nxt["arg"])
+                if predicate(self.last):
+                    return self.last
+            if self.last and predicate(self.last):
+                return self.last
+            time.sleep(0.02)
+        raise AssertionError(message)
+
+    def extra_env(self):
+        root = self.out / "fs_root"
+        if not root.exists():
+            (root / "Documents").mkdir(parents=True)
+            (root / "Documents" / "spec.md").write_text("# Spec\n", encoding="utf-8")
+            (root / "alpha.txt").write_text("hello spark\n", encoding="utf-8")
+            (root / "beta.md").write_text("notes\n", encoding="utf-8")
+            (root / ".hidden_note").write_text("secret\n", encoding="utf-8")
+        return {"AUTO_FS_ROOT": str(root), "HOME": str(root)}
+
+
+def file_manager(ui):
+    ui.verify("Init", booting=True)
+    st = ui.wait_state(
+        lambda s: s.get("booting") is False and len(s.get("files_view", [])) == 3,
+        "file manager did not finish boot listing 3 visible entries",
+    )
+    names = sorted(r["name"] for r in st["files_view"])
+    check(names == ["Documents", "alpha.txt", "beta.md"], f"unexpected initial entries: {names}")
+    ui.capture("home-list", "主目录", "Documents", "alpha.txt", "3 个项目")
+    # Toggle grid / list view mode via CollectionView toolbar buttons.
+    ui.button("网格", "collection_view_ViewInput",
+              ["grid", ui.last["current_path"], ui.last["collection_revision"],
+               ui.last["collection_view_instance_token"]], view_mode="grid")
+    ui.capture("grid", "Documents", "alpha.txt")
+    ui.button("列表", "collection_view_ViewInput",
+              ["list", ui.last["current_path"], ui.last["collection_revision"],
+               ui.last["collection_view_instance_token"]], view_mode="list")
+    # Toggle hidden files on and off.
+    press(ui, r"显示/隐藏隐藏项", "ToggleHidden", show_hidden=True)
+    check(len(ui.last["files_view"]) >= 4 and any(r["name"] == ".hidden_note" for r in ui.last["files_view"]),
+          "hidden file did not appear")
+    press(ui, r"显示/隐藏隐藏项", "ToggleHidden", show_hidden=False)
+    check(len(ui.last["files_view"]) == 3, "hidden file did not hide again")
+    # Navigate into Documents via sidebar shortcut, then Back -> Forward -> Up.
+    doc_path = str((ui.out / "fs_root" / "Documents").resolve())
+    press(ui, r"文档$", "NavTo", doc_path, current_path=doc_path)
+    check([r["name"] for r in ui.last["files_view"]] == ["spec.md"], "Documents listing mismatch")
+    press(ui, r"后退", "GoBack")
+    check(len(ui.last["files_view"]) == 3, "GoBack did not return to root")
+    press(ui, r"前进", "GoForward", current_path=doc_path)
+    press(ui, r"上一级", "GoUp")
+    check(len(ui.last["files_view"]) == 3, "GoUp did not return to root")
+    # Create a real folder inside the isolated temp root.
+    press(ui, r"新建文件夹", "NewFolderOpen")
+    if ui.last.get("name_dialog_open"):
+        ui.wait_state(lambda s: bool(s.get("prompt_dialog_binding")), "PromptDialog did not bind")
+        pbind = ui.last["prompt_dialog_binding"]
+        el, _ = ui.inputs()["请输入名称"]
+        ui.call("action", element_id=el, action="type_text", value="sandbox_dir")
+        ui.verify("prompt_dialog_Edit", [pbind, "sandbox_dir"])
+        ui.button("创建", "prompt_dialog_Submit", pbind)
+    else:
+        ui.type("请输入名称...", "sandbox_dir", "SetNewName", "new_modal_name")
+        ui.button("创建", "CommitNew")
+    check((ui.out / "fs_root" / "sandbox_dir").is_dir(), "sandbox_dir was not created on disk")
+    ui.wait_state(lambda s: not s.get("name_dialog_open") and not s.get("new_modal_open")
+                  and s.get("item_count_str") == "4 个项目",
+                  "created folder did not settle in listing")
+    check(any(r["name"] == "sandbox_dir" for r in ui.last["files_view"]), "sandbox_dir missing from listing")
+    for _ in range(30):
+        if "4 个项目" in ui.snapshot():
+            break
+        time.sleep(0.05)
+    ui.capture("created", "sandbox_dir", "4 个项目")
+    # Switch to grid view before exit so preference persistence is verified on reopen.
+    ui.button("网格", "collection_view_ViewInput",
+              ["grid", ui.last["current_path"], ui.last["collection_revision"],
+               ui.last["collection_view_instance_token"]], view_mode="grid")
+
+
+def file_manager_reopened(ui):
+    ui.verify("Init", view_mode="grid")
+    ui.wait_state(lambda s: s.get("booting") is False and len(s.get("files_view", [])) >= 3,
+                  "reopened file manager did not finish boot listing")
+    ui.capture("restored", "主目录", "Documents")
+
     def wait_state(self, predicate, message, timeout=3.5):
         end = time.monotonic() + min(timeout, self.remaining())
         while time.monotonic() < end:
@@ -765,13 +883,15 @@ def video_reopened(ui):
 
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
-           "023": realworld_reopened, "025": sys_monitor_reopened, "028": launcher_reopened}
+           "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
+           "028": launcher_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
-         "028": launcher}
+         "027": file_manager, "028": launcher}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
-           "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow, "028": LauncherWindow}
+           "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
+           "027": FileManagerWindow, "028": LauncherWindow}
 
 
 def main():

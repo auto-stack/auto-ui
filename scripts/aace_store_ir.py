@@ -151,8 +151,10 @@ class Program:
         self.views, self.widgets, self.recipes, self.fragments = {}, {}, {}, {}
         self.callbacks, self.services, self.design, self.constants = {}, {}, {}, []
         self.file_bindings, self.storage_bindings, self.key_bindings = {}, [], []
+        self.widget_context_bindings = []
         self.initial = {}
         self.input_fields, self.computed, self.outputs, self.props, self.watches = {}, {}, {}, {}, {}
+        self.fragment_defaults = {}
         self.symbols = {}
         for module in package["order"]:
             item = package["modules"][module]
@@ -186,7 +188,9 @@ class Program:
                         if item.get("dependency") and self._is_stateless_widget(body):
                             r_view = Reader(body)
                             r_view.take("view")
-                            self.fragments[key] = (module, self._prop_params(args), r_view.block())
+                            plist, pdefs = self._prop_params(args)
+                            self.fragments[key] = (module, plist, r_view.block())
+                            self.fragment_defaults[key] = pdefs
                             continue
                         self.widgets[key] = module
                         if item.get("dependency"):
@@ -233,15 +237,17 @@ class Program:
     def _prop_params(self, args):
         r = Reader(args)
         out = []
+        defaults = {}
         while r.peek():
             name = r.name()
             r.take(":")
             ty = r.typename()
             if r.accept("="):
-                expression(r, self.types)
+                start = r.at
+                defaults[name] = expression(r, self.types)
             out.append((name, ty))
             r.accept(",")
-        return out
+        return out, defaults
 
     def types_for(self, module):
         result = dict(self.types)
@@ -362,6 +368,26 @@ class Program:
         owners = self._find_widget_owners(key, include_named=False)
         if not owners:
             owners = self._find_widget_owners(key, include_named=True)
+        if not owners:
+            # A dependency widget instantiated only inside a stateless fragment
+            # (e.g. Thumbnail -> ThumbnailContent inside a loop) is inlined per item.
+            frag_hit = any(
+                self._matches_widget_tag(tokens, i, key) is not None
+                for _, _, tokens in self.fragments.values()
+                for i in range(len(tokens))
+            )
+            if frag_hit and (module, "") in self.views:
+                plist = list(self.props[module].items())
+                pdefs = {}
+                for fkey, (fmod, ftoks) in list(self.defaults.items()):
+                    if fmod == module:
+                        local = fkey.removeprefix(module + "_")
+                        pdefs[local] = expression(Reader(ftoks), self.types_for(module))
+                self.fragments[key] = (module, plist, self.views[module, ""])
+                self.fragment_defaults[key] = pdefs
+                del self.widgets[key]
+                del self.props[module]
+                return
         check(len(owners) == 1, f"expected one instance of {key}")
         parent, r, env, mounted = owners[0]
         outputs = self.outputs[module]
@@ -391,13 +417,11 @@ class Program:
                       f"wrong event type {name}")
                 outputs[event_key] = fn
             r.accept(",")
-        # Optional widget outputs (e.g. error, retry) may have no listener.
-        for event, target in outputs.items():
-            if not isinstance(target, Function):
-                check(event in ("error", "retry"), f"unbound event on {key}: {event}")
+        # Unbound widget outputs still have their emit argument counts checked
+        # during lowering and execute as checked no-ops at runtime.
 
     def wire_callbacks(self):
-        for key, module in self.widgets.items():
+        for key, module in list(self.widgets.items()):
             if module in self.props:
                 self.wire_props(key, module)
                 continue
@@ -582,6 +606,8 @@ class Program:
                     parts = binding.split(":", 2)
                     check(len(parts) == 3, f"invalid storage binding {binding}")
                     self.storage_bindings.append((parts[1], parts[2], module, handler))
+                elif binding == "widget:context":
+                    self.widget_context_bindings.append((module, handler))
                 elif binding.startswith("widget:"):
                     pass
                 else:
@@ -726,6 +752,7 @@ class Lower:
         self.locals = {key: f"x{i}" for i, (key, _) in enumerate(fn.params)}
         self.local_types = {key: ty for key, ty in fn.params}
         self.next = 0
+        self.try_depth = 0
         self.lines = []
         self.line = self.lines.append
 
@@ -914,8 +941,42 @@ class Lower:
                 module = self.p.resolve_store_call(self.module, owner[1], key)
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
+            elif owner == ("id", "Env") and key == "get" and len(args) == 1:
+                return api(76, *args)
+            elif owner == ("id", "Time") and key == "now_ms" and not args:
+                return api(74)
             elif owner == ("id", "Process") and key == "exit" and len(args) == 1:
                 return api(69, *args)
+            elif owner == ("id", "process") and key == "spawn" and len(args) == 1:
+                return api(37)
+            elif owner == ("id", "fs"):
+                fs_ops = {
+                    "join": (0, 2), "mtime": (1, 1), "read_dir_names": (2, 1),
+                    "read_dir": (3, 1), "rename": (4, 2), "copy_recursive": (5, 2),
+                    "canonical": (6, 1), "session_root": (7, 0), "session_list": (8, 1),
+                    "session_mutate": (9, 3),
+                }
+                check(key in fs_ops, f"unsupported fs.{key}")
+                sub, count = fs_ops[key]
+                check(count == len(args), f"incorrect argument count fs.{key}")
+                if count == 3:
+                    self.line(api(50, 0, args[2]))
+                    return api(77, sub, args[0], args[1])
+                return api(77, sub, *args)
+            elif owner == ("id", "file"):
+                file_ops = {
+                    "is_dir": (10, 1), "size": (11, 1), "exists": (12, 1),
+                    "create_dir": (13, 1), "write_text": (14, 2), "remove_dir": (15, 1),
+                    "delete": (16, 1),
+                }
+                check(key in file_ops, f"unsupported file.{key}")
+                sub, count = file_ops[key]
+                check(count == len(args), f"incorrect argument count file.{key}")
+                return api(77, sub, *args)
+            elif owner == ("id", "path") and key == "extension" and len(args) == 1:
+                return api(77, 17, args[0])
+            elif owner == ("id", "image") and key == "thumb" and len(args) == 2:
+                return api(77, 18, args[0], args[1])
             elif owner == ("id", "sys"):
                 sys_ops = {
                     "cpu_usage": (0, 0), "cpu_count": (1, 0), "cpu_brand": (2, 0),
@@ -942,6 +1003,8 @@ class Lower:
                 return api({"floor": 49, "cos": 59, "sin": 60}[key], *args)
             elif owner == ("id", "math") and key == "atan2" and len(args) == 2:
                 return api(61, *args)
+            elif owner == ("id", "math") and key == "random" and not args:
+                return api(75)
             elif owner == ("id", "json"):
                 if key == "to_value" and len(args) == 1:
                     return args[0]
@@ -958,25 +1021,32 @@ class Lower:
             elif key == "slice" and len(args) == 1:
                 return api(68, self.value(owner), args[0])
             else:
-                op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
+                op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0), "to_lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
                              "to_string": (39, 0), "str": (39, 0), "trim": (42, 0),
                              "to_int": (43, 0), "parse_float": (52, 0), "to_float": (52, 0),
                              "split": (55, 1), "slice": (58, 2), "sub": (58, 2),
                              "replace": (62, 2), "remove": (65, 1), "starts_with": (66, 1),
-                             "ends_with": (67, 1), "pop": (70, 0)}[key]
+                             "ends_with": (67, 1), "pop": (70, 0), "codepoint_at": (78, 1),
+                             "char_at": (79, 1), "to_codepoint": (80, 0)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
             if key == "Some" and len(args) == 1:
                 return args[0]
+            if key == "json_str" and len(args) == 1:
+                return api(18, args[0])
+            if key == "json_object_text" and len(args) == 3:
+                return api(72, *args)
+            if key == "json_object_i32" and len(args) == 3:
+                return api(73, *args)
             if key in self.p.callbacks.get(module, {}):
                 module, key = self.p.entry, self.p.callbacks[module][key]
             else:
                 for origin, imported in imports.items():
                     if key in imported:
                         module = origin.split(".", 1)[1] if "." in origin and origin not in self.p.package["modules"] else origin
-        elif ref[0] == "emit":
+        elif ref[0] == "emit" or (ref[0] == "model" and (module, key) not in self.p.names and key in self.p.outputs.get(module, {})):
             event = self.p.outputs[module][key]
             if not isinstance(event, Function):
                 check(len(args) == len(event), f"incorrect argument count {key}")
@@ -1093,6 +1163,8 @@ class Lower:
                 if probe.peek() == "let":
                     probe.take("let")
                     probe.name()
+                    if probe.peek() != "=":
+                        probe.typename()
                     probe.take("=")
                     parsed = expression(probe, self.p.types_for(self.module))
                     if parsed[:2] == ("call", ("member", ("id", "json"), "parse")):
@@ -1104,10 +1176,12 @@ class Lower:
                         continue
                 # Store outputs, REST adapters and fallible statements share
                 # the calling frame. Save the arena before executing `try`.
-                check(not any(t.text in ("return", "break") for t in body),
+                check(not any(t.text == "break" for t in body),
                       "control transfer across a transactional call")
                 self.line(api(40))
+                self.try_depth += 1
                 self.block(body)
+                self.try_depth -= 1
                 self.line(f"if {api(41)} != 0 {{")
                 self.block(fallback)
                 self.line("}")
@@ -1118,7 +1192,15 @@ class Lower:
             elif r.accept("return"):
                 payload = r.peek() and not r.tokens[r.at].newline
                 value = self.value(expression(r, self.p.types_for(self.module))) if payload else "0"
-                self.line("return " + value)
+                if self.try_depth > 0:
+                    ret_var = self.temp(value)
+                    self.line(f"if {api(51)} == 0 {{")
+                    for _ in range(self.try_depth):
+                        self.line(api(41))
+                    self.line(f"return {ret_var}")
+                    self.line("}")
+                else:
+                    self.line("return " + value)
             else:
                 node = expression(r, self.p.types_for(self.module))
                 if r.peek() in ("=", "-=", "+="):

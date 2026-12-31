@@ -198,6 +198,127 @@ fn sys_op(sub: i32, arg: Option<&V>) -> Option<V> {
     })
 }
 
+fn file_session() -> &'static auto_host_runtime::file_session::FileSession {
+    use auto_host_runtime::file_session::{FileSession, FileWritePermissions};
+    static SESSION: std::sync::OnceLock<FileSession> = std::sync::OnceLock::new();
+    SESSION.get_or_init(|| {
+        let session = FileSession::default();
+        let root = std::env::var("AUTO_FS_ROOT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.trim().is_empty()))
+            .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.trim().is_empty()));
+        if let Some(dir) = root {
+            let perms = FileWritePermissions {
+                create: true,
+                rename: true,
+                copy: true,
+                delete: true,
+            };
+            let _ = session.grant(std::path::Path::new(&dir), perms);
+        }
+        session
+    })
+}
+
+fn copy_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+    } else {
+        std::fs::copy(src, dst)?;
+    }
+    Ok(())
+}
+
+fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
+    use std::path::Path;
+    Some(match sub {
+        0 => {
+            let base = Path::new(a?.as_str()?);
+            V::String(base.join(b?.as_str()?).to_string_lossy().into_owned())
+        }
+        1 => {
+            let secs = std::fs::metadata(a?.as_str()?)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            V::from(secs)
+        }
+        2 => {
+            let mut names = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(a?.as_str()?) {
+                for entry in rd.flatten() {
+                    names.push(V::String(entry.file_name().to_string_lossy().into_owned()));
+                }
+            }
+            V::Array(names)
+        }
+        3 => {
+            let mut names = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(a?.as_str()?) {
+                for entry in rd.flatten() {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            V::String(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
+        }
+        4 => {
+            std::fs::rename(a?.as_str()?, b?.as_str()?).ok()?;
+            V::Null
+        }
+        5 => {
+            copy_recursive(Path::new(a?.as_str()?), Path::new(b?.as_str()?)).ok()?;
+            V::Null
+        }
+        6 => {
+            let p = std::fs::canonicalize(a?.as_str()?).ok().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            V::String(p)
+        }
+        7 => V::String(file_session().read_root().unwrap_or_default()),
+        8 => {
+            let path = a?.as_str()?;
+            let res = if path.is_empty() {
+                file_session().list_root()
+            } else {
+                file_session().list(Path::new(path))
+            };
+            match res {
+                Ok(listing) => V::String(json!({
+                    "ok": true, "path": listing.path, "entries": listing.entries
+                }).to_string()),
+                Err(_) => V::String(String::new()),
+            }
+        }
+        9 => {
+            let op = a?.as_str()?;
+            let path = b?.as_str()?;
+            let target = c?.as_str()?;
+            let ok = auto_host_runtime::file_session::FileMutation::from_request(op, path, target)
+                .is_some_and(|m| file_session().mutate(m).is_ok());
+            V::Bool(ok)
+        }
+        10 => V::Bool(Path::new(a?.as_str()?).is_dir()),
+        11 => V::from(std::fs::metadata(a?.as_str()?).map(|m| m.len() as i64).unwrap_or(-1)),
+        12 => V::Bool(Path::new(a?.as_str()?).exists()),
+        13 => { std::fs::create_dir(a?.as_str()?).ok()?; V::Null }
+        14 => { std::fs::write(a?.as_str()?, b?.as_str()?).ok()?; V::Null }
+        15 => { std::fs::remove_dir(a?.as_str()?).ok()?; V::Null }
+        16 => { std::fs::remove_file(a?.as_str()?).ok()?; V::Null }
+        17 => {
+            let ext = Path::new(a?.as_str()?).extension().and_then(|e| e.to_str()).unwrap_or("").to_owned();
+            V::String(ext)
+        }
+        18 => V::String(a?.as_str()?.to_owned()),
+        _ => return None,
+    })
+}
+
 impl Arena {
     fn put(&mut self, v: V) -> i32 {
         self.items.push(v);
@@ -432,6 +553,62 @@ impl Arena {
             71 => {
                 let key = self.get(y)?.as_str()?;
                 V::Bool(self.get(x)?.as_object().is_some_and(|m| m.contains_key(key)))
+            }
+            72 => {
+                let raw = self.get(x)?.as_str()?;
+                let key = self.get(y)?.as_str()?;
+                let fallback = self.get(z)?.as_str()?.to_owned();
+                let out = serde_json::from_str::<V>(raw)
+                    .ok()
+                    .and_then(|v| v.as_object()?.get(key)?.as_str().map(|s| s.to_owned()))
+                    .unwrap_or(fallback);
+                V::String(out)
+            }
+            73 => {
+                let raw = self.get(x)?.as_str()?;
+                let key = self.get(y)?.as_str()?;
+                let fallback = integer(self.get(z)?)?;
+                let out = serde_json::from_str::<V>(raw)
+                    .ok()
+                    .and_then(|v| v.as_object()?.get(key).and_then(integer))
+                    .unwrap_or(fallback);
+                V::from(out)
+            }
+            74 => {
+                let ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                V::from(ms)
+            }
+            75 => {
+                use std::hash::{BuildHasher, Hasher};
+                let h = std::collections::hash_map::RandomState::new().build_hasher().finish();
+                V::from((h as f64) / (u64::MAX as f64))
+            }
+            76 => {
+                let key = self.get(x)?.as_str()?;
+                V::String(std::env::var(key).unwrap_or_default())
+            }
+            77 => {
+                let a = if y != 0 { self.get(y) } else { None };
+                let b = if z != 0 { self.get(z) } else { None };
+                let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
+                fs_op(x, a, b, c)?
+            }
+            78 => {
+                let s = self.get(x)?.as_str()?;
+                let idx = usize::try_from(integer(self.get(y)?)?).ok()?;
+                V::from(s.chars().nth(idx).map(|c| c as i32).unwrap_or(0))
+            }
+            79 => {
+                let s = self.get(x)?.as_str()?;
+                let idx = usize::try_from(integer(self.get(y)?)?).ok()?;
+                V::String(s.chars().nth(idx).map(|c| c.to_string()).unwrap_or_default())
+            }
+            80 => {
+                let s = self.get(x)?.as_str()?;
+                V::from(s.chars().next().map(|c| c as i32).unwrap_or(0))
             }
             _ => return None,
         };
