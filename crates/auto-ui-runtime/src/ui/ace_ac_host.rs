@@ -1373,8 +1373,8 @@ mod tests {
         assert_eq!(provider.open_jobs(), 0, "the cancelled job was reaped");
     }
 
-    /// The default host lists exactly what it serves: no editor service it
-    /// would fail inside a handler, and not `fs.tree`.
+    /// Pin the served subset in ABI order, including PLAN-1217 editor and tree
+    /// operations. The package still needs the corresponding capability grants.
     #[test]
     fn the_default_host_serves_exactly_what_it_lists() {
         let served: Vec<&str> = UiAcHostProvider::new()
@@ -1396,11 +1396,22 @@ mod tests {
                 "auto.http.delete.v1",
                 "auto.widget.editor.cursor-line.v1",
                 "auto.widget.editor.cursor-col.v1",
+                "auto.widget.editor.text.v1",
+                "auto.widget.editor.set-text.v1",
                 "auto.widget.editor.selection-len.v1",
+                "auto.widget.editor.undo.v1",
+                "auto.widget.editor.redo.v1",
+                "auto.widget.editor.select-all.v1",
+                "auto.widget.editor.cut.v1",
+                "auto.widget.editor.copy.v1",
+                "auto.widget.editor.paste.v1",
+                "auto.widget.editor.fold-toggle.v1",
+                "auto.widget.editor.fold-hidden-count.v1",
                 "auto.widget.file.exists.v1",
                 "auto.widget.file.read-text.v1",
                 "auto.widget.file.write-text.v1",
                 "auto.widget.fs.join.v1",
+                "auto.widget.fs.tree.v1",
                 "auto.widget.process.exit.v1",
                 "auto.widget.env.get.v1",
             ]

@@ -2414,7 +2414,9 @@ mod p980_cond_render_tests {
             expr: str_lit(label),
             span: sp,
         }
-    }    /// PLAN-118（T-06 回归）：031-paint 的 linked front（widget 级 package 导入 +
+    }
+
+    /// PLAN-118（T-06 回归）：031-paint 的 linked front（widget 级 package 导入 +
     /// 惰性 view-data 模型）经包面 SFC 生成器出件——子 widget 通道/站点内联、
     /// 入口组件位齐全；生产 `str` 面已归一（storage → 状态字段）。
     #[test]
@@ -2437,6 +2439,17 @@ mod p980_cond_render_tests {
             sfc.app.contains("[\"cancelled\"]: \"PickCancelled\""),
             "unit cancel maps to the parent handler"
         );
-        assert!(!sfc.app.contains("storage.set"), "storage surface is normalized to model state");
+        // Paint's save and load must share a model field. The embedded widget
+        // runtime also has its own Map.get/set fallback for other packages.
+        assert!(prepared.contains(".__st_paint_canvas_v1 ="));
+        assert!(prepared.contains("= .__st_paint_canvas_v1"));
+        let runtime = ace_a2x_ts::script_widget_runtime_body();
+        let (before, after) = sfc.app
+            .split_once(runtime.as_str())
+            .expect("embedded widget runtime");
+        for app in [before, after] {
+            assert!(!app.contains("storage.set"), "save must use model state");
+            assert!(!app.contains("storage.get"), "load must use model state");
+        }
     }
 }
