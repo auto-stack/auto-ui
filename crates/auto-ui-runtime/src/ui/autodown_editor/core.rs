@@ -6489,8 +6489,20 @@ pub fn read_mode_selection() -> Option<String> {
 }
 
 pub fn read_mode_copy() -> bool {
-    read_mode_selection().is_some_and(|s| !s.is_empty()
-        && crate::ui::clipboard::clipboard_set_confirmed(&s))
+    copy_read_selection(
+        read_mode_selection(),
+        crate::ui::clipboard::clipboard_set_detailed,
+    )
+}
+
+fn copy_read_selection(
+    selection: Option<String>,
+    write: impl FnOnce(&str) -> crate::ui::clipboard::ClipboardWriteOutcome,
+) -> bool {
+    // A queued proxy write does not confirm that the clipboard accepted the text.
+    selection.is_some_and(|s| {
+        !s.is_empty() && write(&s) == crate::ui::clipboard::ClipboardWriteOutcome::Committed
+    })
 }
 
 fn lru_tick() -> u64 {
@@ -6672,6 +6684,22 @@ impl<'a> SendEdit<'a> {
 mod tests {
     use super::*;
     use crate::ui::code_editor::core::NullClipboard;
+
+    #[test]
+    fn read_mode_copy_requires_confirmed_nonempty_text() {
+        use crate::ui::clipboard::ClipboardWriteOutcome::{Committed, Failed, Queued};
+
+        for empty in [None, Some(String::new())] {
+            assert!(!copy_read_selection(empty, |_| panic!("empty selection")));
+        }
+        for (outcome, expected) in [(Committed, true), (Queued, false), (Failed, false)] {
+            let copied = copy_read_selection(Some("a\nb".into()), |text| {
+                assert_eq!(text, "a\nb");
+                outcome
+            });
+            assert_eq!(copied, expected);
+        }
+    }
 
     const WHITE: Rgba = Rgba {
         r: 1.,
