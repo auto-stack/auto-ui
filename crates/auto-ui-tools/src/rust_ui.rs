@@ -6626,7 +6626,7 @@ pub fn generate_shell_pack_lib(output_dir: &Path) -> AutoResult<()> {
 
 /// 交付闭包内受管源码 crate（相对 crates/；含 auto-lang 全库——语言源码
 /// 尚未拆完，属如实披露的受管包含，非"纯 core/独立 UI 仓"）。
-pub const DELIVERY_CRATES: [&str; 50] = [
+pub const DELIVERY_CRATES: [&str; 54] = [
     "auto-lang",
     "auto-val",
     "auto-atom",
@@ -6644,6 +6644,9 @@ pub const DELIVERY_CRATES: [&str; 50] = [
     "av",
     "av-core",
     "core",
+    // Both the default generated frontend and the handwritten core share the AST.
+    "ace-frontend-autoparser",
+    "ace-source-ast",
     "foreign-contract",
     "lowering",
     "semantics",
@@ -6680,6 +6683,9 @@ pub const DELIVERY_CRATES: [&str; 50] = [
     // PLAN-814 T-01 骨架起 auto-lang 的必需 path 依赖（UI 运行域骨架——
     // B/T-04 迁入真实 renderer/宿主 adapter；当前为文档骨架，闭包零额外面）。
     "auto-ui-runtime",
+    // The editor CST runtime and compiled desktop shell are unconditional dependencies.
+    "auto-parser-core",
+    "shell-pack",
     // PLAN-815 T-04 起受管交付随包发行 UI 工具链（合同 §1 增补
     // auto-tool-protocol/auto-ui-tools；工具的生成主体闭包含 auto-api-gen
     //（api 生成单算法）；R1-F01 补 auto-project-model（协议 crate 的 path
@@ -6875,6 +6881,7 @@ const PROJECTION_AUTO_UI_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpe
     dep_rewrites: &[],
     path_rewrites: &[
         ("../../../auto-lang/crates/", "../"),
+        ("../../../auto-parser/crates/", "../"),
         ("../../../auto-web/crates/", "../"),
     ],
 };
@@ -6920,6 +6927,7 @@ const CHECKED_RUNTIME: DeliveryProjectionSpec = DeliveryProjectionSpec {
     feature_rewrites: &[PROJECTION_AUTO_UI_RUNTIME.feature_rewrites[2]],
     path_rewrites: &[
         ("../../../auto-lang/crates/", "../"),
+        ("../../../auto-parser/crates/", "../"),
         ("../../../auto-web/crates/", "../"),
         ("../../../auto-lang/experimental/", "../../experimental/"),
         ("../../../auto-down/", "../../auto-down/"),
@@ -7198,7 +7206,59 @@ fn delivery_producer_root() -> AutoResult<PathBuf> {
 
 #[cfg(test)]
 use auto_api_gen::source_owner::installed_ui_source as delivery_installed_ui_source;
-use auto_api_gen::source_owner::ui_crate_source as delivery_crate_source;
+fn delivery_crate_source(producer_root: &Path, name: &str) -> AutoResult<PathBuf> {
+    use auto_api_gen::source_owner::{is_managed_sdk, ui_crate_source, valid_source_crate};
+    if name != "auto-parser-core" {
+        return ui_crate_source(producer_root, name);
+    }
+    // Follow the runtime's own group, including an explicit UI source override.
+    // Never borrow a sibling checkout for a managed SDK.
+    let runtime = ui_crate_source(producer_root, "auto-ui-runtime")?;
+    let ui = runtime.parent().and_then(Path::parent).ok_or("delivery: invalid UI root")?;
+    let source = if is_managed_sdk(ui) {
+        ui.join("crates").join(name)
+    } else {
+        ui.parent().ok_or("delivery: missing UI group")?.join("auto-parser/crates").join(name)
+    };
+    if !valid_source_crate(&source, name) {
+        return Err(format!("delivery: invalid {name} source: {}", source.display()).into());
+    }
+    Ok(source)
+}
+
+/// auto-parser-core inherits both package metadata and deps from auto-parser.
+/// Resolve them before relocating the crate into the unrelated delivery workspace.
+fn delivery_parser_manifest(src: &Path, manifest: &str) -> AutoResult<String> {
+    let mut doc: toml::Value = toml::from_str(manifest)?;
+    let root = src.parent().and_then(Path::parent).ok_or("delivery: invalid parser root")?;
+    let workspace: toml::Value = toml::from_str(&fs::read_to_string(root.join("Cargo.toml"))?)?;
+    for section in ["package", "dependencies"] {
+        let fields = doc.get_mut(section).and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| format!("delivery: auto-parser-core missing [{section}]"))?;
+        for (key, field) in fields.iter_mut() {
+            if field.get("workspace").and_then(toml::Value::as_bool) != Some(true) {
+                continue;
+            }
+            if field.as_table().is_some_and(|t| t.len() != 1) {
+                return Err(format!("delivery: unsupported auto-parser-core override {section}.{key}").into());
+            }
+            *field = workspace.get("workspace").and_then(|ws| ws.get(section))
+                .and_then(|entries| entries.get(key)).cloned()
+                .ok_or_else(|| format!("delivery: missing auto-parser workspace.{section}.{key}"))?;
+            if let Some(path) = field.get_mut("path") {
+                let name = path.as_str().and_then(|p| p.strip_prefix("../auto-lang/crates/"))
+                    .filter(|name| DELIVERY_CRATES.contains(name))
+                    .ok_or_else(|| format!("delivery: unsupported auto-parser dependency {key}"))?;
+                *path = toml::Value::String(format!("../{name}"));
+            }
+        }
+    }
+    // The parser repository's README is not a file in the relocated app.
+    if doc["package"].get("readme").and_then(toml::Value::as_str) == Some("../../README.md") {
+        doc["package"]["readme"] = toml::Value::Boolean(false);
+    }
+    Ok(toml::to_string(&doc)?)
+}
 
 /// producer git 身份（best-effort：非 git 检出记录 null）。
 fn delivery_git_identity(root: &Path) -> (Option<String>, bool) {
@@ -8633,24 +8693,24 @@ fn generate_rust_ui_delivery_inner(
         // PLAN-906：auto-web-contract 单源迁语言仓——lang 类别默认分支解析，
         // receipt/origin owner=auto-lang；web 类别仅剩 auto-web 实现 crate。
         let web = matches!(name, "auto-web");
-        let selected_receipt = if ui {
+        let parser = name == "auto-parser-core";
+        let origin_repo = if ui {
+            "auto-ui"
+        } else if parser {
+            "auto-parser"
+        } else if web {
+            "auto-web"
+        } else {
+            "auto-lang"
+        };
+        let selected_receipt = if ui || parser {
             ui_receipt
         } else {
             installed_receipt.as_ref()
         };
         if let Some(receipt) = selected_receipt {
             let rel = format!("crates/{name}");
-            receipt.require_package(
-                name,
-                if ui {
-                    "auto-ui"
-                } else if web {
-                    "auto-web"
-                } else {
-                    "auto-lang"
-                },
-                &rel,
-            )?;
+            receipt.require_package(name, origin_repo, &rel)?;
             // Verify the actual staged bytes against the receipt frozen for
             // this particular owner, before any manifest projection.
             receipt.verify_tree(&rel, &dst)?;
@@ -8695,6 +8755,14 @@ fn generate_rust_ui_delivery_inner(
                 &PROJECTION_AUTO_UI_COMPILER
             };
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), spec)?;
+        } else if parser {
+            let manifest = dst.join("Cargo.toml");
+            let text = fs::read_to_string(&manifest)?;
+            let projected = delivery_parser_manifest(&src, &text)?;
+            if projected != text {
+                fs::write(&manifest, projected)?;
+                edits.push("resolve auto-parser workspace inheritance".to_owned());
+            }
         } else if matches!(name, "auto-ui-dialect" | "shell-pack") {
             // PLAN-831 T-06：UI 仓侧受管 crate——跨仓语言基础 path 前缀投影
             // （PLAN-901 r2：spec 内补 web 仓前缀改写）。
@@ -8709,20 +8777,6 @@ fn generate_rust_ui_delivery_inner(
             // 经下方 lang 前缀改写为交付根兄弟形 ../auto-web-contract）。
             edits = delivery_apply_projection(&dst.join("Cargo.toml"), &PROJECTION_AUTO_WEB)?;
         }
-        let origin_repo = if matches!(
-            name,
-            "auto-ui-dialect"
-                | "auto-ui-compiler"
-                | "auto-ui-runtime"
-                | "auto-ui-tools"
-                | "shell-pack"
-        ) {
-            "auto-ui"
-        } else if web {
-            "auto-web"
-        } else {
-            "auto-lang"
-        };
         crate_entries.push(serde_json::json!({
             "name": name,
             "kind": "source",
@@ -11090,11 +11144,17 @@ fn main() {{
                 local.join("Cargo.toml")
             } else if lang_crates.join(name).join("Cargo.toml").is_file() {
                 lang_crates.join(name).join("Cargo.toml")
+            } else if name == "auto-parser-core" {
+                manifest_dir.join("../../../auto-parser/crates/auto-parser-core/Cargo.toml")
             } else {
                 web_crates.join(name).join("Cargo.toml")
             };
-            let manifest = std::fs::read_to_string(&manifest_path)
+            let mut manifest = std::fs::read_to_string(&manifest_path)
                 .unwrap_or_else(|e| panic!("{} manifest unreadable: {e}", name));
+            if name == "auto-parser-core" {
+                manifest = delivery_parser_manifest(manifest_path.parent().unwrap(), &manifest)
+                    .expect("resolve parser workspace dependencies");
+            }
             let parsed: toml::Value = toml::from_str(&manifest)
                 .unwrap_or_else(|e| panic!("{} manifest unparsable: {e}", name));
             // 投影剥除豁免面：vendored manifest 中被 DeliveryProjectionSpec
@@ -11126,7 +11186,9 @@ fn main() {{
                     // ../../../auto-lang|auto-ui/crates/<n> → 目标=包名 <n>。
                     let cross = norm
                         .strip_prefix("../../../auto-lang/crates/")
-                        .or_else(|| norm.strip_prefix("../../../auto-ui/crates/"));
+                        .or_else(|| norm.strip_prefix("../../../auto-ui/crates/"))
+                        .or_else(|| norm.strip_prefix("../../../auto-web/crates/"))
+                        .or_else(|| norm.strip_prefix("../../../auto-parser/crates/"));
                     let target: String = match cross {
                         Some(t) => t.to_string(),
                         None => {
@@ -13738,6 +13800,17 @@ test-cases = []
         );
         // PLAN-901 r2/§5.5：交付闭包 web owner 成员随包（890 谱系缺口修复），
         // 跨仓 path 投影为包内兄弟、根 manifest 携带 web 继承包表。
+        for member in ["ace-frontend-autoparser", "ace-source-ast", "shell-pack", "auto-parser-core"] {
+            assert!(delivery.join("crates").join(member).join("Cargo.toml").is_file(), "{member}");
+        }
+        let dependency_path = |name: &str, dep: &str| {
+            let file = delivery.join("crates").join(name).join("Cargo.toml");
+            let doc: toml::Value = toml::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            doc["dependencies"][dep]["path"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(dependency_path("auto-ui-runtime", "auto-parser-core"), "../auto-parser-core");
+        assert_eq!(dependency_path("auto-parser-core", "ace-syntax-runtime"), "../syntax-runtime");
+        assert_eq!(dependency_path("auto-ui-tools", "shell-pack"), "../shell-pack");
         assert!(delivery.join("crates/auto-web/Cargo.toml").is_file());
         assert!(delivery
             .join("crates/auto-web-contract/Cargo.toml")
