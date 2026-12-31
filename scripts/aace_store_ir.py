@@ -146,7 +146,7 @@ class Program:
         self.store_by_name = {}
         self.store_name = None
         self.functions, self.names, self.messages = [], {}, {}
-        self.types, self.fields, self.defaults = {}, {}, {}
+        self.types, self.module_types, self.fields, self.defaults = {}, {}, {}, {}
         self.views, self.widgets, self.recipes, self.fragments = {}, {}, {}, {}
         self.callbacks, self.services, self.design, self.constants = {}, {}, {}, []
         self.initial = {}
@@ -160,7 +160,8 @@ class Program:
                 key, kind = decl["name"], decl["kind"]
                 if kind == 'type':
                     members = dict(params(body))
-                    check(self.types.setdefault(key, members) == members, f"inconsistent record layout {key}")
+                    self.module_types[module, key] = members
+                    self.types.setdefault(key, members)
                 elif kind == 'var':
                     self.field(module, key, decl["result"], body)
                 elif kind == 'tag':
@@ -194,12 +195,33 @@ class Program:
                     check(kind == 'use', f"unexpected Store declaration {kind}")
         self.wire_callbacks()
         self.bind_inputs()
+        for _, callback in self.services.items():
+            for ty in self.messages.get(callback, []):
+                for name in (ty, *(v.lstrip("?[]") for v in self.types.get(ty, {}).values())):
+                    back_def = self.module_types.get(("back.api", name))
+                    if back_def is None:
+                        continue
+                    for (mod, mname), members in self.module_types.items():
+                        if not mod.startswith("back.") and mname == name:
+                            check(back_def == members, f"inconsistent record layout {name}")
         for kind in ("model", "database"):
             self.initial[kind] = self.add(self.entry, "__init_" + kind, [], None, [], False)
         if self.input_fields:
             self.initial["inputs"] = self.add(self.entry, "__sync_props", [], None, [], False)
         self.units = [Lower(self, f).emit() for f in self.functions]
         self.floats, self.strings = {}, {}
+
+    def types_for(self, module):
+        result = dict(self.types)
+        imports = self.package["modules"].get(module, {}).get("imports", {})
+        for origin, names in imports.items():
+            for name in names:
+                if (origin, name) in self.module_types:
+                    result[name] = self.module_types[origin, name]
+        for (mod, name), members in self.module_types.items():
+            if mod == module:
+                result[name] = members
+        return result
 
     def widget_props(self, module, args):
         r = Reader(args)
@@ -212,7 +234,7 @@ class Program:
             ty = r.typename()
             if r.accept("="):
                 start = r.at
-                expression(r, self.types)
+                expression(r, self.types_for(module))
                 default_tokens = r.tokens[start:r.at]
             else:
                 default_src = {"str": '""', "bool": "false", "int": "0", "float": "0.0",
@@ -226,10 +248,14 @@ class Program:
     def _matches_widget_tag(body, i, key):
         if body[i].text == key and i + 1 < len(body) and body[i+1].text == "(":
             return i + 1
-        if (i + 3 < len(body) and body[i+1].text == "-" and body[i+3].text == "("):
-            pascal = body[i].text.capitalize() + body[i+2].text.capitalize()
-            if pascal == key:
-                return i + 3
+        parts = [body[i].text]
+        j = i + 1
+        while j + 1 < len(body) and body[j].text == "-":
+            parts.append(body[j + 1].text)
+            j += 2
+        if len(parts) >= 2 and j < len(body) and body[j].text == "(":
+            if "".join(p.capitalize() for p in parts) == key:
+                return j
         return None
 
     def wire_props(self, key, module):
@@ -253,7 +279,7 @@ class Program:
         while r.peek():
             name = r.name()
             r.take(":")
-            expr = expression(r, self.types)
+            expr = expression(r, self.types_for(parent))
             if name in self.props[module]:
                 self.input_fields[self.name(module, name)] = (parent, expr)
             else:
@@ -302,7 +328,7 @@ class Program:
                         default = "[]"
                     check(default is not None, f"unsupported property type {ty}")
                     self.field(module, name, ty, lex(default.encode()))
-                    self.input_fields[self.name(module, name)] = (self.entry, expression(props, self.types))
+                    self.input_fields[self.name(module, name)] = (self.entry, expression(props, self.types_for(self.entry)))
                     resolved[name] = None
                 props.accept(',')
             check(required.keys() == resolved.keys(), f"incorrect callback list for {key}")
@@ -342,7 +368,7 @@ class Program:
                            if props[j+1].text == ":" and p.text in ("value", "oninput")}
                 if set(indices) != {"value", "oninput"}:
                     continue
-                value = expression(Reader(props[indices["value"]:]), self.types)
+                value = expression(Reader(props[indices["value"]:]), self.types_for(module))
                 if value[0] != "model":
                     continue
                 field = value[1]
@@ -431,7 +457,7 @@ class Program:
                 cond = None
                 if args.accept(",") and args.accept("when"):
                     args.take(":")
-                    cond = expression(args, self.types)
+                    cond = expression(args, self.types_for(module))
                 check(not args.peek(), f"unexpected timer options in {module}.{key}")
                 self.timers[module, key] = (int(ms), cond) if cond is not None else int(ms)
                 t.accept(",")
@@ -588,7 +614,7 @@ class Lower:
                 if module.startswith('back.') == db:
                     self.module = module
                     r = Reader(tokens)
-                    value = self.value(expression(r, self.p.types))
+                    value = self.value(expression(r, self.p.types_for(self.module)))
                     check(not r.peek(), f"invalid initializer {key}")
                     if self.p.fields[key][0] == "float":
                         value = api(63, value)
@@ -598,7 +624,7 @@ class Lower:
                 if self.f.name == handler:
                     self.line(api(3, self.slot(self.p.name(module, field)), "x0"))
             try:
-                self.block(self.f.tokens)
+                self.block(self.f.tokens, tail=True)
             except (ValueError, KeyError) as e:
                 raise ValueError(f"{self.f.name}: {e}") from e
         if not self.lines[-1].startswith("return "):
@@ -621,8 +647,9 @@ class Lower:
         if kind == "lit":
             return self.p.literal(node[1])
         if kind == "cast":
-            check(node[1] == "int", f"unsupported cast {node[1]}")
-            return api(43, self.value(node[2]))
+            cast_op = {"int": 43, "float": 63, "str": 39}.get(node[1])
+            check(cast_op is not None, f"unsupported cast {node[1]}")
+            return api(cast_op, self.value(node[2]))
         if kind == "choice":
             out = self.temp(0)
             self.line(f"if {api(10, self.value(node[1]))} != 0 {{")
@@ -636,7 +663,7 @@ class Lower:
             for i, chunk in enumerate(re.split(r"\$\{([^{}]+)\}", node[1])):
                 if i % 2:
                     r = Reader(lex(chunk.encode()))
-                    item = self.value(expression(r, self.p.types))
+                    item = self.value(expression(r, self.p.types_for(self.module)))
                     check(not r.peek(), f"bad interpolation {chunk}")
                 else:
                     check("$" + "{" not in chunk, "bad interpolation")
@@ -651,7 +678,7 @@ class Lower:
             return text
         if kind == "model" and (self.module, node[1]) in self.p.computed:
             r = Reader(self.p.computed[self.module,node[1]])
-            result = self.value(expression(r, self.p.types))
+            result = self.value(expression(r, self.p.types_for(self.module)))
             check(not r.peek(), f"unsupported computed reference {node}")
             return result
         slot = self.field(node)
@@ -708,6 +735,11 @@ class Lower:
             from aace_store_service import local_call
             fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
             return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
+        if ref[0] == "member" and ref[2] == "as" and len(node[2]) == 1 and node[2][0][0] == "id":
+            target_ty = node[2][0][1]
+            cast_op = {"int": 43, "float": 63, "str": 39}.get(target_ty)
+            check(cast_op is not None, f"unsupported cast {target_ty}")
+            return api(cast_op, self.value(ref[1]))
         args = [self.value(v) for v in node[2]]
         module = self.module
         imports = self.p.package["modules"][module]["imports"]
@@ -718,6 +750,19 @@ class Lower:
                 module = self.p.resolve_store_call(self.module, owner[1], key)
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
+            elif owner == ("id", "sys"):
+                sys_ops = {
+                    "cpu_usage": (0, 0), "cpu_count": (1, 0), "cpu_brand": (2, 0),
+                    "mem_used_mb": (3, 0), "mem_total_mb": (4, 0), "net_sent_kbs": (5, 0),
+                    "net_recv_kbs": (6, 0), "os_name": (7, 0), "os_version": (8, 0),
+                    "kernel_version": (9, 0), "hostname": (10, 0), "uptime_s": (11, 0),
+                    "cpu_core_usage": (12, 1), "processes": (13, 0), "disks": (14, 0),
+                    "users": (15, 0), "kill": (16, 1),
+                }
+                check(key in sys_ops, f"unsupported sys.{key}")
+                sub, count = sys_ops[key]
+                check(count == len(args), f"incorrect argument count sys.{key}")
+                return api(64, sub, *args)
             elif owner == ("id", "router") and key in ("push", "param") and len(args) == 1:
                 return api(44 if key == "push" else 45, *args)
             elif owner == ("id", "storage") and key in ("get", "set"):
@@ -746,7 +791,7 @@ class Lower:
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
                              "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0),
                              "parse_float": (52, 0), "split": (55, 1), "slice": (58, 2),
-                             "replace": (62, 2)}[key]
+                             "sub": (58, 2), "replace": (62, 2)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -794,19 +839,19 @@ class Lower:
             self.line(api(9, obj, key, value))
             self.assign(node[1], obj)
 
-    def conditional(self, r):
-        test = self.value(expression(r, self.p.types))
+    def conditional(self, r, tail=False):
+        test = self.value(expression(r, self.p.types_for(self.module)))
         self.line(f"if {api(10, test)} != 0 {{")
-        self.block(r.block())
+        self.block(r.block(), tail=tail)
         if r.accept("else"):
             self.line("} else {")
             if r.accept("if"):
-                self.conditional(r)
+                self.conditional(r, tail=tail)
             else:
-                self.block(r.block())
+                self.block(r.block(), tail=tail)
         self.line("}")
 
-    def block(self, tokens):
+    def block(self, tokens, tail=False):
         r = Reader(tokens)
         outer = self.locals.copy()
         outer_types = self.local_types.copy()
@@ -817,7 +862,7 @@ class Lower:
                 if r.peek() != "=":
                     ty = r.typename()
                 r.take("=")
-                val = self.value(expression(r, self.p.types))
+                val = self.value(expression(r, self.p.types_for(self.module)))
                 if ty == "float":
                     val = api(63, val)
                 self.locals[key] = self.temp(val)
@@ -834,9 +879,9 @@ class Lower:
                 if r.peek(1) == 'in':
                     key = r.name()
                     r.take('in')
-                    first = expression(r, self.p.types)
+                    first = expression(r, self.p.types_for(self.module))
                     if r.accept(".."):
-                        end_expr = expression(r, self.p.types)
+                        end_expr = expression(r, self.p.types_for(self.module))
                         i = self.temp(api(53, self.value(first)))
                         limit = self.temp(api(53, self.value(end_expr)))
                         self.line(f"for {i} < {limit} {{")
@@ -851,7 +896,7 @@ class Lower:
                         self.locals[key] = self.temp(api(4, rows, api(11, i)))
                         self.line(f"{i} = {i} + 1")
                 else:
-                    cond_expr = expression(r, self.p.types)
+                    cond_expr = expression(r, self.p.types_for(self.module))
                     before = len(self.lines)
                     test = self.value(cond_expr)
                     if len(self.lines) == before:
@@ -876,7 +921,7 @@ class Lower:
                     probe.take("let")
                     probe.name()
                     probe.take("=")
-                    parsed = expression(probe, self.p.types)
+                    parsed = expression(probe, self.p.types_for(self.module))
                     if parsed[:2] == ("call", ("member", ("id", "json"), "parse")):
                         self.line(f"if {api(36,self.value(parsed[2][0]))} != 0 {{")
                         self.block(body)
@@ -899,13 +944,13 @@ class Lower:
                 self.line("continue")
             elif r.accept("return"):
                 payload = r.peek() and not r.tokens[r.at].newline
-                value = self.value(expression(r, self.p.types)) if payload else "0"
+                value = self.value(expression(r, self.p.types_for(self.module))) if payload else "0"
                 self.line("return " + value)
             else:
-                node = expression(r, self.p.types)
+                node = expression(r, self.p.types_for(self.module))
                 if r.peek() in ("=", "-=", "+="):
                     op = r.take()
-                    rhs = expression(r, self.p.types)
+                    rhs = expression(r, self.p.types_for(self.module))
                     if (op == "=" and node[0] == "model"
                             and self.p.fields.get(self.p.name(self.module, node[1]), (None,))[0] == "str"
                             and rhs[:2] == ("call", ("member", ("id", "router"), "param"))
@@ -913,7 +958,7 @@ class Lower:
                         self.assign(node, api(45, self.value(rhs[2][0]), 1))
                     else:
                         self.assign(node, self.value(rhs if op == "=" else ("binary", op[0], node, rhs)))
-                elif not r.peek() and self.f.result != "unit":
+                elif tail and not r.peek() and self.f.result != "unit":
                     self.line("return " + self.value(node))
                 else:
                     check(node[0] == "call", f"unexpected expression {node}")

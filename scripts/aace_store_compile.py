@@ -87,27 +87,29 @@ def bindings(p, groups, backend):
                  + (f"Some({quote(media_root)})" if media_root else "None") + ";")
     fields, validators = [], []
 
-    def valid(ty, var):
+    def valid(ty, var, mod):
         if ty.startswith("?"):
-            return f'(({var}).is_null() || ({valid(ty[1:], var)}))'
+            return f'(({var}).is_null() || ({valid(ty[1:], var, mod)}))'
         if ty == "Object":
             return f'({var}).is_object()'
         if ty == "List":
             return f'({var}).is_array()'
         if length := re.fullmatch(r"\[(\d+)\](.+)", ty):
             size, element = length.groups()
-            return f'({var}).as_array().is_some_and(|a| a.len() == {int(size)} && a.iter().all(|v| {valid(element, "v")}))'
+            return f'({var}).as_array().is_some_and(|a| a.len() == {int(size)} && a.iter().all(|v| {valid(element, "v", mod)}))'
         if ty.startswith("[]"):
-            return f'({var}).as_array().is_some_and(|a| a.iter().all(|v| {valid(ty[2:], "v")}))'
-        if ty in p.types:
-            return " && ".join(valid(t, f'&({var})["{k}"]') for k, t in p.types[ty].items())
+            return f'({var}).as_array().is_some_and(|a| a.iter().all(|v| {valid(ty[2:], "v", mod)}))'
+        types = p.types_for(mod)
+        if ty in types:
+            return " && ".join(valid(t, f'&({var})["{k}"]', mod) for k, t in types[ty].items())
         return dict(str=f'({var}).is_string()', int=f'integer({var}).is_some()',
                     float=f'({var}).is_number()', bool=f'({var}).is_boolean()')[ty]
 
     for key, (ty, _) in p.fields.items():
-        db = p.defaults[key][0].startswith("back.")
+        mod = p.defaults[key][0]
+        db = mod.startswith("back.")
         fields.append(f'("{key}",{str(db).lower()})')
-        validators.append(valid(ty, f'&{"db" if db else "model"}["{key}"]'))
+        validators.append(valid(ty, f'&{"db" if db else "model"}["{key}"]', mod))
     lines.append("const FIELDS: &[(&str,bool)] = &[" + ",".join(fields) + "];")
     lines.append("fn valid_fields(model: &V, db: &V) -> bool {\n" + " &&\n".join(validators) + "\n}")
     units = {p.functions[i].symbol:(unit, local + 2)

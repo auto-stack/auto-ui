@@ -40,6 +40,8 @@ class Layout:
     def field(self, node):
         if node[0] == 'model':
             key = self.p.name(self.module, node[1])
+            if key not in self.p.fields:
+                key = self.p.resolve_store_field(self.module, node[1])
         else:
             check(node[:2] == ("member", ("model", "store")), f"expected a model binding {node}")
             key = self.p.resolve_store_field(self.module, node[2])
@@ -152,12 +154,14 @@ class Layout:
                 no = self.read(r)
                 r.take('}')
             return ("choice", test, yes, no)
-        return expression(r, self.p.types)
+        return expression(r, self.p.types_for(self.module))
 
     def style(self, value):
         if value[0] == "id":
             return self.styles[self.module, value[1]]
         if value[0] == "lit":
+            if isinstance(value[1], str) and "${" in value[1]:
+                return "&" + self.string(("format", value[1]))
             return quote(value[1])
         if value[0] == "choice":
             return f'if {self.test(value[1])} {{ {self.style(value[2])} }} else {{ {self.style(value[3])} }}'
@@ -335,10 +339,12 @@ class Layout:
     def node(self, r):
         kind = r.name()
         if r.peek() == "-":
-            r.take("-")
-            second = r.name()
-            kebab = f"{kind}-{second}"
-            pascal = kind.capitalize() + second.capitalize()
+            parts = [kind]
+            while r.peek() == "-":
+                r.take("-")
+                parts.append(r.name())
+            kebab = "-".join(parts)
+            pascal = "".join(p.capitalize() for p in parts)
             if kebab == "grid-item":
                 self.controls["grid-item"] += 1
                 content = Reader(r.block())
@@ -381,7 +387,9 @@ class Layout:
             return self.inline(mod, tokens, scope)
 
         label = None
-        if kind in ('text','h1','h2') or (kind == 'button' and r.peek() != '{' and not props):
+        if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description')
+                or (kind in ('button', 'alert-dialog-cancel', 'alert-dialog-action')
+                    and r.peek() != '{' and not props)):
             if kind == 'text' and r.peek() == '{':
                 peek_block = Reader(r.block())
                 label = self.read(peek_block)
@@ -427,6 +435,71 @@ class Layout:
             check(cols[0] == gap[0] == "lit" and type(cols[1]) is int and cols[1] > 0
                   and type(gap[1]) is int and gap[1] >= 0, "invalid grid size")
             out = self.group(nodes, 'grid', style, f'.cols({cols[1]}).spacing({gap[1]})')
+        elif kind == "badge":
+            variant = props.pop("variant", ("lit", "default"))
+            vcls = {
+                "default": "bg-primary text-primary-foreground",
+                "secondary": "bg-secondary text-secondary-foreground",
+                "destructive": "bg-destructive text-destructive-foreground",
+                "outline": "border text-foreground",
+            }.get(variant[1] if variant[0] == "lit" else "default", "bg-secondary text-secondary-foreground")
+            btext = props.pop("text", label)
+            bstyle = f'&format!("w-auto px-2 py-0.5 rounded-full text-xs font-medium {vcls} {{}}", {style})'
+            if btext is not None:
+                out = f'View::row().style({bstyle}).child(crate::display_text({self.string(btext)}, "text-xs")).build()'
+            else:
+                out = self.group(nodes, "row", bstyle)
+        elif kind == "alert-dialog":
+            open_expr = self.test(props.pop("open"))
+            inner = self.group(nodes, "col", '"w-full max-w-md rounded-lg border bg-card p-4 gap-3 shadow-lg"')
+            out = f'if {open_expr} {{ {inner} }} else {{ View::Empty }}'
+        elif kind in ("alert-dialog-content", "alert-dialog-header", "alert-dialog-footer"):
+            container = "row" if kind == "alert-dialog-footer" else "col"
+            dcls = "w-full gap-2 justify-end" if kind == "alert-dialog-footer" else "w-full gap-2"
+            out = self.group(nodes, container, f'&format!("{dcls} {{}}", {style})')
+        elif kind in ("table", "table-header", "table-body", "table-row", "table-head", "table-cell"):
+            props.pop("key", None)
+            if kind in ("table", "table-header", "table-body"):
+                out = self.group(nodes, "col", f'&format!("w-full {{}}", {style})')
+            elif kind == "table-row":
+                rstyle = f'&format!("w-full items-center {{}}", {style})'
+                right = f"Some({self.action(props.pop('oncontextmenu.prevent'))})" if "oncontextmenu.prevent" in props else "None"
+                if "onclick" in props:
+                    action = self.action(props.pop("onclick"))
+                    self.button_content += 1
+                    content = self.group(nodes, "row", '"w-full items-center"')
+                    self.button_content -= 1
+                    out = ('label_button(View::Button { label:String::new(), '
+                           + f'onclick:{action}, disabled:false, content:Some(Box::new({content})), '
+                           + f'style:Style::parse({rstyle}).ok(), on_right_click:{right}, keyboard:None' + '})')
+                elif right != "None":
+                    content = self.group(nodes, "row", rstyle)
+                    out = (f'View::MouseArea {{ content: Box::new({content}), on_enter: None, on_exit: None, '
+                           f'on_double_click: None, on_click: None, on_context_menu: {right}, '
+                           f'on_release: None, on_move: None, logical_extent: None, style: Style::parse({rstyle}).ok() }}')
+                else:
+                    out = self.group(nodes, "row", rstyle)
+            elif kind == "table-head":
+                htext = props.pop("text", label)
+                hstyle = f'&format!("flex-1 {{}}", {style})'
+                if "onclick" in props:
+                    action = self.action(props.pop("onclick"))
+                    out = ('View::Button { ' + f'label:{self.string(htext or ("lit", ""))}, onclick:{action}, '
+                           + f'disabled:false, content:None, style:Style::parse({hstyle}).ok(), '
+                           + 'on_right_click:None, keyboard:None }')
+                    check(not nodes, "unexpected table-head children")
+                elif htext is not None:
+                    out = f'View::row().style({hstyle}).child(crate::display_text({self.string(htext)}, {style})).build()'
+                    check(not nodes, "unexpected table-head children")
+                else:
+                    out = self.group(nodes, "row", hstyle)
+            else:
+                ctext = props.pop("text", label)
+                cstyle = f'&format!("flex-1 {{}}", {style})'
+                if ctext is not None and not nodes:
+                    out = f'View::row().style({cstyle}).child(crate::display_text({self.string(ctext)}, {style})).build()'
+                else:
+                    out = self.group(nodes, "row", cstyle)
         elif kind in ('row','col','span','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
@@ -640,7 +713,7 @@ class Layout:
             size = self.string(props.pop("size", ("lit",16)))
             out = f'store_icon({icon}, {size}, {style})'
             check(not nodes, "unexpected icon children")
-        elif kind in ("text","h1","h2") and "onclick" not in props:
+        elif kind in ("text", "h1", "h2", "alert-dialog-title", "alert-dialog-description") and "onclick" not in props:
             # Native selectable text draws glyphs only. Keep the selection
             # surface, but paint its background and padding on a content box.
             classes = json.loads(style).split() if style.startswith('"') else []
@@ -658,7 +731,7 @@ class Layout:
             else:
                 out = f'crate::display_text({self.string(label)}, {style})'
             check(not nodes, "unexpected text children")
-        elif kind in ("text","button","sidebar_menu_button"):
+        elif kind in ("text", "button", "sidebar_menu_button", "alert-dialog-cancel", "alert-dialog-action"):
             if 'onclick' in props:
                 action = self.action(props.pop('onclick'))
             else:
@@ -709,7 +782,18 @@ class Layout:
         for (module, name), tokens in p.views.items():
             if name:
                 projections[name] = self.inline(module, tokens, {})
-        check(self.used == set(p.widgets.values()), "unresolved Store widget ownership")
+        referenced_mods = {p.entry} | set(dict(p.routes).values())
+        changed = True
+        while changed:
+            changed = False
+            for m in list(referenced_mods):
+                for target in p.package["modules"].get(m, {}).get("imports", {}):
+                    if target in p.package["modules"] and target not in referenced_mods:
+                        referenced_mods.add(target)
+                        changed = True
+        expected_widgets = {m for m in p.widgets.values()
+                            if m in referenced_mods or p.package["modules"][m].get("dependency")}
+        check(self.used == expected_widgets, "unresolved Store widget ownership")
         design = Reader(p.design[p.entry])
         for token in ("theme",":","."):
             design.take(token)

@@ -48,9 +48,13 @@ def _project(folder, package, target, obj, release, *, video=False):
     """Share the existing offline runtime dependencies and theme compiler."""
     name = "aace-app-" + sha256(str(folder).encode()).hexdigest()[:16]
     host = aace_link.UI.parent / "auto-lang/crates/auto-host-runtime"
+    native_std = aace_link.UI.parent / "auto-lang/crates/auto-native-std"
     manifest = aace_link.manifest(name, retained_grid=True, video=video) + f'''
 [dependencies.auto-host-runtime]
 path = {quote(host.as_posix())}
+
+[dependencies.auto-native-std]
+path = {quote(native_std.as_posix())}
 
 [dependencies.tempfile]
 version = "3"

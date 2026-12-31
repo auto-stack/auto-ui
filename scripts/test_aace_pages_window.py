@@ -486,6 +486,66 @@ class ChartsWindow(TimerWindow):
     tick = "Tick"
 
 
+class SysMonitorWindow(TimerWindow):
+    tick = "Tick"
+
+
+def sys_monitor(ui):
+    ui.verify("Init", running="true", speedDiv=4, sys_store_backend_ok="true",
+              sys_store_active_tab="processes", sys_store_perf_tab="cpu")
+    check(ui.last["sys_store_cpuCount"] > 0 and ui.last["sys_store_memTotalMb"] > 0,
+          "missing live CPU/memory telemetry")
+    check(ui.last["sys_store_procCount"] > 0 and len(ui.last["sys_store_procsView"]) > 0,
+          "missing live process list")
+    check(ui.last["sys_store_hostname"] != "" and ui.last["sys_store_osName"] != "",
+          "missing OS/hostname telemetry")
+    check(ui.last["sys_store_cpuLine"].startswith("M 36.0 "),
+          f"unexpected cpuLine: {ui.last['sys_store_cpuLine']!r}")
+    check(len(ui.last["sys_store_cpu_segs"]) == 20 and len(ui.last["sys_store_mem_segs"]) == 20,
+          "expected 20 CPU/memory segments")
+    ui.capture("processes", "系统监视器", "后端正常", "进程列表")
+    # Speed controls + live timer refresh.
+    ui.button("250ms", "SetFast", speedDiv=1)
+    while ui.last["tickN"] < 1:
+        ui.verify("Tick")
+    check(len(ui.last["sys_store_cpuHist"]) >= 2, "live tick did not append cpuHist")
+    ui.button("2.5s", "SetSlow", speedDiv=10)
+    ui.button("1s", "SetNormal", speedDiv=4)
+    # Pause to test sorting and kill-dialog cancellation deterministically without killing any PID.
+    ui.button("⏸", "Pause", running="false")
+    ui.button("▶", "Play", running="true")
+    ui.button("⏸", "Pause", running="false")
+    # Sort columns via table headers.
+    press(ui, r"^名称", "processes_SortName", sys_store_sortColumn="name")
+    first_dir = ui.last["sys_store_sortDir"]
+    press(ui, r"^名称", "processes_SortName", sys_store_sortColumn="name")
+    check(ui.last["sys_store_sortDir"] != first_dir, "second click did not flip sort direction")
+    press(ui, r"^内存", "processes_SortMem", sys_store_sortColumn="mem")
+    press(ui, r"^CPU %", "processes_SortCpu", sys_store_sortColumn="cpu")
+    # Select first visible process row via real button press (multiple processes may share a name).
+    first_proc = ui.last["sys_store_procsView"][0]
+    row_btns = re.findall(r'button #(vnode_\d+) "([^"]*)"', ui.snapshot())
+    row_match = [eid for eid, lbl in row_btns if lbl.startswith(first_proc["name"] + " ")]
+    check(bool(row_match), f"missing rendered process row for {first_proc['name']!r}")
+    ui.call("action", element_id=row_match[0], action="press")
+    ui.verify("processes_SelectProc", first_proc["pid"],
+              sys_store_selected_pid=first_proc["pid"],
+              sys_store_selected_proc_name=first_proc["name"])
+    # Performance tab + sub-tabs (CPU / Mem / Disk / Net).
+    press(ui, r"性能$", "SelectTab", "performance", sys_store_active_tab="performance")
+    ui.capture("perf-cpu", "CPU 使用率实时曲线", "逻辑核心使用率", ui.last["sys_store_hostname"])
+    press(ui, r"^内存 ", "performance_SelectPerf", "mem", sys_store_perf_tab="mem")
+    press(ui, r"^磁盘 ", "performance_SelectPerf", "disk", sys_store_perf_tab="disk")
+    press(ui, r"^网络 ", "performance_SelectPerf", "net", sys_store_perf_tab="net")
+    ui.capture("perf-net", "网络吞吐速率", "系统与硬件基础信息")
+
+
+def sys_monitor_reopened(ui):
+    ui.verify("Init", sys_store_backend_ok="true", sys_store_active_tab="performance",
+              sys_store_perf_tab="net", sys_store_sortColumn="cpu")
+    ui.capture("restored", "网络吞吐速率", ui.last["sys_store_hostname"])
+
+
 def realworld_reopened(ui):
     ui.verify("Init", article_store_loading=False)
     posts = {a["slug"]: a for a in ui.last["article_store_articles"]}
@@ -554,11 +614,12 @@ def video_reopened(ui):
 
 RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "020": music_missing_root, "021": blog_reopened, "022": kanban_reopened,
-           "023": realworld_reopened}
+           "023": realworld_reopened, "025": sys_monitor_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
-         "022": kanban, "023": realworld, "024": charts}
-WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow, "024": ChartsWindow}
+         "022": kanban, "023": realworld, "024": charts, "025": sys_monitor}
+WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
+           "024": ChartsWindow, "025": SysMonitorWindow}
 
 
 def main():

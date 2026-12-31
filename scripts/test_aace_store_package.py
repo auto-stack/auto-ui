@@ -94,6 +94,20 @@ class StoreIndex(unittest.TestCase):
                          {"app", "line_chart", "bar_chart", "area_chart", "donut_chart", "chart_geom"})
         self.assertEqual(index["store"]["modules"], [])
 
+    def test_sys_monitor_resolves_module_scoped_types_and_sys_ops(self):
+        from aace_store_ir import Program
+        from aace_store_view import Layout
+        index = self.package("025-sys-monitor")
+        p = Program(index)
+        self.assertIn(("back.api", "ProcInfo"), p.module_types)
+        self.assertIn(("types", "ProcInfo"), p.module_types)
+        self.assertNotEqual(p.module_types["back.api", "ProcInfo"], p.module_types["types", "ProcInfo"])
+        component, inv = Layout(p).emit()
+        self.assertIn("alert-dialog", inv["controls"])
+        self.assertIn("table-row", inv["controls"])
+        self.assertIn("on_right_click:Some(AppMsg::processes_RowCtx", component)
+        self.assertIn("pub fn view_mini(", component)
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

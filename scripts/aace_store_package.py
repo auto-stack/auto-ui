@@ -230,8 +230,12 @@ def _module(path, back=False):
         name = item["name"]
         if item["kind"] == 'use':
             target = 'back.' + name if back else name
-            check(target not in imports, f"duplicate import {target}")
-            imports[target] = args
+            if target in imports:
+                for arg in args:
+                    if arg not in imports[target]:
+                        imports[target].append(arg)
+            else:
+                imports[target] = list(args)
         else:
             check(not any(d["name"] == name for d in defs), f"duplicate {name} in {path}")
             if item["kind"] == "widget":
@@ -294,12 +298,24 @@ def resolve_store(root, entry):
         modules[key] = module
     # Local widget packages expose the root widget (single-widget package) or
     # whichever widgets from the library are referenced in the app's views.
-    entry_tokens = lex(Path(modules[entry.stem]["path"]).read_bytes())
-    used_kebab = set()
-    for i in range(len(entry_tokens) - 2):
-        if entry_tokens[i + 1].text == "-":
-            used_kebab.add(f"{entry_tokens[i].text}_{entry_tokens[i + 2].text}")
-    used_ident = {t.text for t in entry_tokens}
+    used_kebab, used_ident = set(), set()
+    for mod_key, mod_info in modules.items():
+        if mod_key.startswith("back."):
+            continue
+        mod_tokens = lex(Path(mod_info["path"]).read_bytes())
+        used_ident.update(t.text for t in mod_tokens)
+        i = 0
+        while i < len(mod_tokens) - 2:
+            if mod_tokens[i + 1].text == "-":
+                parts = [mod_tokens[i].text]
+                j = i + 1
+                while j + 1 < len(mod_tokens) and mod_tokens[j].text == "-":
+                    parts.append(mod_tokens[j + 1].text)
+                    used_kebab.add("_".join(parts))
+                    j += 2
+                i = j
+            else:
+                i += 1
     for alias, dep in deps.items():
         if not (Path(dep["root"]) / "package.at").is_file():
             continue

@@ -161,6 +161,33 @@ fn scan_local_media() -> V {
     json!({"entries": entries, "root_missing": false})
 }
 
+fn sys_op(sub: i32, arg: Option<&V>) -> Option<V> {
+    use auto_native_std::sys;
+    Some(match sub {
+        0 => V::from(sys::cpu_usage()),
+        1 => V::from(sys::cpu_count()),
+        2 => V::String(sys::cpu_brand()),
+        3 => V::from(sys::mem_used_mb()),
+        4 => V::from(sys::mem_total_mb()),
+        5 => V::from(sys::net_sent_kbs()),
+        6 => V::from(sys::net_recv_kbs()),
+        7 => V::String(sys::os_name()),
+        8 => V::String(sys::os_version()),
+        9 => V::String(sys::kernel_version()),
+        10 => V::String(sys::hostname()),
+        11 => V::from(sys::uptime_s()),
+        12 => V::from(sys::cpu_core_usage(integer(arg?)?)),
+        13 => serde_json::to_value(sys::processes()).ok()?,
+        14 => serde_json::to_value(sys::disks()).ok()?,
+        15 => serde_json::to_value(sys::users()).ok()?,
+        16 => {
+            let pid = integer(arg?)?;
+            V::Bool(pid > 0 && sys::kill(pid))
+        }
+        _ => return None,
+    })
+}
+
 impl Arena {
     fn put(&mut self, v: V) -> i32 {
         self.items.push(v);
@@ -366,6 +393,10 @@ impl Arena {
                 let f = number(self.get(x)?)?;
                 if !f.is_finite() { return None; }
                 V::from(f)
+            }
+            64 => {
+                let arg = if y != 0 { self.get(y) } else { None };
+                sys_op(x, arg)?
             }
             _ => return None,
         };
