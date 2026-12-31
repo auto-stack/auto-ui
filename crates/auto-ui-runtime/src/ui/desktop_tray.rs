@@ -1381,6 +1381,10 @@ mod tests {
             ..Default::default()
         };
         let mut tray = DesktopTrayHost::from_probe(probe, 1280.0);
+        // The Linux probe cannot override the Windows host's tray owner.
+        #[cfg(windows)]
+        assert_eq!(tray.session_mode, SessionMode::HostEmbeddedWindows);
+        #[cfg(not(windows))]
         assert_eq!(tray.session_mode, SessionMode::CosmicClient);
         assert!(tray.tray_dedup_active);
         assert_eq!(
