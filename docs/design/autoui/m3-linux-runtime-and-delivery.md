@@ -196,3 +196,14 @@ Windows 在原生 175% 和 96 DPI 兼容模式验证了相同动作，原生 100
 **接口分工。** 共享语言仓中立库的连接、持有与诊断。UI 管工作区、消息路由和产物发布。`M5PS/1` 提供检查与快照，`M4CE/1` 提供受检事件。分别验证协议身份，再以同一批作者文件关联。禁止从持有推导执行许可。换实现、重启、撤权或换代时，拒绝错误命中和迟到提交。开发期保留默认 RACE、原显式单次和新显式会话三条对照。
 
 **顺序与复核。** 294 可以先接入。296 在 1478 交付后即可实施，无须等待 295。295 等 1476 通过。三案各自专树，互不依赖 UI 侧代码。共享清单与 `Cargo.lock` 由先到案单写，后到案在最新已验主线上复核。若生产方尚不接受同一输入，保留原始拒绝与受阻项，交语言仓处理。各案独立复审并合回 UI `master` 后提供构建与工具两侧提交、包身份、真实调用路径、首败、重放、未验项和终态。C2/C3 再按实际采用版本复建，单案通过不构成 M6 联合签收。
+
+<a id="aace-desktop-parity"></a>
+
+## 10. M9+ · AACE 桌面与真实应用齐平（RACE 退役前置，2026-12-31）
+
+按 `v0.6-M8.5` 双轨签收后的跨仓定案（见 [AutoOS Design 17](../../../../auto-os/docs/design/17-aace-desktop-parity.md) 与 [AACE 桌面齐平四波次路线图](../../../../auto-os/docs/roadmaps/autoos-aace-desktop-parity.md)），在物理退役 RACE 之前，AutoUI 侧按四波补齐真实桌面应用与 `shell-pack` 的 AACE 全能力：
+
+- **正交双轨契约（D-01）**：`auto-ui-tool`（`run_vm.rs`）与 `auto-ui-runtime`（`ace_node_desktop.rs`）新增显式实现维度 `AUTO_UI_IMPL=rust|auto`（缺省 `rust`），与既有 `AUTO_UI_ENGINE=ace|a2r|ac` 正交组合；AACE 缓存按 `{impl, sdk_digest, engine, target}` 独立隔离，`--ace-impl=auto` 任何缺 SDK/验签失败/未支持特性均 fail-closed 具名拒，严禁静默回落至 RACE。
+- **Wave 1（[OS PLAN-157](../../../../auto-os/docs/plans/157-aace-desktop-wave1-real-app-gap-audit-and-mvp.md) 联合实施）**：在伴随专树落地 `AUTO_UI_IMPL` 派发、缓存隔离与 `ace_entry_trace` 见证（`race_invocations == 0`），并在 Spark Linux ARM64 实测 `002-counter` 经 **AAV**（`auto` × `ace`）与 **AA2R**（`auto` × `a2r`）接入 `ui-desktop --shared-windows` 的 `ui980` 真窗闭环。
+- **Wave 2（候选）**：承接 `PLAN-157` 缺口审计台账中的 UI 侧阻塞，补齐 `auto-ui-compiler` 在 AACE 前端下的完整 `widget` 代码生成与 `shell-pack`（5 壳面）AA2R 生成通道，并通过 `auto-calc`、`auto-clock`、`auto-os-config` 真窗双轨对齐。
+- **Wave 3–4（候选）**：补齐 **AAC**（`auto` × `ac`）桌面车道与 L3 复杂首发应用/示例集；在三平台同版复验与恢复演练全部通过后，协同切换默认并物理清理 RACE 与旧桥接。
