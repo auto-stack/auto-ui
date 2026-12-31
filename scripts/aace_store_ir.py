@@ -210,26 +210,43 @@ class Program:
             name = r.name()
             r.take(":")
             ty = r.typename()
-            r.take("=")
-            start = r.at
-            expression(r, self.types)
-            self.field(module, name, ty, r.tokens[start:r.at])
+            if r.accept("="):
+                start = r.at
+                expression(r, self.types)
+                default_tokens = r.tokens[start:r.at]
+            else:
+                default_src = {"str": '""', "bool": "false", "int": "0", "float": "0.0",
+                               "List": "[]", "Object": "{}"}.get(ty, "[]" if ty.startswith("[]") else "null")
+                default_tokens = lex(default_src.encode())
+            self.field(module, name, ty, default_tokens)
             fields[name] = ty
             r.accept(",")
+
+    @staticmethod
+    def _matches_widget_tag(body, i, key):
+        if body[i].text == key and i + 1 < len(body) and body[i+1].text == "(":
+            return i + 1
+        if (i + 3 < len(body) and body[i+1].text == "-" and body[i+3].text == "("):
+            pascal = body[i].text.capitalize() + body[i+2].text.capitalize()
+            if pascal == key:
+                return i + 3
+        return None
 
     def wire_props(self, key, module):
         owners = []
         for (parent, view_name), body in self.views.items():
             if view_name:
                 continue
-            for i, token in enumerate(body):
-                if token.text == key and i + 1 < len(body) and body[i+1].text == "(":
-                    owners.append((parent, Reader(Reader(body[i+1:]).block("("))))
+            for i in range(len(body)):
+                paren = self._matches_widget_tag(body, i, key)
+                if paren is not None:
+                    owners.append((parent, Reader(Reader(body[paren:]).block("("))))
         if not owners:
             for (parent, _), body in self.views.items():
-                for i, token in enumerate(body):
-                    if token.text == key and i + 1 < len(body) and body[i+1].text == "(":
-                        owners.append((parent, Reader(Reader(body[i+1:]).block("("))))
+                for i in range(len(body)):
+                    paren = self._matches_widget_tag(body, i, key)
+                    if paren is not None:
+                        owners.append((parent, Reader(Reader(body[paren:]).block("("))))
         check(len(owners) == 1, f"expected one instance of {key}")
         parent, r = owners[0]
         outputs = self.outputs[module]
@@ -390,7 +407,7 @@ class Program:
                 name = "" if r.peek() == "{" else r.name()
                 self.views[module, name] = r.block()
             else:
-                check(key in ('model','on','msg','design','use','bind','computed','timer','routes') and key not in blocks,
+                check(key in ('model','on','msg','design','use','bind','computed','timer','routes','style') and key not in blocks,
                       f"unsupported or duplicate component member {key}")
                 blocks[key] = r.block()
         if 'use' in blocks:
@@ -406,13 +423,17 @@ class Program:
             t = Reader(blocks["timer"])
             while t.peek():
                 key = t.name()
-                t.take("(")
-                t.take("every_ms")
-                t.take(":")
-                ms = t.take()
+                args = Reader(t.block("("))
+                args.take("every_ms")
+                args.take(":")
+                ms = args.take()
                 check(ms.isdecimal() and 0 < int(ms) <= 2**31-1, "invalid timer duration")
-                self.timers[module, key] = int(ms)
-                t.take(")")
+                cond = None
+                if args.accept(",") and args.accept("when"):
+                    args.take(":")
+                    cond = expression(args, self.types)
+                check(not args.peek(), f"unexpected timer options in {module}.{key}")
+                self.timers[module, key] = (int(ms), cond) if cond is not None else int(ms)
                 t.accept(",")
         if 'design' in blocks:
             self.design[module] = blocks["design"]
@@ -426,10 +447,26 @@ class Program:
                 self.services[service.split(":", 1)[1]] = s.name()
         s = Reader(blocks.get('model', []))
         while s.peek():
-            s.take("var")
+            s.accept("var")
             name = s.name()
             if s.peek() == "=":
-                ty = {"[":"List", "{":"Object", "null":"?Object"}.get(s.peek(1))
+                nxt = s.peek(1)
+                if nxt == "[":
+                    ty = "List"
+                elif nxt == "{":
+                    ty = "Object"
+                elif nxt in ("null", "None", "nil"):
+                    ty = "?Object"
+                elif nxt in ("true", "false"):
+                    ty = "bool"
+                elif nxt.startswith('"'):
+                    ty = "str"
+                elif re.fullmatch(r"\d+\.\d+", nxt):
+                    ty = "float"
+                elif nxt.isdecimal():
+                    ty = "int"
+                else:
+                    ty = None
                 check(ty, f"missing type for {name}")
             else:
                 ty = s.typename()
@@ -463,7 +500,7 @@ class Program:
         while s.peek():
             s.take(".")
             name = s.name()
-            expected = declared.pop(name) if has_msg else None
+            expected = declared.pop(name, None) if has_msg else None
             args = []
             if s.accept("("):
                 while not s.accept(")"):
@@ -474,7 +511,7 @@ class Program:
                         if s.peek() not in (",", ")"):
                             check(ty == s.typename(), f"mismatched argument for {name}")
                     else:
-                        r.accept(":") if False else s.accept(":")
+                        s.accept(":")
                         ty = s.typename()
                     args.append((arg, ty))
                     s.accept(",")
@@ -526,6 +563,7 @@ class Lower:
         self.f = fn
         self.module = fn.module
         self.locals = {key: f"x{i}" for i, (key, _) in enumerate(fn.params)}
+        self.local_types = {key: ty for key, ty in fn.params}
         self.next = 0
         self.lines = []
         self.line = self.lines.append
@@ -552,6 +590,8 @@ class Lower:
                     r = Reader(tokens)
                     value = self.value(expression(r, self.p.types))
                     check(not r.peek(), f"invalid initializer {key}")
+                    if self.p.fields[key][0] == "float":
+                        value = api(63, value)
                     self.line(api(3, self.slot(key), value))
         else:
             for (module, field), handler in self.p.inline_inputs.items():
@@ -603,6 +643,10 @@ class Lower:
                     if not chunk:
                         continue
                     item = self.p.literal(chunk)
+                if text.count("ahost(") >= 6:
+                    text = self.temp(text)
+                if item.count("ahost(") >= 6:
+                    item = self.temp(item)
                 text = api(BINARY["+"], text, item)
             return text
         if kind == "model" and (self.module, node[1]) in self.p.computed:
@@ -646,9 +690,12 @@ class Lower:
             # The generated parser has a bounded expression stack. Spill
             # long chains without regrouping adjacent string/number additions.
             left = self.value(lhs)
-            if left.count("ahost(") >= 8:
+            if left.count("ahost(") >= 6:
                 left = self.temp(left)
-            return api(BINARY[op], left, self.value(rhs))
+            right = self.value(rhs)
+            if right.count("ahost(") >= 6:
+                right = self.temp(right)
+            return api(BINARY[op], left, right)
         if kind == "unary":
             return api(13 if node[1] == "!" else 14, self.value(node[2]))
         check(kind == 'call', f"unsupported expression: {node}")
@@ -680,8 +727,10 @@ class Lower:
                 return api(38, *args)
             elif owner == ("id", "str") and key == "uuid" and not args:
                 return api(35)
-            elif owner == ("id", "math") and key == "floor" and len(args) == 1:
-                return api(49, *args)
+            elif owner == ("id", "math") and key in ("floor", "cos", "sin") and len(args) == 1:
+                return api({"floor": 49, "cos": 59, "sin": 60}[key], *args)
+            elif owner == ("id", "math") and key == "atan2" and len(args) == 2:
+                return api(61, *args)
             elif owner == ("id", "json") and len(args) == 1:
                 if key == "to_value":
                     return args[0]
@@ -696,7 +745,8 @@ class Lower:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
                              "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0),
-                             "parse_float": (52, 0), "split": (55, 1), "slice": (58, 2)}[key]
+                             "parse_float": (52, 0), "split": (55, 1), "slice": (58, 2),
+                             "replace": (62, 2)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -725,8 +775,17 @@ class Lower:
     def assign(self, node, value):
         slot = self.field(node)
         if slot is not None:
+            key = (self.p.resolve_store_field(self.module, node[2])
+                   if node[:2] in (("member", ("model", "store")), ("member", ("id", "store")))
+                   else self.p.name(self.p.store_by_name[node[1][1]], node[2])
+                   if node[0] == "member" and node[1][0] == "id" and node[1][1] in self.p.store_by_name
+                   else self.p.name(self.module, node[1]))
+            if self.p.fields[key][0] == "float":
+                value = api(63, value)
             self.line(api(3, slot, value))
         elif node[0] == "id":
+            if self.local_types.get(node[1]) == "float":
+                value = api(63, value)
             self.line(f"{self.locals[node[1]]} = {value}")
         else:
             check(node[0] in ("index", "member"), "invalid assignment target")
@@ -750,13 +809,20 @@ class Lower:
     def block(self, tokens):
         r = Reader(tokens)
         outer = self.locals.copy()
+        outer_types = self.local_types.copy()
         while r.peek():
             if r.accept("var") or r.accept("let"):
                 key = r.name()
+                ty = None
                 if r.peek() != "=":
-                    r.typename()
+                    ty = r.typename()
                 r.take("=")
-                self.locals[key] = self.temp(self.value(expression(r, self.p.types)))
+                val = self.value(expression(r, self.p.types))
+                if ty == "float":
+                    val = api(63, val)
+                self.locals[key] = self.temp(val)
+                if ty:
+                    self.local_types[key] = ty
             elif r.accept("if"):
                 self.conditional(r)
             elif r.accept("loop"):
@@ -785,11 +851,18 @@ class Lower:
                         self.locals[key] = self.temp(api(4, rows, api(11, i)))
                         self.line(f"{i} = {i} + 1")
                 else:
+                    cond_expr = expression(r, self.p.types)
                     before = len(self.lines)
-                    test = self.value(expression(r, self.p.types))
-                    check(len(self.lines) == before, "loop condition needs a prelude")
-                    self.line(f"for {api(10, test)} != 0 {{")
-                    self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
+                    test = self.value(cond_expr)
+                    if len(self.lines) == before:
+                        self.line(f"for {api(10, test)} != 0 {{")
+                        self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
+                    else:
+                        prelude = self.lines[before:]
+                        del self.lines[before:]
+                        self.line("for ahost(51, 0, 0, 0) == 0 {")
+                        self.lines.extend(prelude)
+                        self.line(f"if {api(10, test)} == 0 {{ break }}")
                 self.block(r.block())
                 self.locals = scope
                 self.line("}")
@@ -822,6 +895,8 @@ class Lower:
                 self.line("}")
             elif r.accept("break"):
                 self.line("break")
+            elif r.accept("continue"):
+                self.line("continue")
             elif r.accept("return"):
                 payload = r.peek() and not r.tokens[r.at].newline
                 value = self.value(expression(r, self.p.types)) if payload else "0"
@@ -838,7 +913,10 @@ class Lower:
                         self.assign(node, api(45, self.value(rhs[2][0]), 1))
                     else:
                         self.assign(node, self.value(rhs if op == "=" else ("binary", op[0], node, rhs)))
+                elif not r.peek() and self.f.result != "unit":
+                    self.line("return " + self.value(node))
                 else:
                     check(node[0] == "call", f"unexpected expression {node}")
                     self.line(self.value(node))
         self.locals = outer
+        self.local_types = outer_types

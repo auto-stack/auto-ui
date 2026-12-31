@@ -88,6 +88,12 @@ class StoreIndex(unittest.TestCase):
         self.assertEqual(set(index["store"]["modules"]), {"auth_store", "article_store"})
         self.assertEqual(len(index["routes"]), 7)
 
+    def test_charts_resolves_widget_library_subset(self):
+        index = self.package("024-charts")
+        self.assertEqual(set(index["modules"]),
+                         {"app", "line_chart", "bar_chart", "area_chart", "donut_chart", "chart_geom"})
+        self.assertEqual(index["store"]["modules"], [])
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

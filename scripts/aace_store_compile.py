@@ -148,7 +148,17 @@ def bindings(p, groups, backend):
         commit += "\nif next_focus.is_some() { self.focus = next_focus; }"
     complete = "\n".join(_service(p, *s, call) for s in p.services.items())
     if "inputs" in p.initial:
+        # Capture prop values for dependency widgets with Init so ADR-19 prop
+        # changes re-run their Init geometry derivation automatically.
+        init_mods = [m for m in p.props if (m, "Init") in p.names]
+        for idx, mod in enumerate(init_mods):
+            mod_slots = [p.fields[p.name(mod, k)][1] for k in p.props[mod]]
+            complete += f"\nlet _prev_{idx}: Vec<V> = vec![" + ", ".join(f"field({s})" for s in mod_slots) + "];"
         complete += "\n" + call(p.initial["inputs"], []) + ";"
+        for idx, mod in enumerate(init_mods):
+            mod_slots = [p.fields[p.name(mod, k)][1] for k in p.props[mod]]
+            now = "vec![" + ", ".join(f"field({s})" for s in mod_slots) + "]"
+            complete += f"\nif _initial || _prev_{idx} != {now} {{ " + call(p.names[mod, "Init"], []) + "; }"
         # A newly mounted controlled widget needs its first identity and
         # revision before it can accept input, even before the timer fires.
         for module in p.props:

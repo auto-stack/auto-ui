@@ -482,12 +482,50 @@ def realworld(ui):
     check(ui.last["auth_store_me"]["id"] == 0, "logout failed")
 
 
+class ChartsWindow(TimerWindow):
+    tick = "Tick"
+
+
 def realworld_reopened(ui):
     ui.verify("Init", article_store_loading=False)
     posts = {a["slug"]: a for a in ui.last["article_store_articles"]}
     check("spark-realworld-post" in posts and posts["spark-realworld-post"]["favoritesCount"] == 1,
           "realworld persistence mismatch")
     ui.capture("restored", "Spark RealWorld Post")
+
+
+def charts(ui):
+    ui.verify("Init", chartType="line", running="false", windowLen=12, tickN=0)
+    init_line = ui.last["line_chart_path0"]
+    init_area = ui.last["area_chart_a0"]
+    init_donut = ui.last["donut_chart_d0"]
+    check(init_line.startswith("M 40.0 ") and " L " in init_line and "260.0 L 142.0 260.0" not in init_line,
+          f"bad or flat line_chart_path0: {init_line!r}")
+    check(init_area.startswith("M 40.0 ") and "260.0 L 142.0 260.0" not in init_area,
+          f"bad or flat area_chart_a0: {init_area!r}")
+    check(len(ui.last["bar_chart_segs0"]) == 6, "missing bar_chart segments")
+    check(init_donut.startswith("M") and "A100 100" in init_donut, f"bad donut_chart_d0: {init_donut!r}")
+    ui.capture("line", "图表工坊", "Desktop", "Mobile", "Jan", "Jun")
+    ui.button("Bar", "SetBar", chartType="bar")
+    ui.capture("bar", "图表工坊", "Desktop", "Mobile")
+    ui.button("Area", "SetArea", chartType="area")
+    ui.capture("area", "图表工坊", "Desktop", "Mobile")
+    ui.button("Donut", "SetDonut", chartType="donut")
+    ui.capture("donut", "图表工坊", "Jan")
+    ui.button("Line", "SetLine", chartType="line")
+    ui.button("8", "SetWin8", windowLen=8)
+    ui.button("▶ Play", "Play", running="true")
+    # Wait for 2 streaming ticks to verify sliding-window data update and ADR-19 recompute.
+    ui.verify("Tick")
+    while ui.last["tickN"] < 2:
+        ui.verify("Tick")
+    check(ui.last["line_chart_path0"] != init_line, "line chart did not recompute after streaming Tick")
+    check(len(ui.last["monthly"]) == 8, f"expected window length 8, got {len(ui.last['monthly'])}")
+    ui.button("⏸ Pause", "Pause", running="false")
+    ui.button("Reset", "Reset", running="false", tickN=0)
+    check(len(ui.last["monthly"]) == 6 and ui.last["line_chart_path0"] == init_line,
+          "Reset did not restore initial chart geometry")
+    ui.capture("reset", "图表工坊", "Jan", "Jun")
 
 
 def chat_reopened(ui):
@@ -519,8 +557,8 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "023": realworld_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
-         "022": kanban, "023": realworld}
-WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow}
+         "022": kanban, "023": realworld, "024": charts}
+WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow, "024": ChartsWindow}
 
 
 def main():

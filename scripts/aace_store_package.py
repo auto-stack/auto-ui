@@ -118,8 +118,19 @@ class Reader:
 
 
 def is_store(root):
-    return any(re.search(rb'(?m)^\s*(?:pub\s+)?store\s+[A-Za-z_]\w*\s*\{', p.read_bytes())
-               for p in (root / "src/front").glob("*.at"))
+    if any(re.search(rb'(?m)^\s*(?:pub\s+)?store\s+[A-Za-z_]\w*\s*\{', p.read_bytes())
+           for p in (root / "src/front").glob("*.at")):
+        return True
+    pac = root / "pac.at"
+    if not pac.is_file():
+        return False
+    doc = _blocks(pac.read_bytes())
+    for i, token in enumerate(doc):
+        if token == "dep" and i + 2 < len(doc):
+            dep_path = (pac.parent / _string(_property(doc[i + 2], "path"))).resolve()
+            if (dep_path / "package.at").is_file():
+                return True
+    return False
 
 
 def declarations(data):
@@ -252,8 +263,8 @@ def _store_deps(pac, doc):
         check(name.replace("_", "-") == _string(_property(desc, "name")).replace("_", "-"),
               f"package alias mismatch {name}")
         modules = {f.stem: dict(path=str(f), sha256=sha256(f.read_bytes()).hexdigest())
-                   for f in sorted(path.glob("*.at")) if f != dep}
-        check(name in modules, f"missing root module {name}")
+                   for f in sorted(path.glob("*.at")) if f != dep and f.name != "package.at"}
+        check(bool(modules), f"empty widget package {name}")
         deps[name] = dict(root=str(path), pac=str(dep), pac_sha256=sha256(dep.read_bytes()).hexdigest(),
                           name=name, version=_string(_property(desc, "version")), modules=modules)
     return deps
@@ -281,14 +292,27 @@ def resolve_store(root, entry):
         check(key.split(".")[1] in widgets, f"missing page widget {key}")
         check(not module["routes"], f"nested routes not supported: {key}")
         modules[key] = module
-    # Local widget packages expose the root widget and its sibling helpers.
+    # Local widget packages expose the root widget (single-widget package) or
+    # whichever widgets from the library are referenced in the app's views.
+    entry_tokens = lex(Path(modules[entry.stem]["path"]).read_bytes())
+    used_kebab = set()
+    for i in range(len(entry_tokens) - 2):
+        if entry_tokens[i + 1].text == "-":
+            used_kebab.add(f"{entry_tokens[i].text}_{entry_tokens[i + 2].text}")
+    used_ident = {t.text for t in entry_tokens}
     for alias, dep in deps.items():
         if not (Path(dep["root"]) / "package.at").is_file():
             continue
         available = dep["modules"]
-        # Compile the package entry and its helper closure. Other widgets in
-        # the same package remain fingerprinted but have no runtime instance.
-        pending = [alias]
+        # Compile the package entry (or referenced widgets in a multi-widget
+        # package) and their helper closure. Unused widgets remain fingerprinted.
+        if alias in available:
+            pending = [alias]
+        else:
+            pending = [stem for stem in available
+                       if stem in used_kebab or stem in used_ident
+                       or "".join(w.capitalize() for w in stem.split("_")) in used_ident]
+            check(bool(pending), f"no referenced widgets in dependency {alias}")
         seen = set()
         while pending:
             key = pending.pop()
@@ -302,7 +326,9 @@ def resolve_store(root, entry):
             modules[key] = widget
             pending.extend(name for name in widget["imports"] if name in available)
     stores = [k for k, m in modules.items() if any(d["kind"] == "store" for d in m["declarations"])]
-    check(len(stores) >= 1 and entry.stem in modules, "expected at least one Store and one root")
+    has_widget_pkg = any((Path(dep["root"]) / "package.at").is_file() for dep in deps.values())
+    check((len(stores) >= 1 or has_widget_pkg) and entry.stem in modules,
+          "expected at least one Store or widget package and one root")
     theme_names = []
     for key, module in modules.items():
         for target, names in module["imports"].items():
@@ -349,6 +375,7 @@ def resolve_store(root, entry):
                 root=str(root), entry=str(entry), entry_module=entry.stem, modules=modules,
                 routes=routes, endpoints=endpoints, order=order, media_root=media_root,
                 unreferenced=sorted(filenames.keys() - modules.keys()),
-                store={"module": stores[0], "modules": stores}, dependencies=deps, themes=themes,
+                store={"module": stores[0] if stores else None, "modules": stores},
+                dependencies=deps, themes=themes,
                 summary=dict(modules=len(modules), source_bytes=sum(m["bytes"] for m in modules.values())),
                 package_sha256=stamp)

@@ -90,7 +90,8 @@ def collect(root, out, number, package):
           "window failed")
     history = events(desk, report["pid"], view)
     tick = {"012": "Tick", "015": "tag_input_Tick", "016": "date_picker_Tick",
-            "017": "ClockTick", "020": ("transport_controls_Tick", "media_player_Report")}.get(number)
+            "017": "ClockTick", "020": ("transport_controls_Tick", "media_player_Report"),
+            "024": "Tick"}.get(number)
     ticks = (tick,) if isinstance(tick, str) else (tick or ())
     actions = [row for row in history if row["event"] not in ticks]
     steps = [row for row in report["steps"] if row["event"] not in ticks]
@@ -189,6 +190,14 @@ def collect(root, out, number, package):
                 stable = re.sub(r"progress: 0\.\d+", "progress: <p>", stable)
                 stable = re.sub(r'\[Video\] [^\n"]+', '[Video] <src>', stable)
                 same["snapshots"][name] = sha256(stable.encode()).hexdigest()
+        elif number == "024":
+            ignore = {"tickN", "monthly", "line_chart_data", "bar_chart_data",
+                      "area_chart_data", "donut_chart_data"}
+            same["charts"] = [
+                {k: v for k, v in row["state"].items() if k not in ignore and not k.startswith(("line_chart_", "bar_chart_", "area_chart_", "donut_chart_"))}
+                if row["event"] == "Pause" else row["state"]
+                for row in actions
+            ]
         else:
             same["notes"] = [r["state"]["notes_store_notes"] for r in actions]
     if number in RESTART or number in RESTORE:

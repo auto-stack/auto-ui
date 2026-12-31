@@ -65,7 +65,7 @@ class Layout:
             return f'({self.expr(node[1])})["{node[2]}"].clone()'
         if kind == "index":
             source = self.expr(node[1]).removesuffix(".clone()")
-            return f'({source})[integer(&({self.expr(node[2])})).unwrap() as usize].clone()'
+            return f'lookup(&({source}), &({self.expr(node[2])})).cloned().unwrap_or(V::Null)'
         if kind == "binary":
             op, lhs, rhs = node[1:]
             if op in ('&&','||'):
@@ -170,15 +170,16 @@ class Layout:
             prefix = value[2]
             if prefix[:3] == ("binary", "+", ("lit", "width:")):
                 return f'&format!("w-[{{}}%]", {self.string(prefix[3])})'
-        if value[0] in ("member", "model", "format", "call", "binary"):
+        if value[0] in ("member", "model", "format", "call", "binary", "index"):
             return "&" + self.string(value)
         raise ValueError(f"unsupported style {value}")
 
     def props(self, r, props):
-        while r.peek() and (r.peek(1) == ':' or (r.peek(1) == '.' and r.peek().startswith('on'))):
+        while r.peek() and (r.peek(1) == ':' or (r.peek(1) == '.' and r.peek().startswith('on'))
+                            or (r.peek(1) == '-' and r.peek(3) == ':')):
             name = r.name()
-            while r.accept("."):
-                name += "." + r.name()
+            while r.peek() in (".", "-"):
+                name += r.take() + r.name()
             r.take(":")
             check(name not in props or name == "style", f"duplicate attribute {name}")
             if name == "oninput" and r.peek() == "(" and r.peek(1) == ")":
@@ -290,17 +291,61 @@ class Layout:
         self.module, self.scope = saved
         return result
 
+    def svg_children(self, r, buf):
+        lines = []
+        while r.peek():
+            if r.accept("for"):
+                key = r.name()
+                r.take("in")
+                rows = self.expr(self.read(r)).removesuffix(".clone()")
+                previous = dict(self.scope)
+                self.scope[key] = f"{key}.clone()"
+                body = self.svg_children(Reader(r.block()), buf)
+                self.scope = previous
+                lines.append(f"for {key} in ({rows}).as_array().unwrap() {{\n{body}\n}}")
+            elif r.accept("if"):
+                test = self.test(self.read(r))
+                yes = self.svg_children(Reader(r.block()), buf)
+                no = ""
+                if r.accept("else"):
+                    no = self.svg_children(Reader(r.block()), buf)
+                lines.append(f"if {test} {{\n{yes}\n}} else {{\n{no}\n}}")
+            else:
+                tag = r.name()
+                attrs = {}
+                if r.peek() == "(":
+                    args = Reader(r.block("("))
+                    self.props(args, attrs)
+                    check(not args.peek(), f"unparsed svg attributes {tag}: {args.peek()}")
+                inner = Reader(r.block() if r.peek() == "{" else [])
+                self.props(inner, attrs)
+                inner_nodes = inner.tokens[inner.at:]
+                attrs.pop("key", None)
+                lines.append(f'{buf}.push_str("<{tag}");')
+                for k, v in attrs.items():
+                    lines.append(f'{buf}.push_str(" {k}=\\""); svg_escape(&mut {buf}, &({self.string(v)})); {buf}.push(\'"\');')
+                if inner_nodes:
+                    lines.append(f'{buf}.push(\'>\');')
+                    lines.append(self.svg_children(Reader(inner_nodes), buf))
+                    lines.append(f'{buf}.push_str("</{tag}>");')
+                else:
+                    lines.append(f'{buf}.push_str("/>");')
+        return "\n".join(lines)
+
     def node(self, r):
         kind = r.name()
-        if kind == "grid" and r.accept("-"):
-            r.take("item")
-            self.controls["grid-item"] += 1
-            content = Reader(r.block())
-            result = self.node(content)
-            check(not content.peek(), "grid-item expects one child")
-            # The grid track owns the available width, not the intrinsic
-            # width of its child. Keep fixed-width buttons centered in it.
-            return f'View::row().style("w-full justify-center").child({result}).build()'
+        if r.peek() == "-":
+            r.take("-")
+            second = r.name()
+            kebab = f"{kind}-{second}"
+            pascal = kind.capitalize() + second.capitalize()
+            if kebab == "grid-item":
+                self.controls["grid-item"] += 1
+                content = Reader(r.block())
+                result = self.node(content)
+                check(not content.peek(), "grid-item expects one child")
+                return f'View::row().style("w-full justify-center").child({result}).build()'
+            kind = pascal if pascal in self.p.widgets else kebab
         self.controls[kind] += 1
         if kind == "outlet":
             check(self.module == self.p.entry and self.p.routes and not self.pages,
@@ -382,7 +427,7 @@ class Layout:
             check(cols[0] == gap[0] == "lit" and type(cols[1]) is int and cols[1] > 0
                   and type(gap[1]) is int and gap[1] >= 0, "invalid grid size")
             out = self.group(nodes, 'grid', style, f'.cols({cols[1]}).spacing({gap[1]})')
-        elif kind in ('row','col','sidebar_provider','sidebar_content','sidebar_group',
+        elif kind in ('row','col','span','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
                        sidebar_content="w-full flex-1 overflow-y-auto",
@@ -394,7 +439,7 @@ class Layout:
                 # An auto-width column stretches inside its parent in CSS.
                 # Iced shrinks it to zero if its only child is a fill-width menu.
                 style = re.sub(r'(?<=[\s"])w-auto(?=[\s"])', 'w-full', style)
-            container = 'row' if kind == 'row' else 'col'
+            container = 'row' if kind in ('row', 'span') else 'col'
             props.pop('key', None)
             props.pop('draggable', None)
             for drag_ev in ('ondragstart', 'ondragover.prevent', 'ondrop'):
@@ -551,6 +596,45 @@ class Layout:
                    f'muted:{muted}, rate:{rate}, on_time_update:None, on_loaded_metadata:None, '
                    f'on_play_state:None, on_ended:None, on_media_error:None, media_key:{media_key}, '
                    f'style:Style::parse({style}).ok(), controls:{controls} }} }}')
+        elif kind == "svg":
+            props.pop("key", None)
+            self.depth += 1
+            buf = f"_svg{self.depth}"
+            attr_lines = []
+            for k in list(props):
+                v = props.pop(k)
+                attr_lines.append(f'{buf}.push_str(" {k}=\\""); svg_escape(&mut {buf}, &({self.string(v)})); {buf}.push(\'"\');')
+            body_lines = self.svg_children(Reader(nodes), buf)
+            self.depth -= 1
+            out = (f'{{ let mut {buf} = String::from("svgdoc:<svg xmlns=\\"http://www.w3.org/2000/svg\\""); '
+                   f'{" ".join(attr_lines)} {buf}.push(\'>\'); {body_lines} '
+                   f'{buf}.push_str("</svg>"); View::image_styled({buf}, {style}) }}')
+        elif kind == "mouse-area":
+            props.pop("key", None)
+            on_enter = f"Some({self.action(props.pop('onmouseenter'))})" if "onmouseenter" in props else "None"
+            on_exit = f"Some({self.action(props.pop('onmouseleave'))})" if "onmouseleave" in props else "None"
+            on_click = f"Some({self.action(props.pop('onclick'))})" if "onclick" in props else "None"
+            if "onmousemove" in props:
+                mv = props.pop("onmousemove")
+                ref = mv[1] if mv[0] == "call" else mv
+                check(ref[0] == "model", f"expected pointer move message {mv}")
+                mname = self.p.name(self.module, ref[1])
+                on_move = (f'Some(auto_ui_runtime::ui::view::PointerMoveHandler::new('
+                           f'move |x: f32, y: f32| AppMsg::{mname}(x as f64, y as f64)))')
+            else:
+                on_move = "None"
+            if "coords" in props:
+                cnode = props.pop("coords")
+                check(cnode[0] == "lit" and isinstance(cnode[1], str) and "x" in cnode[1], f"invalid coords {cnode}")
+                cw, ch = cnode[1].split("x", 1)
+                extent = f"Some(({float(cw)}_f32, {float(ch)}_f32))"
+            else:
+                extent = "None"
+            content = self.group(nodes, "col", '"w-full h-full"') if nodes else 'View::row().style("w-full h-full").build()'
+            out = (f'View::MouseArea {{ content: Box::new({content}), on_enter: {on_enter}, '
+                   f'on_exit: {on_exit}, on_double_click: None, on_click: {on_click}, '
+                   f'on_context_menu: None, on_release: None, on_move: {on_move}, '
+                   f'logical_extent: {extent}, style: Style::parse({style}).ok() }}')
         elif kind == 'icon':
             icon = self.string(props.pop("name"))
             size = self.string(props.pop("size", ("lit",16)))
@@ -667,19 +751,35 @@ class Layout:
                          inline_inputs={p.name(m, f): h for (m, f), h in p.inline_inputs.items()})
         tick = ''
         timers = [f for f in p.functions if f.handler and f.local_name == "Tick"]
-        if getattr(p, "timers", None):
-            ((module, msg), period), = p.timers.items()
-            check(not timers and p.messages[p.name(module, msg)] == [] and int(period) > 0,
-                  "invalid timer")
-            tick = (f'fn tick_msg(&self) -> Option<Self::Msg> {{ Some(AppMsg::{p.name(module, msg)}) }}\n'
-                    f'fn tick_interval_ms(&self) -> Option<u32> {{ Some({int(period)}) }}')
-        elif timers:
-            timer, = timers
-            interval = p.name(timer.module, "interval")
-            tick = f'''fn tick_msg(&self) -> Option<Self::Msg> {{ Some(AppMsg::{timer.name}) }}
-                fn tick_interval_ms(&self) -> Option<u32> {{
-                    u32::try_from(integer(&self.model["{interval}"])?).ok().filter(|v| *v != 0)
-                }}'''
+        if getattr(p, "timers", None) or timers:
+            msg_arms, ms_arms = [], []
+            for (module, msg), spec in getattr(p, "timers", {}).items():
+                period, cond = spec if isinstance(spec, tuple) else (spec, None)
+                check(p.messages[p.name(module, msg)] == [] and int(period) > 0, "invalid timer")
+                mname = p.name(module, msg)
+                if cond is not None:
+                    saved_mod = self.module
+                    self.module = module
+                    guard = self.test(cond)
+                    self.module = saved_mod
+                    msg_arms.append(f"if {guard} {{ return Some(AppMsg::{mname}); }}")
+                    ms_arms.append(f"if {guard} {{ return Some({int(period)}); }}")
+                else:
+                    msg_arms.append(f"return Some(AppMsg::{mname});")
+                    ms_arms.append(f"return Some({int(period)});")
+            if timers:
+                timer, = timers
+                interval = p.name(timer.module, "interval")
+                msg_arms.append(f"Some(AppMsg::{timer.name})")
+                ms_arms.append(f'u32::try_from(integer(&self.model["{interval}"])?).ok().filter(|v| *v != 0)')
+            else:
+                if not any(a.startswith("return Some") for a in msg_arms):
+                    msg_arms.append("None")
+                    ms_arms.append("None")
+            tick = (f"fn tick_msg(&self) -> Option<Self::Msg> {{\n    "
+                    + "\n    ".join(msg_arms) + "\n}\n"
+                    + "fn tick_interval_ms(&self) -> Option<u32> {\n    "
+                    + "\n    ".join(ms_arms) + "\n}")
         state, defaults, skip = '', '', ''
         if self.has_no_action and not getattr(p, "routes", []):
             variants.append("__NoAction")
@@ -744,6 +844,19 @@ pub struct App {{
 
 fn store_icon(name: String, size:String, style:&str) -> View<AppMsg> {{
     View::image_styled(format!("lucide:{{name}}"), &format!("{{style}} w-[{{size}}px] h-[{{size}}px]"))
+}}
+
+#[allow(dead_code)]
+fn svg_escape(out: &mut String, text: &str) {{
+    for ch in text.chars() {{
+        match ch {{
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }}
+    }}
 }}
 
 // A content button paints its own child tree, but the native accessibility

@@ -341,6 +341,32 @@ impl Arena {
                 };
                 V::String(out)
             }
+            59 => {
+                let f = number(self.get(x)?)?.cos();
+                if !f.is_finite() { return None; }
+                V::from(f)
+            }
+            60 => {
+                let f = number(self.get(x)?)?.sin();
+                if !f.is_finite() { return None; }
+                V::from(f)
+            }
+            61 => {
+                let f = number(self.get(x)?)?.atan2(number(self.get(y)?)?);
+                if !f.is_finite() { return None; }
+                V::from(f)
+            }
+            62 => {
+                let s = self.get(x)?.as_str()?;
+                let from = self.get(y)?.as_str()?;
+                let to = self.get(z)?.as_str()?;
+                V::String(s.replace(from, to))
+            }
+            63 => {
+                let f = number(self.get(x)?)?;
+                if !f.is_finite() { return None; }
+                V::from(f)
+            }
             _ => return None,
         };
         Some(self.put(value))
