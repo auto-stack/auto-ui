@@ -7,8 +7,12 @@ import re
 
 from aace_ui_package import _blocks, _property, _string, resolve_theme_imports, MANIFEST
 
-_LEX = re.compile(r'//[^\n]*|/\*.*?\*/|/\*|f?"(?:\\.|[^"\\])*"|[A-Za-z_]\w*|\d+|'
-                  r'->|=>|>=|<=|==|!=|\+=|-=|&&|\|\||\S', re.S)
+_LEX = re.compile(r'//[^\n]*|/\*.*?\*/|/\*|f?"(?:\\.|[^"\\])*"|\$[A-Za-z0-9_]+|[A-Za-z_]\w*|\d+\.\d+|\d+|'
+                  r'->|=>|>=|<=|==|!=|\+=|-=|&&|\|\||\?\?|\.\.|\S', re.S)
+
+
+def decode_string(token):
+    return json.loads(token, strict=False)
 
 
 def check(ok, message):
@@ -245,7 +249,8 @@ def _store_deps(pac, doc):
         dep = path / "pac.at"
         check((path / "package.at").is_file(), f"unresolved Store dependency {name}")
         desc = _blocks(dep.read_bytes())
-        check(name == _string(_property(desc, "name")), f"package alias mismatch {name}")
+        check(name.replace("_", "-") == _string(_property(desc, "name")).replace("_", "-"),
+              f"package alias mismatch {name}")
         modules = {f.stem: dict(path=str(f), sha256=sha256(f.read_bytes()).hexdigest())
                    for f in sorted(path.glob("*.at")) if f != dep}
         check(name in modules, f"missing root module {name}")
@@ -338,10 +343,11 @@ def resolve_store(root, entry):
             inputs[f"dep/{alias}/{name}"] = m["sha256"]
     order = [key for key in modules if key != entry.stem] + [entry.stem]
     stamp = sha256(json.dumps([entry.stem, inputs], sort_keys=True).encode()).hexdigest()
+    media_root = _string(_property(doc, "media_root")) if "media_root" in doc else None
     return dict(schema="aace.ui-package-input/1", scope="local-service", name=_string(_property(doc, "name")),
                 version=_string(_property(doc, "version")), pac=str(pac), pac_sha256=inputs["pac.at"],
                 root=str(root), entry=str(entry), entry_module=entry.stem, modules=modules,
-                routes=routes, endpoints=endpoints, order=order,
+                routes=routes, endpoints=endpoints, order=order, media_root=media_root,
                 unreferenced=sorted(filenames.keys() - modules.keys()),
                 store={"module": stores[0]}, dependencies=deps, themes=themes,
                 summary=dict(modules=len(modules), source_bytes=sum(m["bytes"] for m in modules.values())),

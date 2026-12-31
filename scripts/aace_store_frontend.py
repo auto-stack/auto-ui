@@ -61,6 +61,24 @@ def canonical(data):
             metadata.append(dict(kind="view-fn", name=name.text, offset=item.start))
     for start, end, replacement in reversed(changes):
         data = data[:start] + replacement + data[end:]
+    # Project raw newlines inside string literals and legacy callback event
+    # shorthands ($event.target.value, , $0) into canonical AGE syntax.
+    def _escape_str(m):
+        raw = m.group(0)
+        if b"\n" not in raw and b"\r" not in raw:
+            return raw
+        metadata.append(dict(kind="multiline-str", offset=m.start()))
+        return raw.replace(b"\r\n", b"\\n").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
+
+    data = re.sub(rb'f?"(?:\\.|[^"\\])*"', _escape_str, data, flags=re.S)
+    for pattern, repl, kind in (
+        (rb'\$event\.target\.value\b', b'$event', 'event-target-value'),
+        (rb'(,\s*)\$0\b', rb'\1$event', 'positional-event-arg'),
+    ):
+        updated, count = re.subn(pattern, repl, data)
+        if count:
+            metadata.append(dict(kind=kind, count=count))
+            data = updated
     return data, metadata
 
 

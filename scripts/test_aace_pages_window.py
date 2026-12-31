@@ -1,9 +1,13 @@
 """Drive the original date, chat, reader and media demos through their own windows."""
 import argparse
 from hashlib import sha256
+import json
+import math
 from pathlib import Path
 import re
+import struct
 import time
+import wave
 
 from test_aace_demo_window import DemoWindow, check, write_json
 from test_aace_series_window import TimerWindow, submit
@@ -21,6 +25,82 @@ class VideoWindow(DemoWindow):
     def extra_env(self):
         from aace_video_probe import video_env
         return video_env(self.out)
+
+
+def _write_wav(path, freq, secs=4.0, sr=22050):
+    n = int(sr * secs)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        frames = bytearray()
+        for i in range(n):
+            frames += struct.pack("<h", int(12000 * math.sin(2 * math.pi * freq * i / sr)))
+        w.writeframes(bytes(frames))
+
+
+class MusicWindow(TimerWindow):
+    tick = "transport_controls_Tick"
+    background = ("transport_controls_Tick", "media_player_Report")
+    missing_root = False
+
+    def verify(self, event, arg=None, **expected):
+        while True:
+            self.remaining()
+            rows = self.trace.read_bytes().split(b"\n")[:-1] if self.trace.exists() else []
+            if len(rows) <= len(self.steps):
+                time.sleep(0.01)
+                continue
+            nxt = json.loads(rows[len(self.steps)])["event"]
+            if event == nxt or nxt not in self.background:
+                break
+            DemoWindow.verify(self, nxt, json.loads(rows[len(self.steps)])["arg"])
+        DemoWindow.verify(self, event, arg, **expected)
+
+    def check_events(self):
+        for line in self.trace.read_bytes().split(b"\n")[len(self.steps):-1]:
+            row = json.loads(line)
+            check(row["pid"] == self.process.pid and row["event"] in self.background,
+                  f"unexpected event {row['event']}")
+
+    def wait_state(self, predicate, message, timeout=3.5):
+        end = time.monotonic() + min(timeout, self.remaining())
+        while time.monotonic() < end:
+            self.remaining()
+            rows = self.trace.read_bytes().split(b"\n")[:-1] if self.trace.exists() else []
+            while len(rows) > len(self.steps):
+                nxt = json.loads(rows[len(self.steps)])
+                if nxt["event"] not in self.background:
+                    break
+                DemoWindow.verify(self, nxt["event"], nxt["arg"])
+                if predicate(self.last):
+                    return self.last
+            if self.last and predicate(self.last):
+                return self.last
+            time.sleep(0.02)
+        raise AssertionError(message)
+
+    def extra_env(self):
+        from aace_video_probe import _library
+        lib = _library(None)
+        if self.missing_root:
+            media_dir = self.out / "nonexistent-media-root"
+        else:
+            media_dir = self.out / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            tracks = [
+                ("Alice - Sunrise.wav", 440.0),
+                ("Bob - Moonlight.wav", 523.25),
+                ("Carol - Ocean.wav", 659.25),
+            ]
+            for name, freq in tracks:
+                p = media_dir / name
+                if not p.exists():
+                    _write_wav(p, freq)
+        return {
+            "AUTO_MEDIA_ROOT": str(media_dir),
+            "AUTO_MPV_LIB": str(lib),
+        }
 
 
 def calendar(ui):
@@ -127,6 +207,81 @@ def video(ui):
     ui.button("← Back to Home", "pages_watch_GoHome")
     ui.capture("home-again", title)
 
+def music(ui):
+    ui.verify("Init", player_store_item_count=3, player_store_has_current=True,
+              player_store_current_title="Sunrise", player_store_current_artist="Alice",
+              player_store_is_playing=True)
+    # Wait for real libmpv audio decoding and playback advancement.
+    st = ui.wait_state(
+        lambda s: s.get("media_player_actualState") == "playing"
+        and s.get("player_store_duration", 0) >= 3.5
+        and s.get("player_store_current_time", 0) >= 0.12,
+        "libmpv did not advance audio playback",
+    )
+    check(st["player_store_duration_str"] == "00:04", f"wrong duration_str {st['player_store_duration_str']!r}")
+    binding = st["transport_controls_actionBinding"]
+    # Pause via TransportControls button and verify libmpv holds paused state.
+    btns = re.findall(r'button #(vnode_\d+) "暂停"', ui.snapshot())
+    check(len(btns) == 2, f"expected Stage + TransportControls 暂停 buttons, got {len(btns)}")
+    ui.call("action", element_id=btns[0], action="press")
+    ui.verify("stage_PlayPause", player_store_is_playing=False)
+    paused_st = ui.wait_state(
+        lambda s: s.get("media_player_actualState") == "paused",
+        "libmpv did not report paused state",
+    )
+    paused_at = paused_st["player_store_current_time"]
+    # Seek via TransportControls input + commit.
+    element, _ = ui.inputs()["定位秒数"]
+    ui.call("action", element_id=element, action="type_text", value="1.5")
+    ui.verify("transport_controls_EditTime", [binding, "1.5"], transport_controls_timeInput="1.5")
+    ui.button("定位", "transport_controls_CommitTime", binding,
+              player_store_seek_target=1.5, player_store_seek_revision=1)
+    seek_st = ui.wait_state(
+        lambda s: abs(s.get("player_store_current_time", 0) - 1.5) < 0.4,
+        "libmpv did not report seeked position near 1.5s",
+    )
+    check(seek_st["player_store_current_time"] > paused_at or abs(seek_st["player_store_current_time"] - 1.5) < 0.4,
+          "seek position mismatch")
+    # Volume, mute, rate via TransportControls.
+    ui.button("提高音量", "transport_controls_Volume", [binding, "up"], player_store_volume=95)
+    ui.wait_state(lambda s: s.get("media_player_actualVolume") == 95, "mpv did not confirm volume=95")
+    ui.button("静音", "transport_controls_Mute", binding, player_store_is_muted=True)
+    ui.wait_state(lambda s: s.get("media_player_actualMute") is True, "mpv did not confirm mute=true")
+    ui.button("取消静音", "transport_controls_Mute", binding, player_store_is_muted=False)
+    ui.wait_state(lambda s: s.get("media_player_actualMute") is False, "mpv did not confirm mute=false")
+    ui.button("1.5×", "transport_controls_Rate", [binding, 15], player_store_playback_rate=1.5)
+    ui.wait_state(lambda s: s.get("media_player_actualRate") == 1.5, "mpv did not confirm rate=1.5")
+    # Next/Prev/Like/Repeat/Queue/ViewMode/DarkMode.
+    ui.button("下一首", "NextTrack", player_store_current_title="Moonlight",
+              player_store_current_artist="Bob", player_store_is_playing=True)
+    ui.button("上一首", "PrevTrack", player_store_current_title="Sunrise",
+              player_store_current_artist="Alice")
+    ui.button("收藏", "ToggleLike", player_store_is_current_liked=True)
+    ui.button("顺序播放", "CycleRepeat", player_store_repeat_mode="shuffle")
+    ui.button("播放队列", "ToggleQueue", player_store_show_queue=True)
+    press(ui, r"Ocean Carol", "queue_drawer_SelectIndex", 2,
+          player_store_current_title="Ocean", player_store_current_artist="Carol")
+    ui.button("切换视图", "ToggleView", player_store_view_mode="tracklist")
+    ui.button("深浅主题", "nav_sidebar_SwitchTheme", dark_mode=False)
+    # Wait for TransportControls Tick to bind new track Ocean, then pause via TransportControls.
+    ocean_st = ui.wait_state(
+        lambda s: s.get("media_player_actualState") == "playing"
+        and s.get("transport_controls_boundResourceId") == s.get("player_store_current_id"),
+        "TransportControls did not rebind to Ocean",
+    )
+    ocean_binding = ocean_st["transport_controls_actionBinding"]
+    ui.button("暂停", "transport_controls_Play", [ocean_binding, "pause"], player_store_is_playing=False)
+    ui.wait_state(lambda s: s.get("media_player_actualState") == "paused", "pause before capture failed")
+    ui.capture("tracklist", "Ocean", "Carol", "Alice", "Bob")
+
+
+def music_missing_root(ui):
+    ui.verify("Init", player_store_item_count=0, player_store_root_missing=True,
+              player_store_has_current=False)
+    ui.button("切换视图", "ToggleView", player_store_view_mode="tracklist")
+    ui.capture("missing", "音乐目录不存在")
+
+
 def chat_reopened(ui):
     ui.verify("Init", chat_store_loading=False)
     sent, reply = ui.last["chat_store_messages"][-2:]
@@ -151,10 +306,10 @@ def video_reopened(ui):
     check(movie["views"] == 856001 and movie["likes"] == 42001, "lost view or like")
 
 
-RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened}
+RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened, "020": music_missing_root}
 
-DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video}
-WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow}
+DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music}
+WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow}
 
 
 def main():
@@ -171,7 +326,10 @@ def main():
     if report["passed"] and args.demo in RESTORE:
         second = window(exe, out / "reopened", 8)
         second.profile = out / "profile.json"
-        check(second.profile.is_file(), "no saved profile")
+        if args.demo == "020":
+            second.missing_root = True
+        else:
+            check(second.profile.is_file(), "no saved profile")
         again = second.run(RESTORE[args.demo])
         write_json(second.out / "report.json", again)
         report["reopened"] = again

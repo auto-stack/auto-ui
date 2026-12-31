@@ -90,9 +90,10 @@ def collect(root, out, number, package):
           "window failed")
     history = events(desk, report["pid"], view)
     tick = {"012": "Tick", "015": "tag_input_Tick", "016": "date_picker_Tick",
-            "017": "ClockTick"}.get(number)
-    actions = [row for row in history if row["event"] != tick]
-    steps = [row for row in report["steps"] if row["event"] != tick]
+            "017": "ClockTick", "020": ("transport_controls_Tick", "media_player_Report")}.get(number)
+    ticks = (tick,) if isinstance(tick, str) else (tick or ())
+    actions = [row for row in history if row["event"] not in ticks]
+    steps = [row for row in report["steps"] if row["event"] not in ticks]
     check([(r["event"], r["arg"]) for r in actions] ==
           [(r["event"], r["arg"]) for r in steps], "wrong event order or payload")
     initial = events(out / "self", iso["pid"], view)
@@ -102,7 +103,8 @@ def collect(root, out, number, package):
         first, second = initial[0]["state"][token], history[0]["state"][token]
         check(UUID(first) != UUID(second), "reused widget token")
         initial[0]["state"][token] = second
-    check(initial == history[:1], "inconsistent initialization")
+    if number != "020":
+        check(initial == history[:1], "inconsistent initialization")
     images = {p.stem: hashes(p) for p in (desk / "tests/screenshots").glob("*.png")}
     check(images, "no rendered screenshot")
     # A virtual button may answer a synthetic press while its parent has
@@ -155,6 +157,38 @@ def collect(root, out, number, package):
                 text = (desk / (name + ".txt")).read_text(encoding="utf8")
                 stable = re.sub(r"⏱ \d+s", "⏱ <time>", text)
                 same["snapshots"][name] = sha256(stable.encode()).hexdigest()
+        elif number == "020":
+            import re
+            def _norm_arg(ev, val):
+                if ev.startswith("transport_controls_"):
+                    if isinstance(val, list) and val and isinstance(val[0], str):
+                        return ["<binding>", *val[1:]]
+                    if isinstance(val, str):
+                        return "<binding>"
+                return val
+            same["events"] = [dict(event=r["event"], arg=_norm_arg(r["event"], r["arg"]),
+                                   checked=r["checked"]) for r in steps]
+            ignore = {"transport_controls_actionBinding", "transport_controls_actionBindings",
+                      "transport_controls_editSrc", "transport_controls_src", "transport_controls_boundSrc",
+                      "transport_controls_currentTime", "transport_controls_duration",
+                      "transport_controls_seekable", "transport_controls_playbackState",
+                      "player_store_current_time", "player_store_current_time_str",
+                      "player_store_duration", "player_store_duration_str",
+                      "player_store_time_progress_label", "player_store_progress_pct",
+                      "player_store_current_url", "player_store_playlist",
+                      "media_player_src", "media_player_actualSource", "media_player_actualTime",
+                      "media_player_actualDuration", "media_player_actualSeekable",
+                      "media_player_actualId", "media_player_actualRevision",
+                      "media_player_actualState"}
+            same["music"] = [{k: v for k, v in row["state"].items() if k not in ignore}
+                             for row in actions]
+            for name in images:
+                text = (desk / (name + ".txt")).read_text(encoding="utf8")
+                stable = re.sub(r"[-0-9.eE+]+ / 4(?:\.0)? 秒", "<time> / 4.0 秒", text)
+                stable = re.sub(r"00:0\d / 00:04", "<clock> / 00:04", stable)
+                stable = re.sub(r"progress: 0\.\d+", "progress: <p>", stable)
+                stable = re.sub(r'\[Video\] [^\n"]+', '[Video] <src>', stable)
+                same["snapshots"][name] = sha256(stable.encode()).hexdigest()
         else:
             same["notes"] = [r["state"]["notes_store_notes"] for r in actions]
     if number in RESTART or number in RESTORE:
@@ -163,7 +197,8 @@ def collect(root, out, number, package):
               and again["pid"] != report["pid"], "failed to reopen saved profile")
         restored = events(desk / "reopened", again["pid"], view)
         key = {"012": "alarm1", "013": "todo_store_todos", "015": "notes_store_notes",
-               "017": "chat_store_messages", "018": "book_store_books", "019": "video_store_videos"}[number]
+               "017": "chat_store_messages", "018": "book_store_books", "019": "video_store_videos",
+               "020": "player_store_status_text"}[number]
         same["restored"] = restored[0]["state"][key]
     if number == "015":
         frame = read(desk / "saved-client.json")

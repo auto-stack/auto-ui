@@ -82,6 +82,9 @@ def bindings(p, groups, backend):
     lines = [Path(__file__).with_name("aace_store_host.rs").read_text(encoding="utf8")]
     lines.append("const LITERALS: &[&str] = &" + quote(p.constants) + ";")
     lines.append('const TRACK: &str = ' + quote("vm" if backend == "aav" else "desktop") + ";")
+    media_root = p.package.get("media_root")
+    lines.append("const MEDIA_ROOT: Option<&str> = "
+                 + (f"Some({quote(media_root)})" if media_root else "None") + ";")
     fields, validators = [], []
 
     def valid(ty, var):
@@ -99,7 +102,7 @@ def bindings(p, groups, backend):
         if ty in p.types:
             return " && ".join(valid(t, f'&({var})["{k}"]') for k, t in p.types[ty].items())
         return dict(str=f'({var}).is_string()', int=f'integer({var}).is_some()',
-                    bool=f'({var}).is_boolean()')[ty]
+                    float=f'({var}).is_number()', bool=f'({var}).is_boolean()')[ty]
 
     for key, (ty, _) in p.fields.items():
         db = p.defaults[key][0].startswith("back.")
@@ -136,8 +139,8 @@ def bindings(p, groups, backend):
     support, begin, navigate, commit = route_code(p, call)
     lines.append(support)
     if getattr(p, "routes", []):
-        routes.append("AppMsg::__NoAction => 0,")
         routes.append("AppMsg::__Navigate(url) => { heap(|a| a.navigate = Some(url)); 0 },")
+    routes.append("#[allow(unreachable_patterns)] _ => 0,")
     end = ""
     if any("ui.focus(" in "".join(t.text for t in f.tokens) for f in p.functions):
         begin += "\nlet mut next_focus = None;"

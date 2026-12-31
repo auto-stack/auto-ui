@@ -11,16 +11,17 @@ import json
 import re
 import sys
 
-from aace_store_package import Reader, declarations, check, lex
+from aace_store_package import Reader, declarations, check, decode_string, lex
 
 # Standalone Store analysis does not always go through the desktop CLI.
 _LANG_SCRIPTS = str(Path(__file__).resolve().parents[2] / "auto-lang/scripts")
 if _LANG_SCRIPTS not in sys.path:
     sys.path.append(_LANG_SCRIPTS)
 
-PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, ">": 4, "<=": 4, ">=": 4,
-              "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
-BINARY = {name: index for index, name in enumerate(PRECEDENCE, 20)}
+PRECEDENCE = {"??": 1, "||": 2, "&&": 3, "==": 4, "!=": 4, "<": 5, ">": 5, "<=": 5, ">=": 5,
+              "+": 6, "-": 6, "*": 7, "/": 7, "%": 7}
+BINARY = {name: index for index, name in enumerate(
+    ("||", "&&", "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%"), 20)}
 
 
 def params(tokens):
@@ -36,7 +37,7 @@ def params(tokens):
 def expression(r, types, floor=1):
     token = r.take()
     if token.startswith('f"'):
-        node = ("format", json.loads(token[1:]))
+        node = ("format", decode_string(token[1:]))
     elif token == "if":
         condition = expression(r, types)
         r.take("{")
@@ -54,9 +55,11 @@ def expression(r, types, floor=1):
         node = expression(r, types)
         r.take(")")
     elif token in ("!", "-"):
-        node = ("unary", token, expression(r, types, 7))
-    elif token in ("true", "false") or token.startswith('"') or token.isdecimal():
+        node = ("unary", token, expression(r, types, 8))
+    elif token in ("true", "false") or token.isdecimal() or re.fullmatch(r"\d+\.\d+", token):
         node = ("lit", json.loads(token))
+    elif token.startswith('"'):
+        node = ("lit", decode_string(token))
     elif token in ("None", "null", "nil"):
         node = ("lit", None)
     elif token == "[":
@@ -92,7 +95,7 @@ def expression(r, types, floor=1):
             name = r.name()
             if name != "wait":
                 node = ("member", node, name)
-        elif r.peek() == "as" and floor <= 7:
+        elif r.peek() == "as" and floor <= 8:
             r.take("as")
             node = ("cast", r.typename(), node)
         elif PRECEDENCE.get(r.peek(), 0) >= floor:
@@ -139,6 +142,7 @@ class Program:
         self.routes = list(package.get("routes", {}).items())
         self.entry = package["entry_module"]
         self.store = package["store"]["module"]
+        self.store_name = None
         self.functions, self.names, self.messages = [], {}, {}
         self.types, self.fields, self.defaults = {}, {}, {}
         self.views, self.widgets, self.recipes, self.fragments = {}, {}, {}, {}
@@ -169,13 +173,15 @@ class Program:
                         continue
                     self.add(module, key, params(args), decl['result'], body, False)
                 elif kind in ('widget', 'store'):
+                    if kind == 'store':
+                        self.store_name = key
                     if kind == 'widget':
                         self.widgets[key] = module
                         if item.get("dependency"):
                             self.widget_props(module, args)
                         else:
                             self.callbacks[module] = dict(params(args))
-                    self.component(module, body)
+                    self.component(module, body, is_store=(kind == 'store'))
                 elif kind == 'style':
                     self.recipes[module, key] = body
                 elif kind == 'view':
@@ -209,10 +215,17 @@ class Program:
 
     def wire_props(self, key, module):
         owners = []
-        for (parent, _), body in self.views.items():
+        for (parent, view_name), body in self.views.items():
+            if view_name:
+                continue
             for i, token in enumerate(body):
-                if token.text == key and body[i+1].text == "(":
+                if token.text == key and i + 1 < len(body) and body[i+1].text == "(":
                     owners.append((parent, Reader(Reader(body[i+1:]).block("("))))
+        if not owners:
+            for (parent, _), body in self.views.items():
+                for i, token in enumerate(body):
+                    if token.text == key and i + 1 < len(body) and body[i+1].text == "(":
+                        owners.append((parent, Reader(Reader(body[i+1:]).block("("))))
         check(len(owners) == 1, f"expected one instance of {key}")
         parent, r = owners[0]
         outputs = self.outputs[module]
@@ -223,9 +236,13 @@ class Program:
             if name in self.props[module]:
                 self.input_fields[self.name(module, name)] = (parent, expr)
             else:
-                check(name.startswith("on") and name[2:] in outputs and expr[0] == "model",
+                target = expr
+                if (expr[0] == "call" and expr[1][0] == "model"
+                        and len(expr[2]) == 1 and expr[2][0] in (("id", "$event"), ("id", "$0"))):
+                    target = expr[1]
+                check(name.startswith("on") and name[2:] in outputs and target[0] == "model",
                       f"unknown property on {key}: {name}")
-                fn = self.names[parent, expr[1]]
+                fn = self.names[parent, target[1]]
                 check(outputs[name[2:]] == [t for _, t in fn.params], f"wrong event type {name}")
                 outputs[name[2:]] = fn
             r.accept(",")
@@ -269,6 +286,29 @@ class Program:
                 props.accept(',')
             check(required.keys() == resolved.keys(), f"incorrect callback list for {key}")
             self.callbacks[module] = {k: v for k,v in resolved.items() if v}
+        # Order input prop sync top-down so parent widgets receive updated
+        # inputs before nested child widgets (e.g. App -> MediaPlayer -> TransportControls).
+        if self.input_fields:
+            owner_of = {field: self.defaults[field][0] for field in self.input_fields}
+            ordered = {}
+            placed = {self.entry}
+            remaining = list(self.input_fields.items())
+            while remaining:
+                progressed = False
+                next_rem = []
+                for field, (parent, expr) in remaining:
+                    if parent in placed:
+                        ordered[field] = (parent, expr)
+                        placed.add(owner_of[field])
+                        progressed = True
+                    else:
+                        next_rem.append((field, (parent, expr)))
+                if not progressed:
+                    for field, item in next_rem:
+                        ordered[field] = item
+                    break
+                remaining = next_rem
+            self.input_fields = ordered
 
     def bind_inputs(self):
         """Bind an input value before executing its original zero-arg callback."""
@@ -314,7 +354,7 @@ class Program:
         self.fields[name] = (ty, str(len(self.fields)))
         self.defaults[name] = (module, tokens)
 
-    def component(self, module, body):
+    def component(self, module, body, is_store=False):
         r = Reader(body)
         blocks = {}
         while r.peek():
@@ -373,9 +413,11 @@ class Program:
             name = s.name()
             s.take('=>')
             self.computed[module, name] = s.line()
-        s = Reader(blocks['msg'])
+        s = Reader(blocks.get('msg', []))
         self.outputs[module] = {}
         declared = {}
+        has_msg = 'msg' in blocks
+        check(has_msg or is_store, f"missing msg block in {module}")
         while s.peek():
             emitted = s.peek().startswith('"')
             name = json.loads(s.take()) if emitted else s.name()
@@ -394,18 +436,25 @@ class Program:
         while s.peek():
             s.take(".")
             name = s.name()
-            expected = declared.pop(name)
+            expected = declared.pop(name) if has_msg else None
             args = []
             if s.accept("("):
                 while not s.accept(")"):
                     arg = s.name()
-                    check(len(args) < len(expected), f"too many params for {name}")
-                    ty = expected[len(args)]
-                    if s.peek() not in (",", ")"):
-                        check(ty == s.typename(), f"mismatched argument for {name}")
+                    if expected is not None:
+                        check(len(args) < len(expected), f"too many params for {name}")
+                        ty = expected[len(args)]
+                        if s.peek() not in (",", ")"):
+                            check(ty == s.typename(), f"mismatched argument for {name}")
+                    else:
+                        r.accept(":") if False else s.accept(":")
+                        ty = s.typename()
                     args.append((arg, ty))
                     s.accept(",")
-            check(len(args) == len(expected), f"missing argument for {name}")
+            if expected is not None:
+                check(len(args) == len(expected), f"missing argument for {name}")
+            else:
+                expected = [ty for _, ty in args]
             s.take("->")
             fn = self.add(module, name, args, None, s.block(), True)
             if module != self.store:
@@ -552,6 +601,12 @@ class Lower:
             return out
         if kind == "binary":
             op, lhs, rhs = node[1:]
+            if op == "??":
+                acc = self.temp(self.value(lhs))
+                self.line(f"if {api(48, acc)} != 0 {{")
+                self.line(f"{acc} = {self.value(rhs)}")
+                self.line("}")
+                return acc
             if op in ("||", "&&"):
                 acc = self.temp(self.value(lhs))
                 cmp = "==" if op == "||" else "!="
@@ -570,6 +625,10 @@ class Lower:
         check(kind == 'call', f"unsupported expression: {node}")
         ref = node[1]
         if ref[:2] == ("member", ("id", "Http")):
+            if (ref[2] == "get_json" and len(node[2]) == 1
+                    and node[2][0] == ("lit", "/api/media/scan")
+                    and not any(e["path"] == "/api/media/scan" for e in self.p.package["endpoints"])):
+                return api(54)
             from aace_store_service import local_call
             fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
             return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
@@ -579,7 +638,7 @@ class Lower:
         key = ref[-1]
         if ref[0] == "member":
             owner = ref[1]
-            if owner == ("id", "store"):
+            if owner == ("id", "store") or (self.p.store_name and owner == ("id", self.p.store_name)):
                 module = self.p.store
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
@@ -592,14 +651,19 @@ class Lower:
                 return api(38, *args)
             elif owner == ("id", "str") and key == "uuid" and not args:
                 return api(35)
+            elif owner == ("id", "math") and key == "floor" and len(args) == 1:
+                return api(49, *args)
             elif owner == ("id", "json") and len(args) == 1:
+                if key == "to_value":
+                    return args[0]
                 return api({"parse":17, "stringify":18}[key], *args)
             elif owner[0] == "id" and "back." + owner[1] in imports:
                 module = "back." + owner[1]
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
-                             "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0)}[key]
+                             "to_string": (39, 0), "trim": (42, 0), "to_int": (43, 0),
+                             "parse_float": (52, 0)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -671,12 +735,22 @@ class Lower:
                 if r.peek(1) == 'in':
                     key = r.name()
                     r.take('in')
-                    rows = self.temp(self.value(expression(r, self.p.types)))
-                    i = self.temp(0)
-                    self.line(f"for {i} < {api(12, rows)} {{")
-                    self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
-                    self.locals[key] = self.temp(api(4, rows, api(11, i)))
-                    self.line(f"{i} = {i} + 1")
+                    first = expression(r, self.p.types)
+                    if r.accept(".."):
+                        end_expr = expression(r, self.p.types)
+                        i = self.temp(api(53, self.value(first)))
+                        limit = self.temp(api(53, self.value(end_expr)))
+                        self.line(f"for {i} < {limit} {{")
+                        self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
+                        self.locals[key] = self.temp(api(11, i))
+                        self.line(f"{i} = {i} + 1")
+                    else:
+                        rows = self.temp(self.value(first))
+                        i = self.temp(0)
+                        self.line(f"for {i} < {api(12, rows)} {{")
+                        self.line("if ahost(51, 0, 0, 0) != 0 { return 0 }")
+                        self.locals[key] = self.temp(api(4, rows, api(11, i)))
+                        self.line(f"{i} = {i} + 1")
                 else:
                     before = len(self.lines)
                     test = self.value(expression(r, self.p.types))
@@ -692,26 +766,25 @@ class Lower:
                 r.take("catch")
                 fallback = r.block()
                 probe = Reader(body)
-                if probe.peek() in (".", "Http"):
-                    # Store outputs and REST adapters share the calling frame.
-                    # Save the model before invoking a fallible callback.
-                    check(not any(t.text in ("return", "break") for t in body),
-                          "control transfer across a transactional call")
-                    self.line(api(40))
-                    self.block(body)
-                    self.line(f"if {api(41)} != 0 {{")
-                    self.block(fallback)
-                    self.line("}")
-                    continue
-                probe.take("let")
-                probe.name()
-                probe.take("=")
-                parsed = expression(probe, self.p.types)
-                check(parsed[:2] == ("call", ("member", ("id","json"), "parse")),
-                      "only checked JSON parsing can be caught")
-                self.line(f"if {api(36,self.value(parsed[2][0]))} != 0 {{")
+                if probe.peek() == "let":
+                    probe.take("let")
+                    probe.name()
+                    probe.take("=")
+                    parsed = expression(probe, self.p.types)
+                    if parsed[:2] == ("call", ("member", ("id", "json"), "parse")):
+                        self.line(f"if {api(36,self.value(parsed[2][0]))} != 0 {{")
+                        self.block(body)
+                        self.line("} else {")
+                        self.block(fallback)
+                        self.line("}")
+                        continue
+                # Store outputs, REST adapters and fallible statements share
+                # the calling frame. Save the arena before executing `try`.
+                check(not any(t.text in ("return", "break") for t in body),
+                      "control transfer across a transactional call")
+                self.line(api(40))
                 self.block(body)
-                self.line("} else {")
+                self.line(f"if {api(41)} != 0 {{")
                 self.block(fallback)
                 self.line("}")
             elif r.accept("break"):

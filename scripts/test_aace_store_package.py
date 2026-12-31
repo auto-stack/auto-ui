@@ -65,6 +65,13 @@ class StoreIndex(unittest.TestCase):
         self.assertEqual(index["routes"], {"/": "pages.home", "/watch/:id": "pages.watch"})
         self.assertIn("toggle_like", index["modules"]["pages.watch"]["imports"]["back.api"])
 
+    def test_music_player_resolves_media_package_and_root(self):
+        index = self.package("020-music-player")
+        self.assertEqual(index["media_root"], "E:\\Music\\")
+        self.assertIn("media_player", index["modules"])
+        self.assertIn("transport_controls", index["modules"])
+        self.assertEqual(index["store"]["module"], "player_store")
+
     def test_bad_collection_signature(self):
         for ty in ("[unknown]str", "[-1]int", "Stream<>", "Stream<int"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):

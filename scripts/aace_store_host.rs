@@ -37,10 +37,15 @@ fn integer(v: &V) -> Option<i32> {
     v.as_i64()?.try_into().ok()
 }
 
+fn number(v: &V) -> Option<f64> {
+    v.as_f64()
+}
+
 fn lookup<'a>(obj: &'a V, key: &V) -> Option<&'a V> {
-    match key {
-        V::String(k) => obj.get(k),
-        V::Number(n) => obj.get(n.as_u64()? as usize),
+    static NULL: V = V::Null;
+    match (obj, key) {
+        (V::Object(map), V::String(k)) => Some(map.get(k).unwrap_or(&NULL)),
+        (V::Array(arr), V::Number(n)) => arr.get(n.as_u64()? as usize),
         _ => None,
     }
 }
@@ -57,24 +62,103 @@ fn binary(op: i32, a: &V, b: &V) -> Option<V> {
     match op {
         20 => return Some(V::Bool(a.as_bool()? || b.as_bool()?)),
         21 => return Some(V::Bool(a.as_bool()? && b.as_bool()?)),
-        22 => return Some(V::Bool(a == b)),
-        23 => return Some(V::Bool(a != b)),
+        22 => {
+            if let (Some(x), Some(y)) = (number(a), number(b)) {
+                return Some(V::Bool(x == y));
+            }
+            return Some(V::Bool(a == b));
+        }
+        23 => {
+            if let (Some(x), Some(y)) = (number(a), number(b)) {
+                return Some(V::Bool(x != y));
+            }
+            return Some(V::Bool(a != b));
+        }
         28 if a.is_string() || b.is_string() => return Some(V::String(text(a) + &text(b))),
         _ => {}
     }
-    let (x, y) = (integer(a)?, integer(b)?);
-    Some(match op {
-        24 => V::Bool(x < y),
-        25 => V::Bool(x > y),
-        26 => V::Bool(x <= y),
-        27 => V::Bool(x >= y),
-        28 => V::from(x.checked_add(y)?),
-        29 => V::from(x.checked_sub(y)?),
-        30 => V::from(x.checked_mul(y)?),
-        31 => V::from(x.checked_div(y)?),
-        32 => V::from(x.checked_rem(y)?),
+    if let (Some(x), Some(y)) = (integer(a), integer(b)) {
+        return Some(match op {
+            24 => V::Bool(x < y),
+            25 => V::Bool(x > y),
+            26 => V::Bool(x <= y),
+            27 => V::Bool(x >= y),
+            28 => V::from(x.checked_add(y)?),
+            29 => V::from(x.checked_sub(y)?),
+            30 => V::from(x.checked_mul(y)?),
+            31 => V::from(x.checked_div(y)?),
+            32 => V::from(x.checked_rem(y)?),
+            _ => return None,
+        });
+    }
+    let (x, y) = (number(a)?, number(b)?);
+    let out = match op {
+        24 => return Some(V::Bool(x < y)),
+        25 => return Some(V::Bool(x > y)),
+        26 => return Some(V::Bool(x <= y)),
+        27 => return Some(V::Bool(x >= y)),
+        28 => x + y,
+        29 => x - y,
+        30 => x * y,
+        31 => {
+            if y == 0.0 { return None; }
+            x / y
+        }
+        32 => {
+            if y == 0.0 { return None; }
+            x % y
+        }
         _ => return None,
-    })
+    };
+    if !out.is_finite() {
+        return None;
+    }
+    Some(V::from(out))
+}
+
+fn scan_local_media() -> V {
+    use auto_ui_runtime::ui::media_service;
+    let env_root = std::env::var("AUTO_MEDIA_ROOT")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let effective = env_root.as_deref().or(MEDIA_ROOT);
+    let Some(root) = media_service::resolve_root(effective) else {
+        return json!({"entries": [], "root_missing": false});
+    };
+    if !root.exists() {
+        return json!({"entries": [], "root_missing": true});
+    }
+    let index = media_service::index_directory(&root).unwrap_or_default();
+    let entries: Vec<V> = index.entries.iter().enumerate().map(|(i, e)| {
+        let (artist, song_title) = media_service::parse_artist_and_title(&e.name);
+        let album = if e.rel_dir.is_empty() {
+            "本地单曲".to_owned()
+        } else {
+            e.rel_dir.clone()
+        };
+        let abs = root.join(&e.relative_path).to_string_lossy().into_owned();
+        json!({
+            "id": e.id,
+            "index": i + 1,
+            "index_str": format!("{:02}", i + 1),
+            "title": media_service::display_title(&e.name),
+            "song_title": song_title,
+            "artist": artist,
+            "album": album,
+            "is_liked": false,
+            "name": e.name,
+            "rel_dir": e.rel_dir,
+            "relative_path": e.relative_path,
+            "extension": e.extension,
+            "bytes": e.bytes,
+            "size_str": media_service::human_size(e.bytes),
+            "url": abs,
+            "audio_url": abs,
+            "video_url": abs,
+        })
+    }).collect();
+    json!({"entries": entries, "root_missing": false})
 }
 
 impl Arena {
@@ -120,7 +204,16 @@ impl Arena {
             11 => V::from(x),
             12 => return size(self.get(x)?),
             13 => V::Bool(!self.get(x)?.as_bool()?),
-            14 => V::from(integer(self.get(x)?)?.checked_neg()?),
+            14 => {
+                let value = self.get(x)?;
+                if let Some(n) = integer(value) {
+                    V::from(n.checked_neg()?)
+                } else {
+                    let f = -number(value)?;
+                    if !f.is_finite() { return None; }
+                    V::from(f)
+                }
+            }
             15 => V::String(self.get(x)?.as_str()?.to_lowercase()),
             16 => V::Bool(self.get(x)?.as_str()?.contains(self.get(y)?.as_str()?)),
             17 => serde_json::from_str(self.get(x)?.as_str()?).ok()?,
@@ -185,11 +278,28 @@ impl Arena {
                 self.writes.push((key, value));
                 return Some(0);
             }
+            48 => return Some(self.get(x)?.is_null() as i32),
+            49 => {
+                let f = number(self.get(x)?)?.floor();
+                if !f.is_finite() { return None; }
+                if f >= i64::MIN as f64 && f <= i64::MAX as f64 {
+                    V::from(f as i64)
+                } else {
+                    V::from(f)
+                }
+            }
             50 => {
                 *self.more.get_mut(x as usize)? = y;
                 return Some(0);
             }
             51 => return Some(0),
+            52 => {
+                let f = self.get(x)?.as_str()?.parse::<f64>().ok()?;
+                if !f.is_finite() { return None; }
+                V::from(f)
+            }
+            53 => return integer(self.get(x)?),
+            54 => scan_local_media(),
             _ => return None,
         };
         Some(self.put(value))

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from aace_app_view import quote, resolve_styles, TYPES
-from aace_store_package import check, lex, Reader
+from aace_store_package import check, decode_string, lex, Reader
 from aace_store_ir import expression, BINARY
 
 
@@ -24,6 +24,8 @@ class Layout:
         self.focus_inputs = {}
         self.pages = {}
         self.media_pages = set()
+        self.has_no_action = False
+        self.has_video = False
         for (mod, name), tokens in p.recipes.items():
             check(len(tokens) == 1 and tokens[0].text.startswith('"'), f"invalid style {name}")
             self.styles[mod, name] = tokens[0].text
@@ -112,15 +114,27 @@ class Layout:
         name = self.p.name(self.module, ref[1])
         types = self.p.messages[name]
         if input_callback:
-            check(types == ["str"] and not args, f"incorrect input payload {name}")
-            return f"AppMsg::{name}"
+            if types == ["str"] and not args:
+                return f"AppMsg::{name}"
+            check(len(args) == len(types), f"incorrect input payload {name}")
+            bindings, values = [], []
+            for idx, arg in enumerate(args):
+                if arg in (("id", "$event"), ("id", "$0"),
+                           ("member", ("member", ("id", "$event"), "target"), "value")):
+                    values.append("_v")
+                else:
+                    var = f"_a{idx}"
+                    rty = TYPES.get(types[idx], "V")
+                    bindings.append(f"let {var}: {rty} = serde_json::from_value({self.expr(arg)}).unwrap();")
+                    values.append(f"{var}.clone()")
+            return f"{{ {' '.join(bindings)} move |_v: String| AppMsg::{name}({', '.join(values)}) }}"
         check(len(args) == len(types), f"incorrect event payload {name}")
         values = [f'serde_json::from_value({self.expr(x)}).unwrap()' for x in args]
         return f"AppMsg::{name}" + ("(" + ",".join(values) + ")" if args else "")
 
     def read(self, r):
         if r.peek().startswith('f"'):
-            return ("format", json.loads(r.take()[1:]))
+            return ("format", decode_string(r.take()[1:]))
         if r.accept("if"):
             test = self.read(r)
             r.take('{')
@@ -217,6 +231,10 @@ class Layout:
         while r.peek():
             if r.accept('for'):
                 key = r.name()
+                idx_key = None
+                if r.accept(","):
+                    idx_key = key
+                    key = r.name()
                 r.take("in")
                 rows = self.expr(self.read(r)).removesuffix(".clone()")
                 if r.accept("key"):
@@ -225,12 +243,22 @@ class Layout:
                     while r.accept("."):
                         r.name()
                 previous = dict(self.scope)
+                if idx_key is not None:
+                    self.scope[idx_key] = f'V::from(_idx_{idx_key} as i64)'
                 self.scope[key] = f'{key}.clone()'
                 body = self.children(Reader(r.block()), parent)
                 self.scope = previous
-                lines.append(f'for {key} in ({rows}).as_array().unwrap() {{\n{body}\n}}')
+                if idx_key is not None:
+                    lines.append(f'for (_idx_{idx_key}, {key}) in ({rows}).as_array().unwrap().iter().enumerate() {{\n{body}\n}}')
+                else:
+                    lines.append(f'for {key} in ({rows}).as_array().unwrap() {{\n{body}\n}}')
             elif r.accept("if"):
                 lines.append(self.conditional(r, parent))
+            elif r.peek() == "style" and r.peek(1) == ":":
+                r.take("style")
+                r.take(":")
+                self.read(r)
+                r.accept(",")
             else:
                 lines.append(f'{parent} = {parent}.child({self.node(r)});')
         return "\n".join(lines)
@@ -240,8 +268,11 @@ class Layout:
         self.module, self.scope = module, scope
         self.used.add(module)
         r = Reader(tokens)
-        result = self.node(r)
-        check(not r.peek(), f"multiple view roots in {module}")
+        if r.peek() in ("for", "if"):
+            result = self.group(tokens, "col", '"w-full"')
+        else:
+            result = self.node(r)
+            check(not r.peek(), f"multiple view roots in {module}")
         self.module, self.scope = saved
         return result
 
@@ -292,10 +323,14 @@ class Layout:
 
         label = None
         if kind in ('text','h1','h2') or (kind == 'button' and r.peek() != '{' and not props):
+            if kind == 'text' and r.peek() == '{':
+                peek_block = Reader(r.block())
+                label = self.read(peek_block)
+                check(not peek_block.peek(), "unexpected trailing tokens in text block")
             # In 'button "OK" (onclick: .Submit)' the argument list belongs
             # to the element, not the quoted label.
-            if r.peek().startswith('"') and r.peek(1) == '(':
-                label = ("lit", json.loads(r.take()))
+            elif r.peek().startswith('"') and r.peek(1) == '(':
+                label = ("lit", decode_string(r.take()))
                 args = Reader(r.block("("))
                 self.props(args, props)
                 check(not args.peek(), f"unparsed attributes on {kind}")
@@ -304,6 +339,13 @@ class Layout:
         children = Reader(r.block() if r.peek() == '{' else [])
         self.props(children, props)
         nodes = children.tokens[children.at:]
+        # Allow trailing style: "..." after child elements inside a container/button.
+        if nodes and len(nodes) >= 3 and nodes[-3].text == "style" and nodes[-2].text == ":":
+            tail_r = Reader(nodes[-1:])
+            tail_style = self.read(tail_r)
+            if not tail_r.peek():
+                props["style"] = ("styles", props["style"], tail_style) if "style" in props else tail_style
+                nodes = nodes[:-3]
         style = self.style(props.pop('style', props.pop('class', ('lit', ''))))
         if kind == "link" or (kind == "sidebar_menu_button" and "to" in props):
             path = props.pop("to")
@@ -354,7 +396,7 @@ class Layout:
             field = self.field(binding)
             self.inputs.add(field)
             placeholder = self.string(props.pop("placeholder", ("lit", "")))
-            target = props.pop("oninput")
+            target = props.pop("oninput") if "oninput" in props else props.pop("onchange")
             implicit = getattr(self.p, "inline_inputs", {}).get((self.module, binding[-1]))
             callback = f'AppMsg::{implicit}' if implicit else self.action(target, True)
             if "id" in props:
@@ -389,20 +431,78 @@ class Layout:
         elif kind == "progress":
             value = self.expr(props.pop("value"))
             maximum = self.expr(props.pop("max", ("lit", 100)))
+            onseek = props.pop("onseek", None)
             check(not nodes, "progress expects no children")
-            out = ('View::progress_bar_styled('
-                   + f'(integer(&({value})).unwrap() as f32) / '
-                   + f'integer(&({maximum})).unwrap().max(1) as f32, {style})')
+            progress_expr = (f'(number(&({value})).unwrap_or(0.0) / '
+                             f'number(&({maximum})).unwrap_or(100.0).max(1e-6)) as f32')
+            if onseek is not None:
+                ref, sargs = (onseek[1], onseek[2]) if onseek[0] == "call" else (onseek, [])
+                check(ref[0] == "model", f"expected seek message {onseek}")
+                sname = self.p.name(self.module, ref[1])
+                stypes = self.p.messages[sname]
+                bindings, values = [], []
+                for idx, arg in enumerate(sargs):
+                    if arg in (("id", "$0"), ("id", "$event")):
+                        values.append("_frac as f64")
+                    else:
+                        var = f"_s{idx}"
+                        rty = TYPES.get(stypes[idx], "V")
+                        bindings.append(f"let {var}: {rty} = serde_json::from_value({self.expr(arg)}).unwrap();")
+                        values.append(f"{var}.clone()")
+                handler = (f'Some(auto_ui_runtime::ui::view::PointerMoveHandler::new({{ '
+                           f'{" ".join(bindings)} move |_frac: f32, _| '
+                           f'AppMsg::{sname}({", ".join(values)}) }}))')
+                out = (f'View::ProgressBar {{ progress: {progress_expr}, '
+                       f'style: Style::parse({style}).ok(), on_seek: {handler} }}')
+            else:
+                out = f'View::progress_bar_styled({progress_expr}, {style})'
         elif kind == "video":
-            check(not nodes and self.module in dict(self.p.routes).values(), "expected routed video")
-            self.media_pages.add(self.module)
+            check(not nodes, "video expects no children")
+            self.has_video = True
+            if self.module in dict(self.p.routes).values():
+                self.media_pages.add(self.module)
             media = self.string(props.pop("src"))
             controls = self.test(props.pop("controls", ("lit", False)))
-            out = ('{ let src = crate::aace_video_src(' + media + '); View::Video { label:src.clone(), src, '
-                   'paused:true, position:None, seek_revision:None, tracking:None, volume:100, '
-                   'muted:false, rate:1.0, on_time_update:None, on_loaded_metadata:None, '
-                   'on_play_state:None, on_ended:None, on_media_error:None, media_key:None, '
-                   + f'style:Style::parse({style}).ok(), controls:{controls}' + ' } }')
+            title = self.string(props.pop("title")) if "title" in props else None
+            paused = self.test(props.pop("paused")) if "paused" in props else "true"
+            position = f'number(&({self.expr(props.pop("position"))}))' if "position" in props else "None"
+            seek_rev = (f'integer(&({self.expr(props.pop("seekRevision"))})).map(|v| v as i64)'
+                        if "seekRevision" in props else "None")
+            volume = f'integer(&({self.expr(props.pop("volume"))})).unwrap_or(100)' if "volume" in props else "100"
+            muted = self.test(props.pop("muted")) if "muted" in props else "false"
+            rate = f'number(&({self.expr(props.pop("rate"))})).unwrap_or(1.0)' if "rate" in props else "1.0"
+            res_id = self.string(props.pop("resourceId")) if "resourceId" in props else None
+            res_rev = self.string(props.pop("resourceRevision")) if "resourceRevision" in props else None
+            sess_key = self.string(props.pop("sessionKey")) if "sessionKey" in props else None
+            props.pop("playsinline", None)
+            props.pop("preload", None)
+            props.pop("controlRevision", None)
+            observed = props.pop("onmediaobserved", None)
+            if observed is not None:
+                ref, oargs = (observed[1], observed[2]) if observed[0] == "call" else (observed, [])
+                check(ref[0] == "model" and len(oargs) <= 1, f"expected observation message {observed}")
+                oname = self.p.name(self.module, ref[1])
+                rid_expr = res_id or 'String::new()'
+                rrev_expr = res_rev or 'String::new()'
+                sk_expr = f'Some({sess_key}).filter(|s: &String| !s.is_empty())' if sess_key else 'None'
+                tracking = (
+                    'Some(auto_ui_runtime::ui::view::TrackedVideo { '
+                    f'identity: [{rid_expr}, {rrev_expr}], '
+                    f'session_key: {sk_expr}, '
+                    'observed: auto_ui_runtime::ui::view::MediaEventHandler::new(|payload| match payload { '
+                    f'auto_ui_runtime::ui::view::MediaEventPayload::Observation(s) => AppMsg::{oname}(s), '
+                    '_ => unreachable!() }) })'
+                )
+            else:
+                tracking = "None"
+            media_key = f'Some({sess_key}).filter(|s: &String| !s.is_empty())' if sess_key else 'None'
+            label_expr = title or 'src.clone()'
+            out = ('{ let src = crate::aace_video_src(' + media + '); View::Video { '
+                   f'label:{label_expr}, src, paused:{paused}, position:{position}, '
+                   f'seek_revision:{seek_rev}, tracking:{tracking}, volume:{volume}, '
+                   f'muted:{muted}, rate:{rate}, on_time_update:None, on_loaded_metadata:None, '
+                   f'on_play_state:None, on_ended:None, on_media_error:None, media_key:{media_key}, '
+                   f'style:Style::parse({style}).ok(), controls:{controls} }} }}')
         elif kind == 'icon':
             icon = self.string(props.pop("name"))
             size = self.string(props.pop("size", ("lit",16)))
@@ -430,7 +530,7 @@ class Layout:
             if 'onclick' in props:
                 action = self.action(props.pop('onclick'))
             else:
-                check(self.p.routes, "no handler for button")
+                self.has_no_action = True
                 action = 'AppMsg::__NoAction'
             if 'variant' in props:
                 check(props.pop("variant") == ('lit', 'ghost'), "unknown button variant")
@@ -531,6 +631,9 @@ class Layout:
                     u32::try_from(integer(&self.model["{interval}"])?).ok().filter(|v| *v != 0)
                 }}'''
         state, defaults, skip = '', '', ''
+        if self.has_no_action and not getattr(p, "routes", []):
+            variants.append("__NoAction")
+            skip = 'if matches!(msg, AppMsg::__NoAction) { return; }'
         if getattr(p, "routes", []):
             check(self.pages and "/" in dict(p.routes), "missing routing outlet or root page")
             variants += ["__Navigate(String)", "__NoAction"]
@@ -547,6 +650,12 @@ class Layout:
                 fn tick_interval_ms(&self) -> Option<u32> {{
                     matches!(resolve_route(&self.route), {mask}).then_some(33)
                 }}'''
+        elif self.has_video and not tick:
+            if "__NoAction" not in variants:
+                variants.append("__NoAction")
+            skip = 'if matches!(msg, AppMsg::__NoAction) { return; }'
+            tick = '''fn tick_msg(&self) -> Option<Self::Msg> { Some(AppMsg::__NoAction) }
+                fn tick_interval_ms(&self) -> Option<u32> { Some(33) }'''
         if any("ui.focus(" in "".join(t.text for t in f.tokens) for f in p.functions):
             state += '#[serde(skip)] focus: Option<String>,\n'
             defaults += ', focus: None'
@@ -654,7 +763,7 @@ impl Component for App {{
         use auto_ui_runtime::ui::auto_val::Value;
         self.model.as_object().unwrap().iter().map(|(key, value)| (key.clone(), match value {{
             V::Bool(b) => Value::Bool(*b),
-            V::Number(_) => Value::Int(integer(value).unwrap()),
+            V::Number(n) => if let Some(i) = integer(value) {{ Value::Int(i) }} else {{ Value::Float(n.as_f64().unwrap()) }},
             _ => Value::str(&text(value)),
         }})).collect()
     }}
