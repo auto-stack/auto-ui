@@ -15,10 +15,10 @@ touched_goals: []
 ---
 # auto-ui · Hello 声明、AAV 与桌面真窗
 
-> **2026-12-31 交接**　[从 Spark 接续](../design/autoui/desktop-release-roadmap.md#spark-handoff)。两仓 `fix-aace-hello` 已推送，代码基线为 auto-lang [`50a862b36f`](https://github.com/auto-stack/auto-lang/commit/50a862b36fcfc490ce60d3aa9f8f54b17160d048)、auto-ui [`663a8bd032`](https://github.com/auto-stack/auto-ui/commit/663a8bd032bcbf80d4fbb7b537298c37a4adb238)。下方的旧提交、磁盘路径及“未上传”描述均对应当时的本地验证。进度到 019，020 待验。
+> **2026-12-31 交接**　[从 Spark 接续](../design/autoui/desktop-release-roadmap.md#spark-handoff)。两仓均从 `master` 接续。历史分支 `fix-aace-hello` 原代码基线为 auto-lang [`50a862b36f`](https://github.com/auto-stack/auto-lang/commit/50a862b36fcfc490ce60d3aa9f8f54b17160d048)、auto-ui [`663a8bd032`](https://github.com/auto-stack/auto-ui/commit/663a8bd032bcbf80d4fbb7b537298c37a4adb238)。下方的旧提交、磁盘路径及“未上传”描述均对应当时的本地验证。进度到 019，020 待验。
 
 ## 0. 变更摘要
-按用户更正，把首个样本从 Calc 前移到 Hello，先验证 AV。仅 Windows x64 本地试点，不上传、不并入主线、不动 Cranelift。Spark 统一取号前使用本地标识。
+按用户更正，把首个样本从 Calc 前移到 Hello，先验证 AV。早期范围是 Windows x64 本地试点，未改 Cranelift。Spark 统一取号前使用本地标识。
 
 ## 1. 目标
 直接把原始 001 和 002 的 `app.at` 传给 AAV，移除临时程序投影。先验 Hello，随后在 Counter 窗口验证点击、事件、状态和重绘，最后分别记录 AAC 构建与 AA2R 发射的最早结果。
@@ -258,6 +258,10 @@ stage: work · revision: 9 · outcome: pass · next: review。复审范围含前
 Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次单进程自检、12 场窗口操作和 9 次重开。016、018、019 主场景截图一致，017 差异限于时钟数字。018 AAV 和 019 AAC 各有一次退出超时，后续复测通过，原因未定。详细场景及限制见 [r9](#windows-r9)。
 
 两仓工作分支分别 rebase 到各自远端主线后推送。Windows 上重新执行 19 项语言和 67 项 UI 测试。旧桌面分支另有 55 项 Python 测试通过。原始 EXE、媒体样片、运行日志及截图留在验证机。以上不计入 Linux 验收，也未改变正式发布默认值。
+
+### 2026-12-31 · 主线集成复核
+
+在 `origin/master@f7676b6b1` 上先接入 71 个桌面提交至 `09568c64b`，再重放 `fix-aace-hello@fc296971e` 的 22 个提交。整合代码 `1c355bec7` 的 22 个补丁均与原分支对应。两个涉及共同文件的变动各自保留了运行库标准库绑定与网格缓存特性，以及编辑器和网格的渲染逻辑。复验 AACE 67 项和桌面 55 项 Python 用例通过。以上为脚本复验，Linux 及三路实窗仍按[接续顺序](../design/autoui/desktop-release-roadmap.md#spark-handoff)单独验证。
 
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。

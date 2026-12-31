@@ -4,7 +4,7 @@ status: executed
 feature_name: calc-ac-release
 author: [Codex]
 created_at: 2026-12-28
-updated_at: 2026-12-28
+updated_at: 2026-12-31
 plan_revision: 1
 current_step: 3
 total_steps: 3
@@ -15,8 +15,10 @@ touched_goals: []
 ---
 # AC 原生桌面宿主与 Calc 对比验收
 
+> **2026-12-31 交接**　两仓从 `master` [接续](../design/autoui/desktop-release-roadmap.md#spark-handoff)。`codex/spark-desktop-handoff` 保留作历史对照。下文引用的本地工作树和授权范围对应各自验证阶段。
+
 ## 0. 变更摘要
-本地项目，用户已授权实现与实测。未在 Spark 取号，待集中登记，不更新计数器。无上传、部署或主线合并。
+本地试点，最初授权范围为实现与实测。未在 Spark 取号，待集中登记，不更新计数器。当时未上传、部署或合入主线。
 
 ## 1. 目标
 以未修改 AutoCalc 2.1.1 的 Windows x64 原生 release 为验收对象。开发测试留在本机，不替换已安装应用。

@@ -4,7 +4,7 @@ status: execution_done
 feature_name: calc-ac-static
 author: [Codex]
 created_at: 2026-12-28
-updated_at: 2026-12-28
+updated_at: 2026-12-31
 plan_revision: 1
 current_step: 3
 total_steps: 3
@@ -15,8 +15,10 @@ touched_goals: []
 ---
 # auto-ui · AutoCalc 静态原生桌面试点
 
+> **2026-12-31 交接**　两仓从 `master` [接续](../design/autoui/desktop-release-roadmap.md#spark-handoff)。`codex/spark-desktop-handoff` 保留作历史对照。下文引用的本地工作树和授权范围对应各自验证阶段。
+
 ## 0. 变更摘要
-本地增量项目。用户已授权两仓实施和实测，禁止上传。依照 Spark 统一取号规则保留本地标识，不写计数器。
+本地增量项目。最初仅授权两仓实施和实测。依照 Spark 统一取号规则保留本地标识，不写计数器。
 
 ## 1. 目标
 Windows x64 原版 AutoCalc 2.1.1 直接 release 编译，消除逐事件全量复制、A2R 视图依赖、启动展开模块。修复对照链运算分组。
@@ -63,4 +65,4 @@ stage: work · r1 · outcome: execution_done · next: review。工作树 D:/auto
 证据根目录 D:/autostack/plan-artifacts/calc-ac-static。报告.md 与 run/all-metrics.json 由原始数据生成。运行 run/validate.py 验证身份和样本，host/replay.ps1 -Mode Run -Build ./shipped 在 host 目录重放已准备的测试。编译准备、重复性能测量和界面取图独立于短例。合入阶段的固定组和全量平台门禁仍待执行。A2R 发射器本轮编译单元使用优化构建，其余工具依赖复用本机调试缓存，两版应用使用相同 Release SDK。高后台负载下的启动数据只适用于本次实验。
 
 ## 10. 待澄清事项
-正式编号待 Spark 分配。仅本地，未授权上传和主线合入。
+正式编号待 Spark 分配。

@@ -4,7 +4,7 @@ status: executing
 feature_name: desktop-ac-roots
 author: [Codex]
 created_at: 2026-12-28
-updated_at: 2026-12-30
+updated_at: 2026-12-31
 plan_revision: 1
 current_step: 1
 total_steps: 3
@@ -15,8 +15,10 @@ touched_goals: []
 ---
 # auto-ui · 多根原生桌面程序和 AutoUI 语法
 
+> **2026-12-31 交接**　两仓从 `master` [接续](../design/autoui/desktop-release-roadmap.md#spark-handoff)。`codex/spark-desktop-handoff` 保留作历史对照。下文引用的本地工作树和授权范围对应各自验证阶段。
+
 ## 0. 变更摘要
-用户授权在两仓本地实现和验证，禁止上传。沿用 Spark 集中取号规则，先登记本地标识。工作树与正式安装隔离。
+最初仅在两仓本地实现和验证。沿用 Spark 集中取号规则，先登记本地标识。工作树与正式安装隔离。
 
 ## 1. 目标
 AC 独立支持完整 AutoUI 界面语法及多个活动根。保持三个应用源码不变，Windows x64 编译完整独立 release EXE，和同源码的修正版 A2R 作对照。
@@ -171,7 +173,7 @@ V-03 与 AC-03 由此次独立发布构建复查。使用 finalbuild.py、matche
 
 ### 2026-12-30 · 交给 AACE 的材料
 
-以上实测使用 RACE。后续的[宿主与应用设计](D:/autostack/.wt/fix-desktop-aace-roadmap/auto-ui/docs/design/autoui/m3-linux-runtime-and-delivery.md#desktop-parity)和[迁移与优化顺序](D:/autostack/.wt/fix-desktop-aace-roadmap/auto-ui/docs/design/autoui/desktop-release-roadmap.md)在本仓独立文档分支 `fix-desktop-aace-roadmap`，提交 `a10c756b45`。按最小反例、Calc 实窗、三应用全量源码的顺序，分别核 AAC 和 AA2R 的实际调用和业务结果。当前仅完成文档交接，AACE 真实应用复验仍待执行。
+以上实测使用 RACE。后续的[宿主与应用设计](../design/autoui/m3-linux-runtime-and-delivery.md#desktop-parity)和[迁移与优化顺序](../design/autoui/desktop-release-roadmap.md)在本仓独立文档分支 `fix-desktop-aace-roadmap`，提交 `a10c756b45`。按最小反例、Calc 实窗、三应用全量源码的顺序，分别核 AAC 和 AA2R 的实际调用和业务结果。当前仅完成文档交接，AACE 真实应用复验仍待执行。
 
 ## 10. 待澄清事项
-正式编号待 Spark 分配。未授权上传或主线合入。
+正式编号待 Spark 分配。

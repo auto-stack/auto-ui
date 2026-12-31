@@ -1,22 +1,22 @@
 # AutoUI 桌面 Release 路线 · AC 与 A2R 移交 AACE
 
-2026-12-31 更新 · **候选，未取号**。按[宿主设计](m3-linux-runtime-and-delivery.md#desktop-parity)实施。[语言仓路线](https://github.com/auto-stack/auto-lang/blob/fix-aace-hello/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#desktop-parity)负责实现选择、受检语义、AAC 和 AA2R 产物、跨平台交付及整体评审。本页负责 UI 和应用测试。产品继续默认使用 RACE。
+2026-12-31 更新 · **候选，未取号**。按[宿主设计](m3-linux-runtime-and-delivery.md#desktop-parity)实施。[语言仓路线](https://github.com/auto-stack/auto-lang/blob/master/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#desktop-parity)负责实现选择、受检语义、AAC 和 AA2R 产物、跨平台交付及整体评审。本页负责 UI 和应用测试。产品继续默认使用 RACE。
 
 <a id="spark-handoff"></a>
 
 ## Spark 接续点 · 2026-12-31
 
-**Windows x64 试点到 019。下一项是 020 Music Player。** Spark Linux ARM64 尚未完成三路桌面验证。两仓都用 `fix-aace-hello`，平级放置为 `auto-lang/` 和 `auto-ui/`。本次交接的代码基线为 auto-lang [`50a862b36f`](https://github.com/auto-stack/auto-lang/commit/50a862b36fcfc490ce60d3aa9f8f54b17160d048)、auto-ui [`663a8bd032`](https://github.com/auto-stack/auto-ui/commit/663a8bd032bcbf80d4fbb7b537298c37a4adb238)。沿用原示例源码，Cranelift 优化由另一条工作线处理。
+**Windows x64 试点到 019。下一项是 020 Music Player。** Spark Linux ARM64 尚未完成三路桌面验证。从 `auto-lang` 和 `auto-ui` 各自的 `master` 接续，两仓平级放置。原 `fix-aace-hello` 的 Windows 验证代码基线为 auto-lang [`50a862b36f`](https://github.com/auto-stack/auto-lang/commit/50a862b36fcfc490ce60d3aa9f8f54b17160d048)、auto-ui [`663a8bd032`](https://github.com/auto-stack/auto-ui/commit/663a8bd032bcbf80d4fbb7b537298c37a4adb238)。沿用原示例源码，Cranelift 优化由另一条工作线处理。
 
-[语言仓接续步骤](https://github.com/auto-stack/auto-lang/blob/fix-aace-hello/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#spark-handoff)说明 SDK、目标平台和产物检查。旧 AC、A2R 实验保留在两仓的 `codex/spark-desktop-handoff` 分支。下面的 Calendar、Edit、Jade 表格记录完整应用，016 是独立的日历示例。
+[语言仓接续步骤](https://github.com/auto-stack/auto-lang/blob/master/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#spark-handoff)说明 SDK、目标平台和产物检查。主线包含 [AC 与 A2R 桌面实验](../../plans/local-desktop-ac-roots.md) 和 [AACE 试点](../../plans/local-aace-hello.md)。保留 `codex/spark-desktop-handoff` 与 `fix-aace-hello` 作历史对照。下面的 Calendar、Edit、Jade 表格记录完整应用，016 是独立的日历示例。
 
 ### 从空目录复核
 
-在新的工作目录中执行。已有检出时，先核对分支和本地改动，再从两仓的共同父目录运行最后四行。
+新环境在共同父目录执行以下命令。已有检出时，先确认各仓位于干净的 `master`，分别执行 `git pull --ff-only origin master`，再从两仓的共同父目录运行最后四行。若无法快进，先核对本地独有提交。
 
 ```sh
-git clone --branch fix-aace-hello git@github.com:auto-stack/auto-lang.git auto-lang
-git clone --branch fix-aace-hello git@github.com:auto-stack/auto-ui.git auto-ui
+git clone --branch master git@github.com:auto-stack/auto-lang.git auto-lang
+git clone --branch master git@github.com:auto-stack/auto-ui.git auto-ui
 git -C auto-lang rev-parse HEAD
 git -C auto-ui rev-parse HEAD
 (cd auto-lang/scripts && python3 -B -m unittest test_aace_store_service)
@@ -73,7 +73,7 @@ Windows x64 原型保存在 `local/desktop-ac-roots`。下表使用该分支的�
 
 | 顺序 | 实施内容 | 可以交给下一步的证据 |
 |---|---|---|
-| Hello 与 Counter 的共同基线 | [本地试点](../../plans/local-aace-hello.md) 与 [语言侧](https://github.com/auto-stack/auto-lang/blob/fix-aace-hello/docs/plans/local-aace-hello.md) 从 pac.at 读取主题依赖、标题与尺寸，复用原始组件和受检视图 | AAV、AAC、AA2R 真窗均通过。对比 9 次可见按钮 press、3 次按键及 13 份模型、文本、主题和截图 |
+| Hello 与 Counter 的共同基线 | [本地试点](../../plans/local-aace-hello.md) 与 [语言侧](https://github.com/auto-stack/auto-lang/blob/master/docs/plans/local-aace-hello.md) 从 pac.at 读取主题依赖、标题与尺寸，复用原始组件和受检视图 | AAV、AAC、AA2R 真窗均通过。对比 9 次可见按钮 press、3 次按键及 13 份模型、文本、主题和截图 |
 | 两个示例的 AAC 和 AA2R | 标量模型和事件由各自后端编译，布局与事件路由生成 Rust，官方主题预编译，复用同一 AutoUI 渲染层 | 四个 Windows Release 程序在只有 EXE 的目录中、禁起子进程时运行。默认 CLI、任意组件、跨平台及系统鼠标坐标验证仍需独立证据 |
 | Calc 2.1.1 原文试点 | [桌面驱动](../../plans/local-aace-hello.md) 已核对七个模块、53 个样式、21 个带参消息和 74 个条件视图。109 个处理器和 282 个工具函数分别由 AAV、AAC、AA2R 执行。计算属性、布局和宿主服务共享 | Windows x64 原生两路单文件隔离通过，三路各 10 组真窗交互、74 条事件与 12 张截图一致。后续把布局读取、宿主回调与资源错误统一进公共接口，另测长会话、更多组件和 Linux |
 | Calc r5 事件与重绘 | [Windows r5 记录](../../plans/local-aace-hello.md#windows-r5)中两路原生数字事件约 4–6 μs，转 Iced 控件树约 4.6 ms。等号事件含同步存储约 5 ms，内存对照约 55–66 μs。程序员模式首次视图耗时 AAV 19.59 ms，原生约 0.18 ms | 试验带持久性约束的合并及后台写入，覆盖重开、失败与退出刷新。测键盘和样式复用以及局部失效，保留焦点与主题反例。补齐布局与呈帧时间戳。同一旧文件的按键至捕获由 41 ms 变为 433 ms，捕获计时不能代表处理器耗时 |
