@@ -806,13 +806,12 @@ where
                 // auto-jade PLAN-045: a real window close is an event for the
                 // application first (see `TickWrapMsg::WindowCloseRequested`).
                 iced::Event::Window(iced::window::Event::CloseRequested) => {
-                    Some(TickWrapMsg::WindowCloseRequested)
+                    Some(TickWrapMsg::WindowCloseRequested(_window_id))
                 }
                 _ => None,
             });
             // A titled, event-only app has no timer to drain its opt-in MCP queue.
             iced::Subscription::batch(vec![
-                iced::window::close_requests().map(TickWrapMsg::CloseRequested),
                 tick,
                 win,
                 c.keyboard_subscription(),
@@ -822,7 +821,6 @@ where
         })
         .window(iced::window::Settings {
             size: seed,
-            exit_on_close_request: false,
             level: startup_window_level(),
             position: startup_window_position().unwrap_or_default(),
             decorations: startup_window_decorations(),
@@ -892,12 +890,11 @@ where
             // auto-jade PLAN-045: a real window close is an event for the
             // application first (see `TickWrapMsg::WindowCloseRequested`).
             iced::Event::Window(iced::window::Event::CloseRequested) => {
-                Some(TickWrapMsg::WindowCloseRequested)
+                Some(TickWrapMsg::WindowCloseRequested(_window_id))
             }
             _ => None,
         });
         iced::Subscription::batch(vec![
-            iced::window::close_requests().map(TickWrapMsg::CloseRequested),
             tick,
             win,
             c.keyboard_subscription(),
@@ -907,7 +904,6 @@ where
     })
     .window(iced::window::Settings {
         size: seed,
-        exit_on_close_request: false,
         level: startup_window_level(),
         position: startup_window_position().unwrap_or_default(),
         decorations: startup_window_decorations(),
@@ -988,7 +984,6 @@ enum TickWrapMsg<M: Clone + Debug> {
     Key(String),
     #[cfg(windows)]
     WindowOpened(iced::window::Id),
-    CloseRequested(iced::window::Id),
     WindowFocused,
     ClipboardSynced(Option<String>),
     FileHovered(std::path::PathBuf),
@@ -1003,7 +998,7 @@ enum TickWrapMsg<M: Clone + Debug> {
     /// auto-jade PLAN-045：真实窗口关闭请求（窗口管理器的关闭钮 /
     /// `WM_DELETE_WINDOW`）。窗口不再随请求直接销毁——先交给在途根会话的
     /// `CloseRequest`；应用未声明该处理器时照旧关闭。
-    WindowCloseRequested,
+    WindowCloseRequested(iced::window::Id),
     /// PLAN-1134（D-1134-07）：后端完成唤醒——在途请求/包车道 owner 落地时
     /// 由工作线程发出，空闲宿主据此立刻走一拍并重绘，不必等计时器。
     BackendWake,
@@ -1527,13 +1522,6 @@ where
         let mut extra_tasks: Vec<iced::Task<TickWrapMsg<C::Msg>>> = Vec::new();
         match msg {
             TickWrapMsg::Inner(m) => self.inner.on(m),
-            TickWrapMsg::CloseRequested(window) => {
-                // Give the root a chance to flush its session or show a save
-                // prompt. An unhandled request keeps the default window close.
-                if !self.inner.dispatch_named("CloseRequest", None) {
-                    return iced::window::close(window);
-                }
-            }
             TickWrapMsg::WindowFocused => {
                 #[cfg(target_os = "linux")]
                 extra_tasks.push(iced::clipboard::read().map(TickWrapMsg::ClipboardSynced));
@@ -1639,15 +1627,14 @@ where
                     crate::ui::style::theme::set_window_height(h);
                 }
             }
-            TickWrapMsg::WindowCloseRequested => {
-                // auto-jade PLAN-045：延迟退出——关窗先交应用决定（可提示未
-                // 保存、取消或稍后自行退出）；没有接管者的窗口照旧关闭。
+            TickWrapMsg::WindowCloseRequested(window) => {
+                // Only one listener owns this request. A native root can save
+                // or cancel before the bridge or the default close sees it.
+                let handled = self.inner.dispatch_named("CloseRequest", None);
                 #[cfg(feature = "ace-bridge")]
-                let handled = crate::ui::ace_node_desktop::window_close_request();
-                #[cfg(not(feature = "ace-bridge"))]
-                let handled = false;
+                let handled = handled || crate::ui::ace_node_desktop::window_close_request();
                 if !handled {
-                    extra_tasks.push(iced::exit());
+                    return iced::window::close(window);
                 }
             }
         }
@@ -4094,14 +4081,37 @@ mod tick_wrap_focus_tests {
     use crate::ui::View;
 
     #[derive(Debug, Default)]
-    struct DummyWindow;
+    struct DummyWindow {
+        close_requests: usize,
+        handle_close: bool,
+    }
 
     impl Component for DummyWindow {
         type Msg = ();
+        fn dispatch_named(&mut self, name: &str, arg: Option<&str>) -> bool {
+            assert_eq!(name, "CloseRequest");
+            assert_eq!(arg, None);
+            self.close_requests += 1;
+            self.handle_close
+        }
         fn on(&mut self, _msg: Self::Msg) {}
         fn view(&self) -> View<Self::Msg> {
             View::empty()
         }
+    }
+
+    #[test]
+    fn tick_wrap_close_offers_one_request_before_default_close() {
+        let mut wrap = TickWrap::<DummyWindow>::default();
+        let window = iced::window::Id::unique();
+        wrap.inner.handle_close = true;
+        let intercepted = wrap.update(super::TickWrapMsg::WindowCloseRequested(window));
+        assert_eq!(wrap.inner.close_requests, 1);
+        assert_eq!(intercepted.units(), 0);
+        wrap.inner.handle_close = false;
+        let fallback = wrap.update(super::TickWrapMsg::WindowCloseRequested(window));
+        assert_eq!(wrap.inner.close_requests, 2);
+        assert_eq!(fallback.units(), 1);
     }
 
     #[test]
