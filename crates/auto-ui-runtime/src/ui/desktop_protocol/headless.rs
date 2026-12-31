@@ -2397,17 +2397,12 @@ fn lower_text_runs(
 /// 后默认路径的重排面由此关闭。整形用全局 FontSystem（与 paragraph 同源
 /// 同缓存），逐行提取复用 [`lower_glyph_run`]（字体混排拆 run、无身份行
 /// 具名回退 `TextStyled`——永不静默丢字的 V-02 口径原样保留）。
-fn shape_cached_text_glyph_runs(
+fn shape_cached_text(
     content: &str,
     size: f32,
     line_height: f32,
     font: &iced::Font,
-    x: f32,
-    y: f32,
-    color: iced::Color,
-    ops: &mut Vec<DisplayOp>,
-    observations: &mut Vec<String>,
-) {
+) -> cosmic_text::Buffer {
     let lh = if line_height > 0.0 {
         line_height
     } else {
@@ -2423,7 +2418,7 @@ fn shape_cached_text_glyph_runs(
         iced::font::Family::Fantasy => cosmic_text::Family::Fantasy,
         iced::font::Family::Monospace => cosmic_text::Family::Monospace,
     };
-    let buffer = {
+    {
         let system = font_system();
         let mut fonts = system.write().expect("Write font system");
         let mut buffer = cosmic_text::Buffer::new(fonts.raw(), cosmic_text::Metrics::new(size, lh));
@@ -2438,8 +2433,60 @@ fn shape_cached_text_glyph_runs(
         );
         buffer.shape_until_scroll(fonts.raw(), false);
         buffer
-    };
-    lower_glyph_run(&buffer, iced::Point::new(x, y), color, ops, observations);
+    }
+}
+
+// TextStyled has no family field. If the host reshapes an entire code run
+// in a proportional face, even indentation shifts. Anchor short LTR runs at
+// their shaped cluster origins without changing the v2 vocabulary.
+fn emit_mono_clusters(
+    content: &str,
+    size: f32,
+    line_height: f32,
+    font: &iced::Font,
+    mut emit: impl FnMut(f32, &str),
+) -> bool {
+    use iced::font::Family;
+    if !matches!(font.family, Family::Monospace | Family::Name("Consolas"))
+        || !size.is_finite()
+        || size <= 0.0
+        || !(2..=256).contains(&content.len())
+        || content.chars().any(|c| c.is_control() || c == '\u{200d}')
+    {
+        return false;
+    }
+
+    let buffer = shape_cached_text(content, size, line_height, font);
+    let mut runs = buffer.layout_runs();
+    let Some(run) = runs.next() else { return false };
+    if run.rtl || run.text != content || run.glyphs.len() < 2 || runs.next().is_some() {
+        return false;
+    }
+    // Validate before emitting anything. Keep multi-glyph clusters, bidi,
+    // and missing or overlapping source ranges together in the original op.
+    let mut end = 0;
+    let mut last_x = f32::NEG_INFINITY;
+    for glyph in run.glyphs {
+        if glyph.level.is_rtl()
+            || !glyph.x.is_finite()
+            || glyph.x <= last_x
+            || glyph.start != end
+            || glyph.end <= end
+            || !content.is_char_boundary(glyph.end)
+            || glyph.w <= 0.0
+        {
+            return false;
+        }
+        end = glyph.end;
+        last_x = glyph.x;
+    }
+    if end != content.len() {
+        return false;
+    }
+    for glyph in run.glyphs {
+        emit(glyph.x, &content[glyph.start..glyph.end]);
+    }
+    true
 }
 
 /// GlyphRun 降为**逻辑坐标**（PLAN-073 T-03 A2 修）：字形几何与 `TextStyled`
@@ -2641,34 +2688,40 @@ fn lower_text_v2(
                 };
                 // PLAN-073 T-03（A1）：协商成立时 Cached 文本也以 GlyphRun
                 // 过线（记录期整形，Host 不重排）；无身份等回退由
-                // shape_cached_text_glyph_runs → lower_glyph_run 的具名
+                // shape_cached_text → lower_glyph_run 的具名
                 // TextStyled 兜底承担（V-02 永不静默丢字口径不变）。
                 if glyph_runs {
-                    shape_cached_text_glyph_runs(
-                        content,
-                        size.0,
-                        line_height.0,
-                        font,
-                        x,
-                        bounds.y,
+                    let buffer = shape_cached_text(content, size.0, line_height.0, font);
+                    lower_glyph_run(
+                        &buffer,
+                        iced::Point::new(x, bounds.y),
                         *color,
                         ops,
                         observations,
                     );
                 } else {
-                    ops.push(DisplayOp::TextStyled {
-                        x,
-                        y: bounds.y,
-                        size: size.0,
-                        line_height: line_height.0,
-                        color: to_rgba8(*color),
-                        weight: iced_weight_u16(font.weight),
-                        italic: matches!(
-                            font.style,
-                            iced::font::Style::Italic | iced::font::Style::Oblique
-                        ),
-                        text: content.clone(),
-                    });
+                    // Bound the extra ops per frame as well as the shaping cost per run.
+                    let budget = ops.len().saturating_add(content.len()) <= 4096;
+                    let mut emit = |offset: f32, text: &str| {
+                        ops.push(DisplayOp::TextStyled {
+                            x: x + offset,
+                            y: bounds.y,
+                            size: size.0,
+                            line_height: line_height.0,
+                            color: to_rgba8(*color),
+                            weight: iced_weight_u16(font.weight),
+                            italic: matches!(
+                                font.style,
+                                iced::font::Style::Italic | iced::font::Style::Oblique
+                            ),
+                            text: text.to_owned(),
+                        });
+                    };
+                    if !budget
+                        || !emit_mono_clusters(content, size.0, line_height.0, font, &mut emit)
+                    {
+                        emit(0.0, content);
+                    }
                 }
             }
             GfxText::Raw { raw, .. } => {
@@ -2949,6 +3002,54 @@ mod rq_wire;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_mono_text_preserves_indentation_and_atomic_clusters() {
+        let font = if cfg!(windows) {
+            iced::Font::with_name("Consolas")
+        } else {
+            iced::Font::MONOSPACE
+        };
+        let mut pieces = Vec::new();
+        let text = "    println!";
+        assert!(emit_mono_clusters(text, 14.0, 20.0, &font, |x, s| {
+            pieces.push((x, s.to_owned()));
+        }));
+        assert_eq!(
+            pieces.iter().map(|(_, s)| s.as_str()).collect::<String>(),
+            text
+        );
+        let shaped = shape_cached_text(text, 14.0, 20.0, &font);
+        let run = shaped.layout_runs().next().unwrap();
+        let p = run.glyphs.iter().find(|g| g.start == 4).unwrap();
+        assert!(p.x > 0.0);
+        assert_eq!(pieces.iter().find(|(_, s)| s == "p").unwrap().0, p.x);
+
+        let mut accents = Vec::new();
+        if emit_mono_clusters("Ae\u{301}Z", 14.0, 20.0, &font, |_, s| {
+            accents.push(s.to_owned())
+        }) {
+            assert!(accents.iter().any(|s| s == "e\u{301}"));
+        } else {
+            assert!(accents.is_empty());
+        }
+        for unsplit in ["a\nb", "a\u{05d0}\u{05d1}", "a\u{200d}b", &"x".repeat(257)] {
+            assert!(!emit_mono_clusters(
+                unsplit,
+                14.0,
+                20.0,
+                &font,
+                |_, _| panic!("split")
+            ));
+        }
+        assert!(!emit_mono_clusters(
+            text,
+            14.0,
+            20.0,
+            &iced::Font::DEFAULT,
+            |_, _| panic!("split")
+        ));
+    }
 
     #[test]
     fn p060_wrapped_text_emits_only_each_visual_run() {
