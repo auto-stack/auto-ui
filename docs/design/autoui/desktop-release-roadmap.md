@@ -1,8 +1,47 @@
 # AutoUI 桌面 Release 路线 · AC 与 A2R 移交 AACE
 
-2026-12-30 · **候选，未取号**。按[宿主设计](m3-linux-runtime-and-delivery.md#desktop-parity)实施。[语言仓路线](../../../../auto-lang/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#desktop-parity)负责实现选择、受检语义、AAC 和 AA2R 产物、跨平台交付及整体评审。本页负责 UI 和应用测试。产品继续默认使用 RACE。
+2026-12-31 更新 · **候选，未取号**。按[宿主设计](m3-linux-runtime-and-delivery.md#desktop-parity)实施。[语言仓路线](https://github.com/auto-stack/auto-lang/blob/fix-aace-hello/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#desktop-parity)负责实现选择、受检语义、AAC 和 AA2R 产物、跨平台交付及整体评审。本页负责 UI 和应用测试。产品继续默认使用 RACE。
 
-## 现有证据覆盖范围
+<a id="spark-handoff"></a>
+
+## Spark 接续点 · 2026-12-31
+
+**Windows x64 试点到 019。下一项是 020 Music Player。** Spark Linux ARM64 尚未完成三路桌面验证。两仓都用 `fix-aace-hello`，平级放置为 `auto-lang/` 和 `auto-ui/`。本次交接的代码基线为 auto-lang [`50a862b36f`](https://github.com/auto-stack/auto-lang/commit/50a862b36fcfc490ce60d3aa9f8f54b17160d048)、auto-ui [`663a8bd032`](https://github.com/auto-stack/auto-ui/commit/663a8bd032bcbf80d4fbb7b537298c37a4adb238)。沿用原示例源码，Cranelift 优化由另一条工作线处理。
+
+[语言仓接续步骤](https://github.com/auto-stack/auto-lang/blob/fix-aace-hello/docs/design/strategy/v06-m9-m13-delivery-roadmap.md#spark-handoff)说明 SDK、目标平台和产物检查。旧 AC、A2R 实验保留在两仓的 `codex/spark-desktop-handoff` 分支。下面的 Calendar、Edit、Jade 表格记录完整应用，016 是独立的日历示例。
+
+### 从空目录复核
+
+在新的工作目录中执行。已有检出时，先核对分支和本地改动，再从两仓的共同父目录运行最后四行。
+
+```sh
+git clone --branch fix-aace-hello git@github.com:auto-stack/auto-lang.git auto-lang
+git clone --branch fix-aace-hello git@github.com:auto-stack/auto-ui.git auto-ui
+git -C auto-lang rev-parse HEAD
+git -C auto-ui rev-parse HEAD
+(cd auto-lang/scripts && python3 -B -m unittest test_aace_store_service)
+(cd auto-ui/scripts && python3 -B -m unittest test_aace_store_package test_aace_store_view)
+```
+
+本轮在 Windows 重跑了这两组检查，分别通过 6 项和 14 项。它们覆盖服务绑定、包解析和视图生成，不会构建或启动桌面程序。本次离线 Cargo 清单检查还用到了同级的[auto-parser `ec94e2357`](https://github.com/auto-stack/auto-parser/commit/ec94e23571cce8c454720160e29eb6a81109a027)、[auto-down `ec81459e1`](https://github.com/auto-stack/auto-down/commit/ec81459e1beb996235032d3f077124276cb858ab)、[auto-web `f5ea2536d`](https://github.com/auto-stack/auto-web/commit/f5ea2536d59ec9147fb449eab28cabcbab81c5ae)。历史记录中的 `D:/autostack/` 指原验证机，Git 分支不含当地 SDK、EXE、截图或测试缓存。
+
+### Spark 验证顺序
+
+1. 先让 [构建入口](../../../scripts/aace_app.py) 和 [窗口检查](../../../scripts/test_aace_demo_window.py) 识别本机可执行文件和窗口。用 001 Hello、002 Counter 核对首帧、点击、状态和重绘，再复验 018 的读写和 019 的离线视频。窗口关闭、重开和子进程退出分别计时。
+2. [比较器](../../../scripts/check_aace_demos.py) 当前只登记到 019。按下表一次接入一个场景，先运行 AAV，再以同一包生成 AAC 和 AA2R 的原生 Release。沿用 [016–019 用例](../../../scripts/test_aace_pages_window.py) 的隔离存储、断言和退出检查，另为每项写出独立预期。
+3. 每个场景保留平台、两仓提交、包摘要、三个产物的身份、事件及状态、窗口截图和退出结果。遇到差异，记录首次出错的输入、阶段和日志，修复后重跑该场景。示例原有缺陷单列。当前 020–024 均待验。
+
+| 顺序与源码 | 先验证的行为 | 容易漏掉的情况 |
+|---|---|---|
+| [020 Music Player](../../../examples/ui/020-music-player) | [包声明](../../../examples/ui/020-music-player/pac.at) 的媒体根为 `E:\Music\`。先在测试宿主映射到隔离目录，再验扫描、队列、播放、暂停、定位和换曲 | 空目录、无效媒体、后台恢复、关窗释放。分别检查真实播放位置与 UI 计时 |
+| [021 Blog Viewer](../../../examples/ui/021-blog-viewer) | 分类、列表进详情、编辑校验、发布和返回 | 失败提交不丢草稿，返回后列表与详情一致 |
+| [022 Kanban](../../../examples/ui/022-kanban) | 新增、跨列移动、删除和重新载入 | 按卡片 ID 核对同名条目，防止重复或丢失 |
+| [023 RealWorld](../../../examples/ui/023-realworld) | 用隔离测试账户验证登录、资料、文章及退出 | 切换用户后旧页面和旧回复不得写回当前状态 |
+| [024 Charts](../../../examples/ui/024-charts) | 编辑数据、切换图表并核对几何与截图 | 空序列、单点、零值、缩放后重新布局 |
+
+**两次退出超时仍待定位。** 018 AAV 重开读回成功后、019 AAC 从独立目录播放并返回后，各有一次关窗超时。两例均以相同 EXE 和时限连过三次。复现时记录关闭请求、存储完成、播放器释放和进程退出的时间。019 使用本地四秒无声样片和 libmpv，未验证公网媒体或音频。017 仅验证包内回复和历史记录，远端订阅未验。
+
+## 完整应用的现有证据
 
 下表按 `pulse/latest/source-evidence.json` 中的清单逐文件核对提交内容。86 份应用源码摘要一致。两条旧链有同源实窗与交互记录，部分业务路径仍未覆盖。两条新链当前缺少对应应用的整包记录。
 
@@ -34,14 +73,14 @@ Windows x64 原型保存在 `local/desktop-ac-roots`。下表使用该分支的�
 
 | 顺序 | 实施内容 | 可以交给下一步的证据 |
 |---|---|---|
-| Hello 与 Counter 的共同基线 | [本地试点](../../plans/local-aace-hello.md) 与 [语言侧](../../../../auto-lang/docs/plans/local-aace-hello.md) 从 pac.at 读取主题依赖、标题与尺寸，复用原始组件和受检视图 | AAV、AAC、AA2R 真窗均通过。对比 9 次可见按钮 press、3 次按键及 13 份模型、文本、主题和截图 |
+| Hello 与 Counter 的共同基线 | [本地试点](../../plans/local-aace-hello.md) 与 [语言侧](https://github.com/auto-stack/auto-lang/blob/fix-aace-hello/docs/plans/local-aace-hello.md) 从 pac.at 读取主题依赖、标题与尺寸，复用原始组件和受检视图 | AAV、AAC、AA2R 真窗均通过。对比 9 次可见按钮 press、3 次按键及 13 份模型、文本、主题和截图 |
 | 两个示例的 AAC 和 AA2R | 标量模型和事件由各自后端编译，布局与事件路由生成 Rust，官方主题预编译，复用同一 AutoUI 渲染层 | 四个 Windows Release 程序在只有 EXE 的目录中、禁起子进程时运行。默认 CLI、任意组件、跨平台及系统鼠标坐标验证仍需独立证据 |
 | Calc 2.1.1 原文试点 | [桌面驱动](../../plans/local-aace-hello.md) 已核对七个模块、53 个样式、21 个带参消息和 74 个条件视图。109 个处理器和 282 个工具函数分别由 AAV、AAC、AA2R 执行。计算属性、布局和宿主服务共享 | Windows x64 原生两路单文件隔离通过，三路各 10 组真窗交互、74 条事件与 12 张截图一致。后续把布局读取、宿主回调与资源错误统一进公共接口，另测长会话、更多组件和 Linux |
-| Calc r5 事件与重绘 | [本机实测](D:/autostack/plan-artifacts/fix-aace-hello/calc/perf/性能报告.md)中两路原生数字事件约 4–6 μs，转 Iced 控件树约 4.6 ms。等号事件含同步存储约 5 ms，内存对照约 55–66 μs。程序员模式首次视图耗时 AAV 19.59 ms，原生约 0.18 ms | 试验带持久性约束的合并及后台写入，覆盖重开、失败与退出刷新。测键盘和样式复用以及局部失效，保留焦点与主题反例。补齐布局与呈帧时间戳。同一旧文件的按键至捕获由 41 ms 变为 433 ms，捕获计时不能代表处理器耗时 |
-| Calc r6 复测 | [本机对照](D:/autostack/plan-artifacts/fix-aace-hello/calc/r6/性能报告.md)已缓存主题解析，试点对纯文本按钮网格复用控件、布局与 WGPU 绘制命令。单独开关复用后，后续更新耗时降低 28.5%–33.3%。新增偏好写入线程与退出冲刷 | 文件提交和事件返回分开验收。强制结束可能丢失在途修改。保留同步存储入口。按键到捕获 P90 约 58 ms，未见稳定下降。继续跟踪首帧、驻留、实际呈帧、未提交写入窗口及原生体积 |
-| 原始示例 r7 | [本机验证](D:/autostack/plan-artifacts/fix-aace-hello/demos/验证报告.md)从 001–010 统一验证主题、内联按钮与按键、双向数值编辑、表单校验、跨包样式、只读 FAQ 和受控多行输入。未指定尺寸时使用普通桌面窗口 | 先做宽页缩窗与窄窗内容测量、焦点与 IME，继续多参数事件、时钟调度、可变列表、Store 生命周期。逐项核对三路事件、渲染树和截图，避免漏掉文字溢出或与背景同色 |
-| 原始示例 r8 | [本机验证](D:/autostack/plan-artifacts/fix-aace-hello/series2/验证报告.md)覆盖 011–015 的三路窗口。新增多参数事件、定时器与 SVG 表盘、动态记录、Store、本地服务和受控标签。Notes 另查实际客户区文字，Clock 单独检查无输入走时 | 优先把视图、动作和命名视图的源码位置收进共享组件表示，替代二次分词。验证多个同类组件的状态隔离、取消和过期回调、后台唤醒与定时事件的区别。下一组从 016 Calendar 开始，保留窗口缩放与 IME 回归 |
-| 原始示例 r9 | [本机验证](D:/autostack/plan-artifacts/fix-aace-hello/series3/验证报告.md)覆盖 016–019。三路验证日期组件、输入和重开、路由以及真实 mpv 离线解码。对比截图后补上滚动区域检查，避免仅靠节点树确认可见性 | 从 020 开始检查媒体焦点、播放生命周期、后台恢复和资源释放。继续把兼容前端收敛至共享组件表示，补窗口尺寸、滚动命中、多实例与远程回调测试 |
+| Calc r5 事件与重绘 | [Windows r5 记录](../../plans/local-aace-hello.md#windows-r5)中两路原生数字事件约 4–6 μs，转 Iced 控件树约 4.6 ms。等号事件含同步存储约 5 ms，内存对照约 55–66 μs。程序员模式首次视图耗时 AAV 19.59 ms，原生约 0.18 ms | 试验带持久性约束的合并及后台写入，覆盖重开、失败与退出刷新。测键盘和样式复用以及局部失效，保留焦点与主题反例。补齐布局与呈帧时间戳。同一旧文件的按键至捕获由 41 ms 变为 433 ms，捕获计时不能代表处理器耗时 |
+| Calc r6 复测 | [Windows r6 记录](../../plans/local-aace-hello.md#windows-r6)已缓存主题解析，试点对纯文本按钮网格复用控件、布局与 WGPU 绘制命令。单独开关复用后，后续更新耗时降低 28.5%–33.3%。新增偏好写入线程与退出冲刷 | 文件提交和事件返回分开验收。强制结束可能丢失在途修改。保留同步存储入口。按键到捕获 P90 约 58 ms，未见稳定下降。继续跟踪首帧、驻留、实际呈帧、未提交写入窗口及原生体积 |
+| 原始示例 r7 | [Windows r7 记录](../../plans/local-aace-hello.md#windows-r7)从 001–010 统一验证主题、内联按钮与按键、双向数值编辑、表单校验、跨包样式、只读 FAQ 和受控多行输入。未指定尺寸时使用普通桌面窗口 | 先做宽页缩窗与窄窗内容测量、焦点与 IME，继续多参数事件、时钟调度、可变列表、Store 生命周期。逐项核对三路事件、渲染树和截图，避免漏掉文字溢出或与背景同色 |
+| 原始示例 r8 | [Windows r8 记录](../../plans/local-aace-hello.md#windows-r8)覆盖 011–015 的三路窗口。新增多参数事件、定时器与 SVG 表盘、动态记录、Store、本地服务和受控标签。Notes 另查实际客户区文字，Clock 单独检查无输入走时 | 优先把视图、动作和命名视图的源码位置收进共享组件表示，替代二次分词。验证多个同类组件的状态隔离、取消和过期回调、后台唤醒与定时事件的区别。016–019 见 r9，保留窗口缩放与 IME 回归 |
+| 原始示例 r9 | [Windows r9 记录](../../plans/local-aace-hello.md#windows-r9)覆盖 016–019。三路验证日期组件、输入和重开、路由以及真实 mpv 离线解码。对比截图后补上滚动区域检查，避免仅靠节点树确认可见性 | 从 020 开始检查媒体焦点、播放生命周期、后台恢复和资源释放。继续把兼容前端收敛至共享组件表示，补窗口尺寸、滚动命中、多实例与远程回调测试 |
 | 扩展静态语法和生命周期，依赖类型及布局 | 按[原生生成语义](../../specs/runtime/native-codegen-semantics.md)逐项对照声明、绑定、消息、渲染和销毁。优先可选记录成员插值、可选浮点、直接可选文本、列表字面量赋值和多层含资源记录。普通类型问题回语言仓 | 每项附最小正反例、实际树、事件及诊断位置。按支持、缺失、平台限定分别统计。浏览器 refs、网页拖放等先决定桌面语义，缺失时显式诊断。三个应用通过仍保留独立的语法清单 |
 | 接通三应用的同步路径，依赖静态装配和离线 Rust 工程 | 原源码运行 Calendar 导航、Edit 会话、Jade 查找与阅读、保存冲突和草稿。分别核主窗口、弹窗、重开及长时间重复操作 | 实窗、视图断言、服务与磁盘结果互证。记录常驻和峰值、反复开关后的内存趋势、存活根和后台任务。不能只凭首图或瞬时工作集判定正确性或泄漏 |
 | 两项可以分别试验，依赖同步基线 | 一项分析宿主体积和视图成本，另一项验证 Calendar 只读挂起。共享的根、生成器与服务入口按顺序改动，每个试验都保留关闭方式 | 单项和组合分别复验。通用等待、多次 I/O、与既有 Tick 共存、超时取消、队列满提示、关窗清理和写入确认衔接 M11/M12。写入必须有明确的单次提交点，不得通过重放处理器重复执行 |
