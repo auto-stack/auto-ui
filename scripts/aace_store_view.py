@@ -10,8 +10,9 @@ from aace_store_ir import expression, BINARY
 
 
 class Layout:
-    def __init__(self, p):
+    def __init__(self, p, async_reads=None):
         self.p = p
+        self.async_reads = dict(async_reads or {})
         self.module = p.entry
         self.controls = Counter()
         self.inputs = set()
@@ -1327,6 +1328,17 @@ class Layout:
         };
         Some(auto_ui_runtime::ui::component::FocusRequest::new(id, Default::default(), 0))
     }'''
+        if self.async_reads:
+            check(not tick, "async_reads cannot be combined with an existing root timer")
+            variants.append("__AsyncPoll")
+            state += '#[serde(skip)] pub revision: u64,\n    #[serde(skip)] pub reads: AsyncReads,\n'
+            defaults += ', revision: 0, reads: AsyncReads::default()'
+            tick = '''fn tick_msg(&self) -> Option<Self::Msg> {
+        if self.reads.busy() { Some(AppMsg::__AsyncPoll) } else { None }
+    }
+    fn tick_interval_ms(&self) -> Option<u32> {
+        if self.reads.busy() { Some(8) } else { None }
+    }'''
         if state:
             state = "\n    " + state
         if skip:
@@ -1342,6 +1354,26 @@ class Layout:
                 let _ = theme::publish_design_candidate(Some(theme::ThemeCandidate::Tree(tree)), Some(dark));
             }}
         }}'''
+        if self.async_reads:
+            on_body = f'''        let event = crate::tracing().then(|| msg.clone());
+        match self.on_async_msg(msg) {{
+            AsyncOutcome::Committed => {{}}
+            AsyncOutcome::Pending | AsyncOutcome::Noop => return,
+            AsyncOutcome::Failed => {{
+                crate::calculation_limit(self);
+                return;
+            }}
+        }}{theme_sync}
+        if let Some(accent) = self.model["accent_color"].as_str() {{theme::set_accent_name(accent);}}
+        if let Some(event) = event {{crate::record_event(&event,self);}}'''
+        else:
+            on_body = f'''        let event = crate::tracing().then(|| msg.clone());
+        if !self.handle(msg) {{
+            crate::calculation_limit(self);
+            return;
+        }}{theme_sync}
+        if let Some(accent) = self.model["accent_color"].as_str() {{theme::set_accent_name(accent);}}
+        if let Some(event) = event {{crate::record_event(&event,self);}}'''
         app = f'''
 use auto_ui_runtime::ui::{{Component, View, style::Style}};
 pub const SENSITIVE_FIELDS: &[&str] = &[{",".join(quote(f) for f in self.sensitive_fields)}];
@@ -1421,13 +1453,7 @@ impl Component for App {{
     {tick}
     fn on(&mut self, msg: Self::Msg) {{
         use auto_ui_runtime::ui::style::theme;{skip}
-        let event = crate::tracing().then(|| msg.clone());
-        if !self.handle(msg) {{
-            crate::calculation_limit(self);
-            return;
-        }}{theme_sync}
-        if let Some(accent) = self.model["accent_color"].as_str() {{theme::set_accent_name(accent);}}
-        if let Some(event) = event {{crate::record_event(&event,self);}}
+{on_body}
     }}
     fn dispatch_named(&mut self, name:&str, arg:Option<&str>) -> bool {{
         match name {{

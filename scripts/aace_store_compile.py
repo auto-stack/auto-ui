@@ -27,11 +27,11 @@ def compile_store(package, frontend, out, backend, sdk, vm_src, jobs):
     return compile_app(Program(package), backend, sdk, out / "code", vm_src, jobs)
 
 
-def emit_store(source, package):
+def emit_store(source, package, async_reads=None):
     from aace_store_view import Layout
     check(source.replace("\r\n", "\n") == Path(package['entry']).read_text(encoding="utf8"),
           "source is not the package entry")
-    return Layout(Program(package)).emit()
+    return Layout(Program(package), async_reads=async_reads).emit()
 
 
 def _service(p, name, callback, call):
@@ -75,7 +75,363 @@ def _service(p, name, callback, call):
         }}'''
 
 
-def bindings(p, groups, backend):
+def _async_reads_code(p, async_reads, call):
+    """Emit opt-in non-blocking read-only worker suspension for declared Store handlers."""
+    resolved = []
+    fn_index = {fn.symbol: i for i, fn in enumerate(p.functions)}
+    for msg_name, target in sorted(async_reads.items()):
+        check(msg_name in p.messages, f"unknown async_read message {msg_name}")
+        if "." in target:
+            mod, lname = target.rsplit(".", 1)
+            fn = p.names.get((mod, lname))
+        else:
+            matches = [f for f in p.functions if f.module == "back.api" and f.local_name == target]
+            if not matches:
+                matches = [f for f in p.functions if f.local_name == target and not f.handler]
+            check(len(matches) == 1, f"ambiguous or missing async_read target {target!r}")
+            fn = matches[0]
+        check(fn is not None, f"unknown async_read target {target!r}")
+        resolved.append((msg_name, fn_index[fn.symbol], fn))
+
+    target_arms = []
+    for msg_name, idx, _ in resolved:
+        pat = "(..)" if p.messages[msg_name] else ""
+        target_arms.append(f"AppMsg::{msg_name}{pat} => Some({idx}),")
+
+    arity_arms = []
+    worker_arms = []
+    seen_idx = set()
+    for _, idx, fn in resolved:
+        if idx in seen_idx:
+            continue
+        seen_idx.add(idx)
+        n = len(fn.params)
+        arity_arms.append(f"{idx} => Some({n}),")
+        load_args = [f"arg(args[{j}].clone())" for j in range(n)]
+        worker_arms.append(f"{idx} => {call(fn, load_args)},")
+
+    return f'''
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AsyncOutcome {{
+    Committed,
+    Pending,
+    Noop,
+    Failed,
+}}
+
+enum AsyncStep {{
+    Capture {{ target_idx: i32 }},
+    Suspended {{ fn_idx: i32, args: Vec<V> }},
+    Complete {{ expected_idx: i32, expected_args: Vec<V>, result: V }},
+    Consumed,
+}}
+
+thread_local! {{
+    static ASYNC_STEP: std::cell::RefCell<Option<AsyncStep>> = const {{ std::cell::RefCell::new(None) }};
+}}
+
+struct AsyncClear;
+impl Drop for AsyncClear {{
+    fn drop(&mut self) {{
+        ASYNC_STEP.with(|slot| slot.replace(None));
+    }}
+}}
+
+fn async_read_arity(idx: i32) -> Option<usize> {{
+    match idx {{
+        {chr(10).join(arity_arms)}
+        _ => None,
+    }}
+}}
+
+fn async_extract_args(arity: usize, x: i32, y: i32, z: i32, more: [i32; 32]) -> Vec<V> {{
+    let mut handles = Vec::with_capacity(arity);
+    for i in 0..arity {{
+        let h = match i {{
+            0 => x,
+            1 => y,
+            2 => z,
+            k => more[k - 3],
+        }};
+        handles.push(h);
+    }}
+    heap(|a| handles.into_iter().map(|h| a.get(h).cloned().unwrap_or(V::Null)).collect())
+}}
+
+fn async_intercept(idx: i32, x: i32, y: i32, z: i32, more: [i32; 32]) -> Option<i32> {{
+    let arity = async_read_arity(idx)?;
+    ASYNC_STEP.with(|slot| {{
+        let mut guard = slot.borrow_mut();
+        let state = guard.as_mut()?;
+        match std::mem::replace(state, AsyncStep::Consumed) {{
+            AsyncStep::Capture {{ target_idx }} if target_idx == idx => {{
+                let args = async_extract_args(arity, x, y, z, more);
+                *state = AsyncStep::Suspended {{ fn_idx: idx, args }};
+                heap(|a| a.failed = true);
+                Some(0)
+            }}
+            AsyncStep::Complete {{ expected_idx, expected_args, result }} if expected_idx == idx => {{
+                let args = async_extract_args(arity, x, y, z, more);
+                if args == expected_args {{
+                    Some(arg(result))
+                }} else {{
+                    heap(|a| a.failed = true);
+                    Some(0)
+                }}
+            }}
+            AsyncStep::Capture {{ target_idx }} => {{
+                *state = AsyncStep::Capture {{ target_idx }};
+                None
+            }}
+            _ => {{
+                heap(|a| a.failed = true);
+                Some(0)
+            }}
+        }}
+    }})
+}}
+
+fn run_async_read(fn_idx: i32, args: &[V], model: &V, db: &V) -> Option<V> {{
+    heap(|a| a.load(model, db));
+    let ret = match fn_idx {{
+        {chr(10).join(worker_arms)}
+        _ => return None,
+    }};
+    heap(|a| {{
+        let frame = std::mem::take(a);
+        if frame.failed {{ None }} else {{ frame.get(ret).cloned() }}
+    }})
+}}
+
+struct AsyncJob {{
+    fn_idx: i32,
+    args: Vec<V>,
+    model: V,
+    db: V,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AsyncTicket(u64);
+
+struct AsyncQueue {{
+    jobs: Option<std::sync::mpsc::SyncSender<AsyncJob>>,
+    replies: std::sync::mpsc::Receiver<Result<V, String>>,
+    accepted: u64,
+    returned: u64,
+}}
+
+impl AsyncQueue {{
+    fn new(capacity: u16) -> std::io::Result<Self> {{
+        let cap = usize::from(capacity.max(1));
+        let (jobs, incoming) = std::sync::mpsc::sync_channel::<AsyncJob>(cap);
+        let (outgoing, replies) = std::sync::mpsc::sync_channel::<Result<V, String>>(cap);
+        std::thread::Builder::new()
+            .name("aace-async-read".into())
+            .spawn(move || {{
+                for job in incoming {{
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {{
+                        if let Ok(ms_raw) = std::env::var("AACE_ASYNC_TEST_DELAY_MS") {{
+                            if let Ok(ms) = ms_raw.trim().parse::<u64>() {{
+                                if ms > 0 {{
+                                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                                }}
+                            }}
+                        }}
+                        run_async_read(job.fn_idx, &job.args, &job.model, &job.db)
+                    }}));
+                    let reply = match outcome {{
+                        Ok(Some(v)) => Ok(v),
+                        Ok(None) => Err("aace_async_read_failed".to_owned()),
+                        Err(_) => Err("aace_async_read_panicked".to_owned()),
+                    }};
+                    let _ = outgoing.send(reply);
+                }}
+            }})?;
+        Ok(Self {{ jobs: Some(jobs), replies, accepted: 0, returned: 0 }})
+    }}
+
+    fn pending(&self) -> u64 {{ self.accepted - self.returned }}
+
+    fn try_submit(&mut self, job: AsyncJob) -> Result<AsyncTicket, &'static str> {{
+        let Some(jobs) = self.jobs.as_ref() else {{ return Err("closed"); }};
+        if self.pending() >= 1 {{ return Err("full"); }}
+        let next = self.accepted.checked_add(1).ok_or("exhausted")?;
+        match jobs.try_send(job) {{
+            Ok(()) => {{ self.accepted = next; Ok(AsyncTicket(next)) }}
+            Err(std::sync::mpsc::TrySendError::Full(_)) => Err("full"),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {{ self.jobs = None; Err("closed") }}
+        }}
+    }}
+
+    fn try_result(&mut self) -> Option<(AsyncTicket, Result<V, String>)> {{
+        if self.pending() == 0 {{ return None; }}
+        let reply = match self.replies.try_recv() {{
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {{
+                self.jobs = None;
+                Err("aace_async_worker_disconnected".to_owned())
+            }}
+        }};
+        self.returned += 1;
+        Some((AsyncTicket(self.returned), reply))
+    }}
+}}
+
+struct AsyncPending {{
+    ticket: AsyncTicket,
+    msg: AppMsg,
+    fn_idx: i32,
+    args: Vec<V>,
+    revision: u64,
+}}
+
+#[derive(Default)]
+struct AsyncDriver {{
+    queue: Option<AsyncQueue>,
+    pending: Option<AsyncPending>,
+    later: std::collections::VecDeque<AppMsg>,
+}}
+
+#[derive(Clone, Default)]
+pub struct AsyncReads(std::rc::Rc<std::cell::RefCell<AsyncDriver>>);
+
+impl std::fmt::Debug for AsyncReads {{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
+        f.debug_struct("AsyncReads").field("busy", &self.busy()).finish()
+    }}
+}}
+
+impl AsyncReads {{
+    pub fn busy(&self) -> bool {{
+        let d = self.0.borrow();
+        d.pending.is_some() || !d.later.is_empty()
+    }}
+}}
+
+fn async_read_target(msg: &AppMsg) -> Option<i32> {{
+    match msg {{
+        {chr(10).join(target_arms)}
+        _ => None,
+    }}
+}}
+
+impl App {{
+    fn start_or_run_sync(&mut self, msg: AppMsg) -> AsyncOutcome {{
+        let Some(target_idx) = async_read_target(&msg) else {{
+            return if self.handle(msg) {{
+                self.revision += 1;
+                AsyncOutcome::Committed
+            }} else {{
+                AsyncOutcome::Failed
+            }};
+        }};
+        let step_result = ASYNC_STEP.with(|slot| {{
+            if slot.borrow().is_some() {{
+                return Err("nested async entry");
+            }}
+            slot.replace(Some(AsyncStep::Capture {{ target_idx }}));
+            let _clear = AsyncClear;
+            let committed = self.handle(msg.clone());
+            Ok((committed, slot.take()))
+        }});
+        match step_result {{
+            Ok((true, Some(AsyncStep::Capture {{ .. }} | AsyncStep::Consumed))) => {{
+                self.revision += 1;
+                AsyncOutcome::Committed
+            }}
+            Ok((false, Some(AsyncStep::Suspended {{ fn_idx, args }}))) => {{
+                let mut d = self.reads.0.borrow_mut();
+                if d.queue.is_none() {{
+                    let Ok(q) = AsyncQueue::new(1) else {{ return AsyncOutcome::Failed; }};
+                    d.queue = Some(q);
+                }}
+                let job = AsyncJob {{
+                    fn_idx,
+                    args: args.clone(),
+                    model: self.model.clone(),
+                    db: self.db.clone(),
+                }};
+                let Ok(ticket) = d.queue.as_mut().unwrap().try_submit(job) else {{
+                    return AsyncOutcome::Failed;
+                }};
+                d.pending = Some(AsyncPending {{
+                    ticket,
+                    msg,
+                    fn_idx,
+                    args,
+                    revision: self.revision,
+                }});
+                AsyncOutcome::Pending
+            }}
+            _ => AsyncOutcome::Failed,
+        }}
+    }}
+
+    fn poll_async(&mut self) -> AsyncOutcome {{
+        let maybe_done = {{
+            let mut d = self.reads.0.borrow_mut();
+            if d.pending.is_some() {{
+                match d.queue.as_mut().unwrap().try_result() {{
+                    None => return AsyncOutcome::Noop,
+                    Some((ticket, outcome)) => Some((d.pending.take().unwrap(), ticket, outcome)),
+                }}
+            }} else {{
+                None
+            }}
+        }};
+        if let Some((p, ticket, outcome)) = maybe_done {{
+            if p.ticket != ticket || p.revision != self.revision {{
+                return AsyncOutcome::Failed;
+            }}
+            let val = outcome.unwrap_or_else(|err| json!({{"ok": false, "err_code": err}}));
+            let res = ASYNC_STEP.with(|slot| {{
+                if slot.borrow().is_some() {{
+                    return Err("nested async resume");
+                }}
+                slot.replace(Some(AsyncStep::Complete {{
+                    expected_idx: p.fn_idx,
+                    expected_args: p.args,
+                    result: val,
+                }}));
+                let _clear = AsyncClear;
+                let committed = self.handle(p.msg);
+                Ok((committed, slot.take()))
+            }});
+            return match res {{
+                Ok((true, Some(AsyncStep::Consumed))) => {{
+                    self.revision += 1;
+                    AsyncOutcome::Committed
+                }}
+                _ => AsyncOutcome::Failed,
+            }};
+        }}
+        let next_msg = self.reads.0.borrow_mut().later.pop_front();
+        if let Some(msg) = next_msg {{
+            return self.start_or_run_sync(msg);
+        }}
+        AsyncOutcome::Noop
+    }}
+
+    fn on_async_msg(&mut self, msg: AppMsg) -> AsyncOutcome {{
+        if matches!(msg, AppMsg::__AsyncPoll) {{
+            return self.poll_async();
+        }}
+        if self.reads.busy() {{
+            let mut d = self.reads.0.borrow_mut();
+            if d.later.len() >= 256 {{
+                return AsyncOutcome::Failed;
+            }}
+            d.later.push_back(msg);
+            return AsyncOutcome::Pending;
+        }}
+        self.start_or_run_sync(msg)
+    }}
+}}
+'''
+
+
+def bindings(p, groups, backend, async_reads=None):
     from aace_store_dispatch import query_methods, route_code
     def quote(value):
         return json.dumps(value, ensure_ascii=False)
@@ -176,7 +532,9 @@ mod __native_editor_ops {
 
     lines.append('''fn host(op:i32,x:i32,y:i32,z:i32) -> i32 {
         if op < 100 { return heap(|a| a.checked(op, x,y,z)); }
-        let more = heap(|a| a.more);
+        let more = heap(|a| a.more);'''
+        + ('\n        if let Some(res) = async_intercept(op - 100, x, y, z, more) { return res; }' if async_reads else '')
+        + '''
         match op - 100 {''')
     routes = []
     for i, fn in enumerate(p.functions):
@@ -325,6 +683,8 @@ mod __native_editor_ops {
     v
 }
 ''')
+    if async_reads:
+        lines.append(_async_reads_code(p, async_reads, call))
     lines.append(f'''
 const DATABASE_KEY: &str = concat!("aace.store.v1.", {quote(p.package["name"])});
 impl App {{
