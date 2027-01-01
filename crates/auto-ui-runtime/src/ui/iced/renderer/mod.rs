@@ -1169,6 +1169,10 @@ mod projection;
 mod retained_grid;
 #[cfg(feature = "aace-retained-grid")]
 pub use retained_grid::{retain_button_grids, grid_metrics};
+#[cfg(not(feature = "aace-retained-grid"))]
+pub fn retain_button_grids<M: PartialEq + 'static>() {}
+#[cfg(not(feature = "aace-retained-grid"))]
+pub fn grid_metrics() -> [u64; 5] { [0; 5] }
 mod style_widgets;
 mod subscriptions;
 

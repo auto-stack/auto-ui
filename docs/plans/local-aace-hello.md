@@ -362,5 +362,19 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
   - `scripts/bench_aace_view.py` 单核（`taskset -c 0`）三轮交错 A/B 实测（`plan-artifacts/aace-spark/bench/view_opt_ab.json`，8/8 组默认/暗色/窄屏三态 `View` 树摘要 `parity=OK`）：`auto-calendar`（293 节点，AAV/AAC/AA2R）`479–486 µs → 325–330 µs → 141–146 µs`（总提速 **3.33×–3.44× / -70.5%**，纯代码生成 **2.26×–2.31× / -56.4%**）；`auto-jade`（186 节点，三路）`219–226 µs → 102–106 µs`（**2.12×–2.15×**）；`auto-os/shell`（53 节点，AAC/AA2R）`38.0–38.1 µs → 16.4–16.7 µs`（**2.28×–2.33×**）。
 - **端到端真窗复验与回归**：`test_aace_calendar_async.py`（AAC 异步挂起 + 真 X11 `--iced-probe`）全通；`test_aace_autoos_shell.py`（AAC/AA2R 五面 + 真 X11 `shell`/`desktop` AURA 与 PNG 逐字节一致）全通；双仓零符号链接，`examples/`、`packages/` 与各产品仓源码零改动。
 
+### 2027-01-01 · Spark Linux ARM64 试点（r18：`ui-desktop` 合成器三路真机挂载 + `ui-slim` 重型宿主依赖裁剪 + 双轨交接审计）
+
+在零修改 `auto-os`、应用源码与 Cranelift、且默认 `ui-iced` 与 RACE 路径完全不变的前提下完成三项发行级收尾（仅本地提交未推送）：
+
+- **真实 `ui-desktop` 合成器三路五面挂载（`scripts/aace_shell_pack.py` + `crates/auto-ui-tools/src/aace_desktop.rs`）**：
+  - `aace-shell-pack` 新增标准外置客户端 `aace-shell-client`（实现 `--internal-desktop-shell --autodesk-broker=<pipe>`、`--self-check`、`--version`），正式 CLI 新增 `auto-ui-tool aace-desktop shell-pack --build-client [--profile compact]`。
+  - 通过 `AUTO_UI_TOOL_BIN=<out>/bin/aace-shell-client` 直接驱动未修改的 `ui-desktop` 合成器（Xorg `DISPLAY=:1`，`3840×2560`），AAV（`24.35 MiB`）/ AAC Release（`21.42 MiB`）/ AA2R Release（`21.42 MiB`）三路全部触发 `[autodesk-broker] shell attached (dual-surface bg=1 chrome=2 overlays=2)`，完整渲染 Basalt Tide 壁纸、25 应用图标、4 枚实时小组件与贴底 4 边任务栏（实景截屏与记录位于 `plan-artifacts/aace-spark/compositor-e2e/compositor_aace_e2e.json`，PSNR `43.3–49.0 dB`）。
+- **重型宿主依赖裁剪 `ui-slim`（`crates/auto-ui-runtime/{Cargo.toml,src/ui/desktop_protocol/headless.rs,src/ui/iced/renderer/mod.rs}` + `scripts/aace_link.py` + `auto-lang/crates/auto-media-core/Cargo.toml`）**：
+  - 新增可选特征 `ui-slim`（纯 `tiny-skia` CPU 渲染 + `png/jpeg/gif/webp/bmp/ico` 核心桌面解码），原 `ui-iced` 转发 `ui-slim + gpu-wgpu + full-image-codecs + linux-theme-detection` 保持 100% 兼容；普通依赖图彻底剔除 `wgpu-core`/`naga`/`ash`/`rav1e`/`exr`/`tiff`/`mundy`。
+  - 接入 `--profile compact` 非视频路径后实测（`plan-artifacts/aace-spark/bench/slim_compact_ab.json`）：`002-counter` AAC/AA2R `40.37 → 18.75 MiB`（**-53.6%**）、`AutoCalc` AAC `41.31 → 19.43 MiB`（**-53.0%**）、`auto-calendar` AAC `44.56 → 21.69 MiB`（**-51.3%**）、五面 `aace-shell-client` AAC `21.42 → 12.98 MiB`（**-39.4%**，实测 `400 ms` 真合成器挂载）；无 Vulkan 驱动下纯 `tiny-skia` 真 X11 首帧仅 `101–118 ms`（提速 `2.1×–2.4×`），常驻 RSS `56.6–84.5 MiB`，4/4 AURA 树与标准版 100% 逐字节一致。
+- **双轨（Windows x64 / Aunix）交付审计与全量回归**：
+  - 确认 `aace-spark-lang`（领先 `origin/master` 12 提交，落后 173）与 `aace-spark-ui`（领先 `origin/master` 31 提交，落后 0）对 `examples/ui/`、`packages/`、Cranelift 零修改、0 符号链接；Windows MSVC/LLD 链接与 Aunix 纯 Wayland 路径均完好保留。
+  - 全量回归：`auto-lang` 31 项、`auto-ui` 76 项、`auto-ui-tools` 7 项、`auto-ui-compiler` `style` 150 项、`auto-media-core --features image-codec` 全部通过。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。

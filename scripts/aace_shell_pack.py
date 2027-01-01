@@ -464,7 +464,100 @@ mod tests {
 '''
 
 
-def generate_shell_pack(shell_dir: Path, backend: str, out: Path, frontend: Path, sdk: Path, vm_src: Path | None, jobs: int, target: Path | None = None):
+CLIENT_MAIN_RS = r'''//! Outproc 5-face desktop shell client driven by AACE-compiled shell-pack.
+//! Invoked by `ui-desktop` compositor via `AUTO_UI_TOOL_BIN`:
+//!   aace-shell-client --internal-desktop-shell --autodesk-broker=<pipe>
+//! Also supports `--self-check` and `--version` for standalone provenance checks.
+
+use auto_ui_runtime::ui::desktop_protocol::message::shell_face;
+use auto_ui_runtime::ui::desktop_protocol::shell_client::{run_shell_outproc_with, ShellFaces};
+
+fn run_desktop_shell(broker_pipe: &str) -> Result<(), String> {
+    auto_ui_runtime::install_ui_host_capabilities();
+    let cfg = auto_ui_runtime::ui::desktop_config::load();
+    let _ = auto_ui_runtime::ui::theme_policy::init_catalog_from_discovery();
+    let _ = auto_ui_runtime::ui::theme_policy::boot_from_config(&cfg);
+    eprintln!(
+        "[aace-shell-client] backend={} pid={} broker={}",
+        __CRATE_IDENT__::BACKEND,
+        std::process::id(),
+        broker_pipe
+    );
+    run_shell_outproc_with(broker_pipe, |g| {
+        let mut faces = Vec::new();
+        for (id, face_id, w, h) in [
+            ("shell", shell_face::SHELL, g.viewport_w, g.viewport_h),
+            ("desktop", shell_face::DESKTOP_SURFACE, g.viewport_w, g.viewport_h),
+            ("switcher", shell_face::SWITCHER, g.viewport_w, g.viewport_h),
+            ("notification_center", shell_face::NOTIFICATION_CENTER, g.viewport_w, g.viewport_h),
+            ("dashboard", shell_face::DASHBOARD, g.viewport_w, g.viewport_h),
+        ] {
+            let face = __CRATE_IDENT__::mount_face(id, w, h)
+                .ok_or_else(|| format!("AACE shell face ({id}) failed coverage gate"))?;
+            faces.push((face_id, face));
+        }
+        eprintln!(
+            "[aace-shell-client] backend={} mounted=5 viewport={}x{} band={}",
+            __CRATE_IDENT__::BACKEND,
+            g.viewport_w,
+            g.viewport_h,
+            g.band_h
+        );
+        Ok(ShellFaces::from_faces(g, faces))
+    })
+}
+
+fn self_check() -> Result<(), String> {
+    auto_ui_runtime::install_ui_host_capabilities();
+    for id in __CRATE_IDENT__::FACES {
+        if __CRATE_IDENT__::mount_face(id, 1280.0, 800.0).is_none() {
+            return Err(format!("face {id} failed mount_face"));
+        }
+    }
+    if __CRATE_IDENT__::mount_face("no-such-face", 100.0, 100.0).is_some() {
+        return Err("unknown face must be rejected".into());
+    }
+    println!(
+        "aace-shell-client OK backend={} faces={}",
+        __CRATE_IDENT__::BACKEND,
+        __CRATE_IDENT__::FACES.len()
+    );
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [flag] if flag == "--version" => {
+            println!("aace-shell-client backend={}", __CRATE_IDENT__::BACKEND);
+        }
+        [flag] if flag == "--self-check" => {
+            if let Err(err) = self_check() {
+                eprintln!("[aace-shell-client] {err}");
+                std::process::exit(1);
+            }
+        }
+        [flag, broker] if flag == "--internal-desktop-shell" => {
+            let pipe = broker.strip_prefix("--autodesk-broker=").unwrap_or(broker);
+            if pipe.is_empty() {
+                eprintln!("[aace-shell-client] empty broker pipe");
+                std::process::exit(2);
+            }
+            if let Err(err) = run_desktop_shell(pipe) {
+                eprintln!("[aace-shell-client] {err}");
+                std::process::exit(1);
+            }
+        }
+        _ => {
+            eprintln!("Usage: aace-shell-client --internal-desktop-shell --autodesk-broker=<pipe> | --self-check | --version");
+            std::process::exit(2);
+        }
+    }
+}
+'''
+
+
+def generate_shell_pack(shell_dir: Path, backend: str, out: Path, frontend: Path, sdk: Path, vm_src: Path | None, jobs: int, target: Path | None = None, profile: str = "standard"):
     if backend not in ("aav", "aac", "aa2r"):
         raise ValueError(f"invalid backend {backend}")
     if (backend == "aav") != bool(vm_src):
@@ -554,7 +647,17 @@ def generate_shell_pack(shell_dir: Path, backend: str, out: Path, frontend: Path
     (crate_dir / "src/lib.rs").write_text(lib_rs, encoding="utf-8")
 
     crate_name = f"aace-shell-pack-{backend}"
-    manifest = aace_link.manifest(crate_name, retained_grid=True) + f'''
+    crate_ident = crate_name.replace("-", "_")
+    bin_dir = crate_dir / "src/bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    client_rs = CLIENT_MAIN_RS.replace("__CRATE_IDENT__", crate_ident)
+    (bin_dir / "aace_shell_client.rs").write_text(client_rs, encoding="utf-8")
+
+    manifest = aace_link.manifest(crate_name, retained_grid=True, compact=(profile == "compact")) + f'''
+[[bin]]
+name = "aace-shell-client"
+path = "src/bin/aace_shell_client.rs"
+
 [dependencies.auto-host-runtime]
 path = "{host.as_posix()}"
 
@@ -582,10 +685,12 @@ path = "{native_std.as_posix()}"
     manifest_json = {
         "schema": "aace.shell-pack/1",
         "backend": backend,
+        "profile": profile,
         "shell_dir": str(shell_dir),
         "crate_dir": str(crate_dir),
         "crate_name": crate_name,
         "manifest_path": str(crate_dir / "Cargo.toml"),
+        "client_bin_name": "aace-shell-client" + (".exe" if os.name == "nt" else ""),
         "sdk_digest": digest(sdk / "sdk-manifest.json"),
         "frontend_digest": digest(frontend),
         "compile_seconds": round(elapsed, 3),
@@ -605,12 +710,14 @@ def main():
     ap.add_argument("--vm-src", type=Path, default=None)
     ap.add_argument("--target", type=Path, default=None)
     ap.add_argument("--jobs", type=int, default=4, choices=range(1, 9))
+    ap.add_argument("--profile", choices=("standard", "compact"), default="standard")
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument("--build-client", action="store_true")
     args = ap.parse_args()
 
-    info = generate_shell_pack(args.shell_dir, args.backend, args.out, args.frontend, args.sdk, args.vm_src, args.jobs, target=args.target)
+    info = generate_shell_pack(args.shell_dir, args.backend, args.out, args.frontend, args.sdk, args.vm_src, args.jobs, target=args.target, profile=args.profile)
+    target = args.target or (args.out / "target")
     if args.verify:
-        target = args.target or (args.out / "target")
         cmd = [
             "cargo", "test", "--offline", "--jobs", str(args.jobs), "--release",
             "--manifest-path", info["manifest_path"],
@@ -620,6 +727,25 @@ def main():
         res = subprocess.run(cmd, check=False)
         if res.returncode != 0:
             raise SystemExit(res.returncode)
+    if args.build_client:
+        profile_flag = ["--profile", "compact"] if args.profile == "compact" else ["--release"]
+        profile_dir = "compact" if args.profile == "compact" else "release"
+        cmd = [
+            "cargo", "build", "--offline", "--jobs", str(args.jobs), *profile_flag,
+            "--bin", "aace-shell-client",
+            "--manifest-path", info["manifest_path"],
+            "--target-dir", str(target),
+        ]
+        res = subprocess.run(cmd, check=False)
+        if res.returncode != 0:
+            raise SystemExit(res.returncode)
+        built = target / profile_dir / info["client_bin_name"]
+        dest = args.out.resolve() / "bin" / info["client_bin_name"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(built, dest)
+        info["client_executable"] = str(dest)
+        info["client_bytes"] = dest.stat().st_size
+        info["client_sha256"] = digest(dest)
     print(json.dumps(info, ensure_ascii=False, indent=2))
 
 

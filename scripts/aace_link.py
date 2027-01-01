@@ -14,7 +14,10 @@ TEMPLATES = UI / "crates/auto-ui-runtime/examples/aace_hello_window"
 
 def manifest(name, *, retained_grid=False, video=False, autodown=False, compact=False):
     features = []
-    if retained_grid:
+    slim = compact and not video
+    if slim:
+        features.append("ui-slim")
+    if retained_grid and not slim:
         features.append("aace-retained-grid")
     if video:
         features.append("mpv-widget")
@@ -25,7 +28,12 @@ def manifest(name, *, retained_grid=False, video=False, autodown=False, compact=
         or (os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"))
     ):
         features.append("linux-x11")
-    options = f", features = {json.dumps(features)}" if features else ""
+    parts = []
+    if slim:
+        parts.append("default-features = false")
+    if features:
+        parts.append(f"features = {json.dumps(features)}")
+    options = (", " + ", ".join(parts)) if parts else ""
     crates = json.dumps((UI / "crates").as_posix(), ensure_ascii=False)[1:-1]
     autodown_dep = ""
     if autodown:

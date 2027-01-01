@@ -11,14 +11,18 @@ keywords = ["ui", "runtime", "renderer", "desktop"]
 # （原 auto-lang default 含 ui-iced——"UI 部署 profile 仍保原功能而非删除
 # 默认重后端"，§5.7）。
 [features]
-aace-retained-grid = ["dep:iced_wgpu", "iced_wgpu/retained-grid"]
+aace-retained-grid = ["gpu-wgpu", "dep:iced_wgpu", "iced_wgpu/retained-grid"]
 default = ["ui-iced"]
 # PLAN-263 (S2a): explicit Spark Linux X11 development backend opt-in. Release
 # defaults (and Aunix COSMIC/Wayland builds) keep pure Wayland without x11.
 linux-x11 = ["iced/x11", "iced_tiny_skia/x11", "dep:iced_winit", "dep:libloading"]
 # Enabled only by the single-output desktop with its workspace iced patch.
-desktop-rq-present = ["dep:iced_wgpu"]
-age-renderqueue = ["dep:agp", "dep:autographics-auto-driver", "dep:glam", "dep:winit", "dep:iced_wgpu"]
+desktop-rq-present = ["gpu-wgpu", "dep:iced_wgpu"]
+age-renderqueue = ["gpu-wgpu", "dep:agp", "dep:autographics-auto-driver", "dep:glam", "dep:winit", "dep:iced_wgpu"]
+# Opt-in heavy backend capabilities (included in default `ui-iced`; omitted in `ui-slim`).
+gpu-wgpu = ["iced/wgpu"]
+full-image-codecs = ["iced/image", "image/default"]
+linux-theme-detection = ["iced/linux-theme-detection"]
 # PLAN-980（STATE/HELLO/RUST）：ACE 桥接线（组件面状态执行/首窗/A2R AXR0）。
 # 默认关闭——交付闭包（792 受管 bundle）不含 experimental/ace 树；交付投影
 # 剥除这些 optional path 行并把本 feature 改写为空（autodown-core 同型先例）。
@@ -32,10 +36,9 @@ ui = ["auto-ui-compiler/ui"]
 ui-interpreter = ["ui"]
 ui-headless = ["ui", "ui-interpreter", "auto-ui-compiler/ui-headless"]
 image-pipeline = ["auto-media-core/image-codec"]
-# PLAN-018：ui-iced 实现选择器退役——保留为兼容别名（仅转发基线子feature，
-# 不挂任何 dep:、不被任何cfg消费），default 经它保持字面兼容（生成模板/
-# 26 example required-features/Man 默认链零改）。
-ui-iced = [
+# Opt-in slim desktop host profile: native tiny-skia renderer + core desktop image codecs
+# (png/jpeg/gif/webp/bmp/ico), omitting wgpu/naga/ash/rav1e/exr/tiff/linux-theme-detection.
+ui-slim = [
     "ui",
     "ui-interpreter",
     "image-pipeline",
@@ -44,6 +47,15 @@ ui-iced = [
     "ui-dialog",
     "native-dock",
     "native-clipboard",
+]
+# PLAN-018：ui-iced 实现选择器退役——保留为兼容别名（仅转发基线子feature，
+# 不挂任何 dep:、不被任何cfg消费），default 经它保持字面兼容（生成模板/
+# 26 example required-features/Man 默认链零改）。
+ui-iced = [
+    "ui-slim",
+    "gpu-wgpu",
+    "full-image-codecs",
+    "linux-theme-detection",
 ]
 # code-editor 双 owner 语义保持：SDK 侧 a2r diff 双轨（auto-lang-core/
 # code-editor）+ 本包 editor 注册表/provider（ui/code_editor）。
@@ -84,7 +96,7 @@ highlight-treesitter = [
 ui-clipboard = []
 ui-dialog = []
 mpv-native = ["ui", "dep:libloading"]
-mpv-gpu = ["mpv-native", "dep:iced_wgpu"]
+mpv-gpu = ["mpv-native", "gpu-wgpu", "dep:iced_wgpu"]
 mpv-widget = ["mpv-gpu", "ui-iced"]
 mpv-spike = ["mpv-gpu", "ui-iced"]
 # 跨仓 autodown-core（不进 SDK；解析序 env/组内/主检出——见 AGENTS）。
@@ -182,15 +194,13 @@ reqwest = { version = "0.12", features = ["blocking", "json", "stream", "multipa
 
 # ── iced 后端（Plan 015/041/414/459/617/683 门面注释随迁自 auto-lang） ──
 iced = { version = "0.14.0", default-features = false, features = [
-    "wgpu",
     "tiny-skia",
     "crisp",
     "web-colors",
     "thread-pool",
-    "linux-theme-detection",
     "wayland",
     "tokio",
-    "image",
+    "image-without-codecs",
     "svg",
     "advanced",
     "canvas",
@@ -210,7 +220,7 @@ iced_tiny_skia = { version = "0.14", default-features = false, features = ["wayl
 arboard = { version = "3" }
 rfd = { version = "0.15" }
 raw-window-handle = { version = "0.6" }
-image = { version = "0.25" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 resvg = { version = "0.45" }
 tiny-skia = { version = "0.11" }
 kamadak-exif = { version = "0.6" }

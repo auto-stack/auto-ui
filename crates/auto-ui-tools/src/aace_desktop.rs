@@ -103,6 +103,7 @@ pub struct AaceDesktopArgs {
     pub self_check: bool,
     pub reuse: bool,
     pub verify: bool,
+    pub build_client: bool,
     pub async_reads: Vec<(String, String)>,
     pub app_args: Vec<String>,
 }
@@ -141,10 +142,14 @@ pub struct ShellPackFaceRecord {
 pub struct ShellPackRecord {
     pub schema: String,
     pub backend: String,
+    #[serde(default = "default_profile_str")]
+    pub profile: String,
     pub shell_dir: String,
     pub crate_dir: String,
     pub crate_name: String,
     pub manifest_path: String,
+    #[serde(default)]
+    pub client_bin_name: String,
     pub sdk_digest: String,
     pub frontend_digest: String,
     pub compile_seconds: f64,
@@ -155,6 +160,7 @@ pub struct ShellPackRecord {
 pub struct ShellPackSummary {
     pub ok: bool,
     pub backend: String,
+    pub profile: String,
     pub shell_dir: String,
     pub crate_dir: String,
     pub manifest_path: String,
@@ -163,6 +169,10 @@ pub struct ShellPackSummary {
     pub verified: bool,
     pub compile_seconds: f64,
     pub verify_seconds: Option<f64>,
+    pub client_executable: Option<String>,
+    pub client_bytes: Option<u64>,
+    pub client_sha256: Option<String>,
+    pub client_link_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -215,7 +225,7 @@ pub fn usage() -> &'static str {
        auto-ui-tool aace-desktop check      <source> --backend <aav|aac|aa2r> [options]\n\
        auto-ui-tool aace-desktop build      <source> --backend <aav|aac|aa2r> --out <dir> [options]\n\
        auto-ui-tool aace-desktop run        <source> --backend <aav|aac|aa2r> [--out <dir>] [--reuse] [--self-check] [options] [-- <app-args>...]\n\
-       auto-ui-tool aace-desktop shell-pack <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify] [options]\n\
+       auto-ui-tool aace-desktop shell-pack <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify] [--build-client] [options]\n\
      Options:\n\
        --backend <aav|aac|aa2r>   AACE execution backend (default for check: aac)\n\
        --profile <standard|compact> Host release profile (default: standard; compact = opt-in thin-LTO + abort)\n\
@@ -229,6 +239,7 @@ pub fn usage() -> &'static str {
        --reuse                    Reuse an existing verified build in --out when present\n\
        --self-check               Pass --self-check to the built desktop executable\n\
        --verify                   Run offline cargo test on generated aace-shell-pack crate\n\
+       --build-client             Build outproc `aace-shell-client` executable for `ui-desktop` (`AUTO_UI_TOOL_BIN`)\n\
        --json                     Emit structured JSON output"
 }
 
@@ -265,6 +276,7 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
     let mut self_check = false;
     let mut reuse = false;
     let mut verify = false;
+    let mut build_client = false;
     let mut async_reads: Vec<(String, String)> = Vec::new();
     let mut app_args: Vec<String> = Vec::new();
 
@@ -322,6 +334,7 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
             "--self-check" => self_check = true,
             "--reuse" => reuse = true,
             "--verify" => verify = true,
+            "--build-client" => build_client = true,
             other if other.starts_with('-') => {
                 return Err(format!("aace.desktop/unknown-flag: '{other}'"));
             }
@@ -376,6 +389,7 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         self_check,
         reuse,
         verify,
+        build_client,
         async_reads,
         app_args,
     })
@@ -912,7 +926,9 @@ fn execute_shell_pack(
         .arg("--target")
         .arg(&target)
         .arg("--jobs")
-        .arg(args.jobs.to_string());
+        .arg(args.jobs.to_string())
+        .arg("--profile")
+        .arg(args.profile.as_str());
     if let Some(vm) = vm_src {
         cmd.arg("--vm-src").arg(vm);
     }
@@ -972,9 +988,85 @@ fn execute_shell_pack(
         verify_seconds = Some(t0.elapsed().as_secs_f64());
     }
 
+    let mut client_executable = None;
+    let mut client_bytes = None;
+    let mut client_sha256 = None;
+    let mut client_link_seconds = None;
+    if args.build_client {
+        let t0 = std::time::Instant::now();
+        let mut build_cmd = Command::new("cargo");
+        build_cmd
+            .arg("build")
+            .arg("--offline")
+            .arg("--jobs")
+            .arg(args.jobs.to_string())
+            .arg("--bin")
+            .arg("aace-shell-client")
+            .arg("--manifest-path")
+            .arg(&rec.manifest_path)
+            .arg("--target-dir")
+            .arg(&target);
+        let profile_dir = if args.profile == AaceHostProfile::Compact {
+            build_cmd.arg("--profile").arg("compact");
+            "compact"
+        } else {
+            build_cmd.arg("--release");
+            "release"
+        };
+        let build_out = build_cmd
+            .output()
+            .map_err(|e| format!("aace.desktop/spawn-cargo-client: {e}"))?;
+        let log_path = out.join("shell-pack-client-build.log");
+        let mut log_bytes = build_out.stdout;
+        log_bytes.extend_from_slice(&build_out.stderr);
+        let _ = std::fs::write(&log_path, &log_bytes);
+        if !build_out.status.success() {
+            return Err(format!(
+                "aace.desktop/shell-pack-client-failed: backend={} exit={:?}, see {}",
+                args.backend.as_str(),
+                build_out.status.code(),
+                log_path.display()
+            ));
+        }
+        let bin_name = if rec.client_bin_name.is_empty() {
+            if cfg!(windows) {
+                "aace-shell-client.exe".to_owned()
+            } else {
+                "aace-shell-client".to_owned()
+            }
+        } else {
+            rec.client_bin_name.clone()
+        };
+        let built = target.join(profile_dir).join(&bin_name);
+        if !built.is_file() {
+            return Err(format!(
+                "aace.desktop/missing-shell-client: expected {}",
+                built.display()
+            ));
+        }
+        let bin_dir = out.join("bin");
+        std::fs::create_dir_all(&bin_dir)
+            .map_err(|e| format!("aace.desktop/mkdir-bin: {e}"))?;
+        let dest = bin_dir.join(&bin_name);
+        std::fs::copy(&built, &dest).map_err(|e| {
+            format!(
+                "aace.desktop/install-shell-client: failed to copy {} to {}: {e}",
+                built.display(),
+                dest.display()
+            )
+        })?;
+        let (sha, bytes) = sha256_file_hex(&dest)
+            .map_err(|e| format!("aace.desktop/hash-error: {e}"))?;
+        client_link_seconds = Some(t0.elapsed().as_secs_f64());
+        client_executable = Some(dest.display().to_string());
+        client_bytes = Some(bytes);
+        client_sha256 = Some(sha);
+    }
+
     Ok(ShellPackSummary {
         ok: true,
         backend: rec.backend,
+        profile: rec.profile,
         shell_dir: rec.shell_dir,
         crate_dir: rec.crate_dir,
         manifest_path: rec.manifest_path,
@@ -983,6 +1075,10 @@ fn execute_shell_pack(
         verified: args.verify,
         compile_seconds: rec.compile_seconds,
         verify_seconds,
+        client_executable,
+        client_bytes,
+        client_sha256,
+        client_link_seconds,
     })
 }
 
@@ -1393,6 +1489,21 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(bad.contains("invalid-profile"), "{bad}");
+
+        let sp_client = parse_args(&vec_s(&[
+            "shell-pack",
+            "/tmp/auto-os/shell",
+            "--backend",
+            "aac",
+            "--profile",
+            "compact",
+            "--build-client",
+            "--out",
+            "/tmp/sp-client",
+        ]))
+        .expect("shell-pack --build-client --profile compact");
+        assert!(sp_client.build_client);
+        assert_eq!(sp_client.profile, AaceHostProfile::Compact);
     }
 
     #[test]
@@ -1432,10 +1543,12 @@ mod tests {
         let rec = ShellPackRecord {
             schema: "aace.shell-pack/1".to_owned(),
             backend: "aac".to_owned(),
+            profile: "standard".to_owned(),
             shell_dir: dir.path().display().to_string(),
             crate_dir: crate_dir.display().to_string(),
             crate_name: "aace-shell-pack-aac".to_owned(),
             manifest_path: manifest.display().to_string(),
+            client_bin_name: "aace-shell-client".to_owned(),
             sdk_digest: "abc".to_owned(),
             frontend_digest: "def".to_owned(),
             compile_seconds: 1.0,

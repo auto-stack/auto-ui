@@ -707,10 +707,15 @@ where
         // 每帧冷启 ≈32.5ms 产帧（062 实测 SVG 场景超 W-C ≤10ms 的根因）；
         // `ui.draw` 每帧先 reset 层栈，复用不会跨帧累积记录层。
         if self.renderer.is_none() {
-            self.renderer = Some(iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            let tiny = iced_tiny_skia::Renderer::new(
                 crate::ui::iced::renderer::INTER_FONT,
                 iced::Pixels(16.0),
-            )));
+            );
+            #[cfg(feature = "gpu-wgpu")]
+            let r = iced::Renderer::Secondary(tiny);
+            #[cfg(not(feature = "gpu-wgpu"))]
+            let r = tiny;
+            self.renderer = Some(r);
         }
         let mut renderer = self.renderer.take().expect("T-03 常驻记录器初始化失败");
 
@@ -755,10 +760,13 @@ where
         }
 
         // Secondary 臂拆取 tiny_skia 记录层（fallback 枚举不转发 layers()）。
+        #[cfg(feature = "gpu-wgpu")]
         let layers = match &mut renderer {
             iced::Renderer::Secondary(tiny) => tiny.layers().to_vec(),
             iced::Renderer::Primary(_) => unreachable!("headless 宿主恒构造 Secondary 臂"),
         };
+        #[cfg(not(feature = "gpu-wgpu"))]
+        let layers = renderer.layers().to_vec();
         self.renderer = Some(renderer);
         layers
     }
@@ -797,10 +805,15 @@ where
         // Reuse persistent tiny_skia renderer (same as drive_and_draw) to avoid
         // cold font/layout engine initialization on every input event.
         if self.renderer.is_none() {
-            self.renderer = Some(iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            let tiny = iced_tiny_skia::Renderer::new(
                 crate::ui::iced::renderer::INTER_FONT,
                 iced::Pixels(16.0),
-            )));
+            );
+            #[cfg(feature = "gpu-wgpu")]
+            let r = iced::Renderer::Secondary(tiny);
+            #[cfg(not(feature = "gpu-wgpu"))]
+            let r = tiny;
+            self.renderer = Some(r);
         }
         let mut renderer = self.renderer.take().expect("常驻记录器初始化失败");
 
