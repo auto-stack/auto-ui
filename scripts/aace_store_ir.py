@@ -39,6 +39,8 @@ def expression(r, types, floor=1):
     token = r.take()
     if token.startswith('f"'):
         node = ("format", decode_string(token[1:]))
+    elif token.startswith('`'):
+        node = ("format", token[1:-1])
     elif token == "if":
         condition = expression(r, types)
         r.take("{")
@@ -201,9 +203,16 @@ class Program:
                     if kind == 'widget':
                         if (item.get("dependency") or args) and self._is_stateless_widget(body):
                             r_view = Reader(body)
-                            r_view.take("view")
+                            vblock = None
+                            while r_view.peek():
+                                sk = r_view.name()
+                                if sk in ("view", "msg") and r_view.peek() != "{":
+                                    r_view.name()
+                                blk = r_view.block()
+                                if sk == "view":
+                                    vblock = blk
                             plist, pdefs = self._prop_params(args)
-                            self.fragments[key] = (module, plist, r_view.block())
+                            self.fragments[key] = (module, plist, vblock)
                             self.fragment_defaults[key] = pdefs
                             continue
                         if widget_count > 0:
@@ -252,11 +261,11 @@ class Program:
         seen = []
         while r.peek():
             key = r.name()
-            if key == "view" and r.peek() != "{":
+            if key in ("view", "msg") and r.peek() != "{":
                 r.name()
             r.block()
             seen.append(key)
-        return seen == ["view"]
+        return seen == ["view"] or (len(seen) == 2 and set(seen) == {"msg", "view"})
 
     def _prop_params(self, args):
         r = Reader(args)
@@ -319,14 +328,14 @@ class Program:
 
     @staticmethod
     def _matches_widget_tag(body, i, key):
-        if body[i].text == key and i + 1 < len(body) and body[i+1].text == "(":
+        if body[i].text == key and i + 1 < len(body) and body[i+1].text in ("(", "{"):
             return i + 1
         parts = [body[i].text]
         j = i + 1
         while j + 1 < len(body) and body[j].text == "-":
             parts.append(body[j + 1].text)
             j += 2
-        if len(parts) >= 2 and j < len(body) and body[j].text == "(":
+        if len(parts) >= 2 and j < len(body) and body[j].text in ("(", "{"):
             if "".join(p.capitalize() for p in parts) == key:
                 return j
         return None
@@ -404,7 +413,7 @@ class Program:
                     for _, cexpr in cond_scopes:
                         mounted = cexpr if mounted is None else ("binary", "&&", mounted, cexpr)
                     preader = Reader(body[paren:])
-                    pblock = preader.block("(")
+                    pblock = preader.block(preader.peek())
                     slot_names = []
                     if preader.peek() == "{":
                         sbody = preader.block()
@@ -439,6 +448,9 @@ class Program:
             )
             if frag_hit and (module, "") in self.views:
                 plist = list(self.props[module].items())
+                for ck, cv in self.callbacks.get(module, {}).items():
+                    if cv == "msg":
+                        plist.append((ck, "msg"))
                 pdefs = {}
                 for fkey, (fmod, ftoks) in list(self.defaults.items()):
                     if fmod == module:
@@ -449,6 +461,10 @@ class Program:
                 del self.widgets[key]
                 del self.props[module]
                 return
+            del self.widgets[key]
+            self.props.pop(module, None)
+            self.callbacks.pop(module, None)
+            return
         outputs = self.outputs[module]
         if len(owners) == 1:
             parent, r, env, mounted, slot_names = owners[0]
@@ -492,6 +508,7 @@ class Program:
         else:
             prop_branches = {name: [] for name in self.props[module]}
             event_branches = {ekey: [] for ekey in outputs}
+            cb_branches = {cname: [] for cname in self.callbacks.get(module, {})}
             for parent, r, env, mounted, _slot_names in owners:
                 while r.peek():
                     name = r.name()
@@ -505,6 +522,13 @@ class Program:
                         if name == "open" and mounted is not None:
                             expr = ("binary", "&&", mounted, expr)
                         prop_branches[name].append((parent, mounted, expr))
+                    elif name in cb_branches:
+                        target = expr
+                        if (expr[0] == "call" and expr[1][0] == "model"
+                                and len(expr[2]) == 1 and expr[2][0] in (("id", "$event"), ("id", "$0"))):
+                            target = expr[1]
+                        check(target[0] == "model", f"unknown callback target on {key}: {name}")
+                        cb_branches[name].append((parent, mounted, self.names[parent, target[1]]))
                     else:
                         target = expr
                         if (expr[0] == "call" and expr[1][0] == "model"
@@ -529,6 +553,12 @@ class Program:
             for event_key, branches in event_branches.items():
                 if branches:
                     outputs[event_key] = ("multi", branches)
+            for cname, branches in cb_branches.items():
+                if branches:
+                    uniq = {fn for _, _, fn in branches}
+                    self.callbacks[module][cname] = next(iter(uniq)) if len(uniq) == 1 else ("multi", branches)
+                else:
+                    self.callbacks[module].pop(cname, None)
         # Unbound widget outputs still have their emit argument counts checked
         # during lowering and execute as checked no-ops at runtime.
 
@@ -541,21 +571,38 @@ class Program:
             required = self.callbacks[module]
             if not required:
                 continue
-            r = Reader(self.views[self.entry, ""])
-            while r.peek() and not (r.peek() == key and r.peek(1) == "("):
-                r.take()
-            r.take(key)
-            props = Reader(r.block("("))
+            found_site = None
+            search_views = [(self.entry, self.views[self.entry, ""])] + [
+                (m, toks) for (m, vname), toks in self.views.items()
+                if not vname and m != self.entry and m != module
+            ]
+            for owner_mod, toks in search_views:
+                r = Reader(toks)
+                while r.peek() and not (r.peek() == key and r.peek(1) in ("(", "{")):
+                    r.take()
+                if r.peek() == key:
+                    r.take(key)
+                    found_site = (owner_mod, Reader(r.block(r.peek())))
+                    break
+            if found_site is None:
+                self.callbacks[module] = {}
+                del self.widgets[key]
+                continue
+            owner_mod, props = found_site
             resolved = {}
             while props.peek():
                 name = props.name()
                 props.take(":")
+                if name == "key":
+                    expression(props, self.types_for(owner_mod))
+                    props.accept(',')
+                    continue
                 check(name in required and name not in resolved, f"unexpected property {key}.{name}")
                 if required[name] == "msg":
                     props.take(".")
                     callback = props.name()
-                    check((self.entry, callback) in self.names, f"unknown parent callback {callback}")
-                    resolved[name] = callback
+                    check((owner_mod, callback) in self.names, f"unknown parent callback {callback}")
+                    resolved[name] = callback if owner_mod == self.entry else (owner_mod, callback)
                 else:
                     ty = required[name]
                     default = {"str": '""', "bool": "false", "int": "0"}.get(ty)
@@ -563,11 +610,25 @@ class Program:
                         default = "[]"
                     check(default is not None, f"unsupported property type {ty}")
                     self.field(module, name, ty, lex(default.encode()))
-                    self.input_fields[self.name(module, name)] = (self.entry, expression(props, self.types_for(self.entry)))
+                    pexpr = expression(props, self.types_for(owner_mod))
+                    def _uses_free_id(nd):
+                        if not isinstance(nd, tuple) or not nd:
+                            return False
+                        if nd[0] == "id":
+                            ident = nd[1]
+                            return (ident not in ("store", "true", "false")
+                                    and ident not in self.store_by_name
+                                    and self.name(owner_mod, ident) not in self.fields
+                                    and (owner_mod, ident) not in self.names)
+                        if nd[0] == "member":
+                            return _uses_free_id(nd[1])
+                        return any(_uses_free_id(c) for c in nd[1:])
+                    if not _uses_free_id(pexpr):
+                        self.input_fields[self.name(module, name)] = (owner_mod, pexpr)
                     resolved[name] = None
                 props.accept(',')
             check(required.keys() == resolved.keys(), f"incorrect callback list for {key}")
-            self.callbacks[module] = {k: v for k,v in resolved.items() if v}
+            self.callbacks[module] = {k: v for k, v in resolved.items() if v}
         # Order input prop sync top-down so parent widgets receive updated
         # inputs before nested child widgets (e.g. App -> MediaPlayer -> TransportControls).
         if self.input_fields:
@@ -677,6 +738,8 @@ class Program:
             else:
                 check(key in ('model','on','msg','design','bind','computed','timer','routes','style','watch','actions') and key not in blocks,
                       f"unsupported or duplicate component member {key}")
+                if key == 'msg' and r.peek() != '{':
+                    r.name()
                 blocks[key] = r.block()
         if 'actions' in blocks:
             ar = Reader(blocks['actions'])
@@ -850,6 +913,17 @@ class Program:
             fn = self.add(module, name, args, None, s.block(), True)
             if module not in self.stores:
                 self.messages[fn.name] = expected
+        if has_msg and declared and module not in self.stores:
+            cbs = self.callbacks.get(module, {})
+            for mname, mtypes in list(declared.items()):
+                cb_name = "on_" + re.sub(r'(?<!^)(?=[A-Z])', '_', mname).lower()
+                if cbs.get(cb_name) == "msg":
+                    fparams = [(f"_a{i}", ty) for i, ty in enumerate(mtypes)]
+                    fbody = lex(f"{cb_name}({', '.join(f'_a{i}' for i in range(len(mtypes)))})".encode())
+                    fn = self.add(module, mname, fparams, None, fbody, True)
+                    fn._auto_fwd = True
+                    self.messages[fn.name] = list(mtypes)
+                    del declared[mname]
         if 'watch' in blocks:
             w = Reader(blocks["watch"])
             entries = []
@@ -1018,18 +1092,26 @@ class Lower:
                     self.line(api(3, self.slot(self.p.name(module, field)), "x0"))
             for i, (key, _) in enumerate(self.f.params):
                 self.locals[key] = self.temp(f"x{i}")
+            if getattr(self.f, "_auto_fwd", False):
+                cb_key = "on_" + re.sub(r"(?<!^)(?=[A-Z])", "_", self.f.local_name).lower()
+                if cb_key not in self.p.callbacks.get(self.module, {}):
+                    self.line("return 0")
+                    return "\n".join(self.lines) + "\n}\n"
             try:
                 self.block(self.f.tokens, tail=True)
             except (ValueError, KeyError) as e:
                 raise ValueError(f"{self.f.name}: {e}") from e
-            if self.f.handler and self.module in self.p.callbacks:
+            if self.f.handler and not getattr(self.f, "_auto_fwd", False) and self.module in self.p.callbacks:
                 cb_key = "on_" + re.sub(r"(?<!^)(?=[A-Z])", "_", self.f.local_name).lower()
-                cb_fn = self.p.callbacks[self.module].get(cb_key)
-                if cb_fn is not None and not isinstance(cb_fn, str):
+                cb_raw = self.p.callbacks[self.module].get(cb_key)
+                cb_fn = None
+                if isinstance(cb_raw, Function):
+                    cb_fn = cb_raw
+                elif isinstance(cb_raw, tuple) and cb_raw in self.p.names:
+                    cb_fn = self.p.names[cb_raw]
+                if cb_fn is not None:
                     call_args = [f"x{i}" for i in range(len(cb_fn.params))]
-                    for idx_a, extra in enumerate(call_args[3:]):
-                        self.line(api(50, idx_a, extra))
-                    self.line(api(100 + self.p.functions.index(cb_fn), *(call_args[:3])))
+                    self.line(f"{cb_fn.symbol}(" + ", ".join(call_args) + ")")
         if not self.lines[-1].startswith("return "):
             self.line("return 0")
         return "\n".join(self.lines) + "\n}\n"
@@ -1239,6 +1321,14 @@ class Lower:
                     return api(99, 2, args[0], args[1])
                 if key == "post_json" and len(args) == 2:
                     return api(99, 4, args[0], args[1])
+                if key == "post_json_reply" and len(args) == 2:
+                    return api(99, 8, args[0], args[1])
+                if key == "put" and len(args) == 2:
+                    return api(99, 9, args[0], args[1])
+                if key == "delete" and len(args) == 1:
+                    return api(99, 10, args[0])
+                if key == "post" and len(args) == 2:
+                    return api(99, 11, args[0], args[1])
                 if key == "transfer_download" and len(args) == 3:
                     self.line(api(50, 0, args[2]))
                     return api(99, 5, args[0], args[1])
@@ -1247,6 +1337,19 @@ class Lower:
                 return api(69, *args)
             elif owner == ("id", "process") and key == "spawn" and len(args) == 1:
                 return api(37)
+            elif owner == ("id", "Term"):
+                term_ops = {
+                    "engine_spawn": (0, 2), "engine_free": (1, 1),
+                    "engine_write_line": (2, 2), "engine_interrupt": (3, 1),
+                    "engine_resize": (4, 3), "engine_rows": (5, 1),
+                    "engine_is_exited": (6, 1),
+                }
+                check(key in term_ops, f"unsupported Term.{key}")
+                sub, count = term_ops[key]
+                check(count == len(args), f"incorrect argument count Term.{key}")
+                for idx_a, extra in enumerate(args[2:]):
+                    self.line(api(50, idx_a, extra))
+                return api(102, sub, *(args[:2]))
             elif owner == ("id", "fs"):
                 fs_ops = {
                     "join": (0, 2), "mtime": (1, 1), "read_dir_names": (2, 1),
@@ -1259,6 +1362,7 @@ class Lower:
                     "delete": (16, 1), "tree": (19, 2), "read_text": (20, 1),
                     "metadata": (21, 1), "list_dir": (22, 1),
                     "versioned_read": (28, 1), "versioned_write": (29, 4),
+                    "parent": (36, 1), "filename": (37, 1), "ext": (17, 1), "open_default": (38, 1),
                     "read_file_b64": (30, 1), "b64_inspect": (31, 1),
                     "file_identity": (32, 1), "write_b64_exclusive": (34, 2),
                 }
@@ -1272,6 +1376,7 @@ class Lower:
                 file_ops = {
                     "is_dir": (10, 1), "size": (11, 1), "exists": (12, 1),
                     "create_dir": (13, 1), "write_text": (14, 2), "remove_dir": (15, 1),
+                    "remove_dir_all": (27, 1),
                     "delete": (16, 1), "read_text": (20, 1), "read_text_range": (23, 3),
                     "read_bytes": (24, 1), "write_bytes": (25, 2), "copy": (35, 2),
                 }
@@ -1359,6 +1464,10 @@ class Lower:
                     return api(97, 5, args[0])
                 if key == "type_of" and len(args) == 1:
                     return api(97, 6, args[0])
+                if key == "as_bool" and len(args) == 1:
+                    return api(97, 7, args[0])
+                if key == "keys" and len(args) == 1:
+                    return api(97, 8, args[0])
                 check(len(args) == 1 and key in ("parse", "stringify", "from_value", "encode"),
                       f"unsupported json.{key}")
                 return api({"parse": 17, "stringify": 18, "from_value": 18, "encode": 18}[key], *args)
@@ -1378,6 +1487,8 @@ class Lower:
                 return api(99, 7, self.value(owner))
             elif key == "is_terminal" and not args:
                 return api(99, 6, self.value(owner))
+            elif key in ("to_upper", "upper") and not args:
+                return api(100, 5, self.value(owner))
             elif key == "sort" and not args:
                 return api(98, 3, self.value(owner))
             elif key == "exec" and len(args) == 1:
@@ -1388,8 +1499,8 @@ class Lower:
                 return api(101, 4, self.value(owner))
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0), "to_lower": (15, 0),
-                             "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
-                             "to_string": (39, 0), "str": (39, 0), "trim": (42, 0),
+                             "contains": (16, 1), "clone": (33, 0), "move": (33, 0), "substr": (34, 2),
+                             "to_string": (39, 0), "to_str": (39, 0), "str": (39, 0), "trim": (42, 0),
                              "to_int": (43, 0), "parse_float": (52, 0), "to_float": (52, 0),
                              "split": (55, 1), "slice": (58, 2), "sub": (58, 2),
                              "replace": (62, 2), "remove": (65, 1), "starts_with": (66, 1),
@@ -1398,7 +1509,11 @@ class Lower:
                              "join": (84, 1), "len_bytes": (93, 0), "byte_len": (93, 0),
                              "get": (4, 1)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
-                return api(op, self.value(owner), *args)
+                recv = self.value(owner)
+                if recv.count("ahost(") >= 4:
+                    recv = self.temp(recv)
+                args = [self.temp(a) if a.count("ahost(") >= 4 else a for a in args]
+                return api(op, recv, *args)
         elif ref[0] == "id":
             if key == "Some" and len(args) == 1:
                 return args[0]
@@ -1512,7 +1627,32 @@ class Lower:
                     self.line(api(50, idx_a, extra))
                 return api(88, sub, *(args[:2]))
             if key in self.p.callbacks.get(module, {}):
-                module, key = self.p.entry, self.p.callbacks[module][key]
+                cb = self.p.callbacks[module][key]
+                if isinstance(cb, tuple) and cb and cb[0] == "multi":
+                    arg_temps = [self.temp(a) for a in args]
+                    saved_mod = self.module
+                    closes = 0
+                    for idx, (parent, mounted, fn) in enumerate(cb[1]):
+                        self.module = parent
+                        if idx > 0:
+                            self.line("else {")
+                            closes += 1
+                        cond = api(10, self.value(mounted)) if mounted is not None else "1"
+                        self.line(f"if {cond} != 0 {{")
+                        self.line(f"{fn.symbol}(" + ", ".join(arg_temps[:len(fn.params)]) + ")")
+                        self.line("}")
+                    for _ in range(closes):
+                        self.line("}")
+                    self.module = saved_mod
+                    return api(37)
+                if cb == "msg":
+                    return api(37)
+                if isinstance(cb, Function):
+                    module, key = cb.module, cb.local_name
+                elif isinstance(cb, tuple):
+                    module, key = cb
+                else:
+                    module, key = self.p.entry, cb
             else:
                 for origin, imported in imports.items():
                     if key in imported:

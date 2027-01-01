@@ -821,6 +821,42 @@ fn sqlite_op(sub: i32, a: Option<&V>, b: Option<&V>) -> Option<V> {
     }
 }
 
+fn term_registry() -> &'static std::sync::Mutex<(i32, std::collections::HashMap<i32, Vec<String>>)> {
+    static REG: std::sync::OnceLock<std::sync::Mutex<(i32, std::collections::HashMap<i32, Vec<String>>)>> = std::sync::OnceLock::new();
+    REG.get_or_init(|| std::sync::Mutex::new((1, std::collections::HashMap::new())))
+}
+
+fn term_op(sub: i32, a: Option<&V>, b: Option<&V>, _c: Option<&V>) -> Option<V> {
+    let mut guard = term_registry().lock().unwrap_or_else(|e| e.into_inner());
+    match sub {
+        0 => {
+            let id = guard.0;
+            guard.0 = guard.0.wrapping_add(1).max(1);
+            guard.1.insert(id, Vec::new());
+            Some(V::from(id))
+        }
+        1 => Some(V::Bool(guard.1.remove(&integer(a?)?).is_some())),
+        2 => {
+            let id = integer(a?)?;
+            let line = b?.as_str()?.to_owned();
+            if let Some(rows) = guard.1.get_mut(&id) {
+                rows.push(line);
+                Some(V::Bool(true))
+            } else {
+                Some(V::Bool(false))
+            }
+        }
+        3 => Some(V::from(if guard.1.contains_key(&integer(a?)?) { 0 } else { -1 })),
+        4 => Some(V::Bool(guard.1.contains_key(&integer(a?)?))),
+        5 => {
+            let rows = guard.1.get(&integer(a?)?).cloned().unwrap_or_default();
+            Some(V::Array(rows.into_iter().map(V::String).collect()))
+        }
+        6 => Some(V::Bool(!guard.1.contains_key(&integer(a?)?))),
+        _ => None,
+    }
+}
+
 fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
     use std::sync::atomic::Ordering;
     match sub {
@@ -861,6 +897,37 @@ fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
             Some(V::Bool(done))
         }
         7 => Some(V::from(a?.get("status").and_then(integer).unwrap_or(0))),
+        8 => {
+            let url = a?.as_str()?;
+            let req_body = b?.as_str()?;
+            let r = auto_native_std::http::post_json_reply(url, req_body);
+            let status = r.status() as i32;
+            http_status_cell().store(status, Ordering::Relaxed);
+            Some(json!({"status": status, "body": r.body()}))
+        }
+        9 => {
+            let url = a?.as_str()?;
+            let req_body = b?.as_str()?;
+            let r = auto_native_std::http::put(url, req_body);
+            let status = r.status() as i32;
+            http_status_cell().store(status, Ordering::Relaxed);
+            Some(json!({"status": status, "body": r.body()}))
+        }
+        10 => {
+            let url = a?.as_str()?;
+            let r = auto_native_std::http::delete(url);
+            let status = r.status() as i32;
+            http_status_cell().store(status, Ordering::Relaxed);
+            Some(json!({"status": status, "body": r.body()}))
+        }
+        11 => {
+            let url = a?.as_str()?;
+            let req_body = b?.as_str()?;
+            let r = auto_native_std::http::post(url, req_body);
+            let status = r.status() as i32;
+            http_status_cell().store(status, Ordering::Relaxed);
+            Some(json!({"status": status, "body": r.body()}))
+        }
         _ => None,
     }
 }
@@ -997,6 +1064,17 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>, d: Option<&V>) -
         33 => V::String(auto_native_std::hash::file_sha256(a?.as_str()?)),
         34 => V::String(auto_native_std::fs::write_b64_exclusive(a?.as_str()?, b?.as_str()?)),
         35 => { std::fs::copy(a?.as_str()?, b?.as_str()?).ok()?; V::Null }
+        36 => {
+            let p = Path::new(a?.as_str()?);
+            let par = p.parent().map(|q| q.to_string_lossy().into_owned()).unwrap_or_default();
+            V::String(par)
+        }
+        37 => {
+            let p = Path::new(a?.as_str()?);
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
+            V::String(name)
+        }
+        38 => V::from(if Path::new(a?.as_str()?).exists() { 0 } else { -1 }),
         _ => return None,
     })
 }
@@ -1438,6 +1516,13 @@ impl Arena {
                     V::Array(_) => "array",
                     V::Object(_) => "object",
                 }.to_owned()),
+                7 => V::Bool(self.get(y)?.as_bool().unwrap_or(false)),
+                8 => V::Array(
+                    self.get(y)?
+                        .as_object()
+                        .map(|m| m.keys().map(|k| V::String(k.clone())).collect())
+                        .unwrap_or_default(),
+                ),
                 _ => return None,
             },
             98 => match x {
@@ -1476,12 +1561,19 @@ impl Arena {
                         .or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.local/share")))
                         .unwrap_or_else(|_| "/tmp".to_owned()),
                 ),
+                5 => V::String(self.get(y)?.as_str()?.to_uppercase()),
                 _ => return None,
             },
             101 => {
                 let a = if y != 0 { self.get(y) } else { None };
                 let b = if z != 0 { self.get(z) } else { None };
                 sqlite_op(x, a, b)?
+            }
+            102 => {
+                let a = if y != 0 { self.get(y) } else { None };
+                let b = if z != 0 { self.get(z) } else { None };
+                let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
+                term_op(x, a, b, c)?
             }
             _ => return None,
         };

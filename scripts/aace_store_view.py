@@ -121,12 +121,20 @@ class Layout:
             return f'V::Bool(!{self.test(node[2])})'
         if kind == "unary" and node[1] == "-":
             return f'binary(29, &json!(0), {self.expr_ref(node[2])}).unwrap()'
+        if kind == "list":
+            return "V::Array(vec![" + ", ".join(self.expr(x) for x in node[1]) + "])"
         if kind == "call" and node[1] == ("member", ("id", "Env"), "track") and not node[2]:
             return 'V::String(TRACK.to_owned())'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "len" and not node[2]:
             return f'V::from(size({self.expr_ref(node[1][1])}).unwrap())'
-        if kind == "call" and node[1][0] == "member" and node[1][2] in ("to_string", "str") and not node[2]:
+        if kind == "call" and node[1][0] == "member" and node[1][2] in ("to_string", "to_str", "str") and not node[2]:
             return f'V::String({self.string(node[1][1])})'
+        if kind == "call" and node[1][0] == "member" and node[1][2] == "trim" and not node[2]:
+            return f'V::String({self.string(node[1][1])}.trim().to_owned())'
+        if kind == "call" and node[1][0] == "member" and node[1][2] in ("lower", "to_lower") and not node[2]:
+            return f'V::String({self.string(node[1][1])}.to_lowercase())'
+        if kind == "call" and node[1][0] == "member" and node[1][2] in ("upper", "to_upper") and not node[2]:
+            return f'V::String({self.string(node[1][1])}.to_uppercase())'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "contains" and len(node[2]) == 1:
             return f'V::Bool({self.string(node[1][1])}.contains(&{self.string(node[2][0])}))'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "starts_with" and len(node[2]) == 1:
@@ -197,7 +205,13 @@ class Layout:
             check(not sub.peek(), f"unsupported lambda action {node}")
         ref, args = (node[1], node[2]) if node[0] == 'call' else (node, [])
         check(ref[0] == "model", f"expected a message {node}")
-        name = self.p.name(self.module, ref[1])
+        cb_key = "__cb_on_" + re.sub(r'(?<!^)(?=[A-Z])', '_', ref[1]).lower()
+        if cb_key in self.scope and isinstance(self.scope[cb_key], tuple):
+            cb_mod, cb_node = self.scope[cb_key]
+            cb_ref = cb_node[1] if cb_node[0] == "call" else cb_node
+            name = self.p.name(cb_mod, cb_ref[1])
+        else:
+            name = self.p.name(self.module, ref[1])
         if name not in self.p.messages:
             cands = [self.p.names[sm, ref[1]] for sm in self.p.stores if (sm, ref[1]) in self.p.names]
             if len(cands) == 1:
@@ -229,6 +243,8 @@ class Layout:
     def read(self, r):
         if r.peek().startswith('f"'):
             return ("format", decode_string(r.take()[1:]))
+        if r.peek().startswith('`'):
+            return ("format", r.take()[1:-1])
         if r.accept("if"):
             test = self.read(r)
             r.take('{')
@@ -305,7 +321,11 @@ class Layout:
         raise ValueError(f"unsupported style {value}")
 
     def _is_prop_start(self, r):
-        if not r.peek() or not r.peek().isidentifier():
+        if not r.peek():
+            return False
+        if r.peek().startswith('"'):
+            return r.peek(1) == ":"
+        if not r.peek().isidentifier():
             return False
         j = 1
         while r.peek(j) in (".", "-") and r.peek(j + 1) and r.peek(j + 1).isidentifier():
@@ -314,9 +334,12 @@ class Layout:
 
     def props(self, r, props):
         while self._is_prop_start(r):
-            name = r.name()
-            while r.peek() in (".", "-"):
-                name += r.take() + r.name()
+            if r.peek().startswith('"'):
+                name = json.loads(r.take())
+            else:
+                name = r.name()
+                while r.peek() in (".", "-"):
+                    name += r.take() + r.name()
             r.take(":")
             check(name not in props or name == "style", f"duplicate attribute {name}")
             if name in ("oninput", "onclick") and r.peek() == "(" and r.peek(1) == ")":
@@ -411,6 +434,8 @@ class Layout:
                     lines.append(f'for {key} in ({rows}).as_array().unwrap() {{\n{body}\n}}')
             elif r.accept("if"):
                 lines.append(self.conditional(r, parent))
+            elif r.accept(";"):
+                continue
             elif r.peek() == "style" and r.peek(1) == ":":
                 r.take("style")
                 r.take(":")
@@ -526,16 +551,26 @@ class Layout:
                 args = Reader(r.block("("))
                 self.props(args, props)
                 check(not args.peek(), f"unparsed properties {kind}: {args.peek()}")
+        if kind in ("input", "textarea") and r.peek() not in ("{", "(") and "value" not in props:
+            props["value"] = self.read(r)
         if kind in getattr(self.p, "web_components", set()):
             if r.peek() == "{":
                 r.block()
             return "View::Empty"
         if kind in self.p.widgets:
             mod = self.p.widgets[kind]
-            if mod not in self.p.props:
-                args = {k for k in props if k != "key" and self.p.name(mod,k) not in self.p.input_fields}
-                check(args == self.p.callbacks[mod].keys(), f"unexpected widget arguments {kind}")
             slot_tokens = r.block() if r.peek() == "{" else []
+            if slot_tokens and self._is_prop_start(Reader(slot_tokens)):
+                sr = Reader(slot_tokens)
+                self.props(sr, props)
+                slot_tokens = sr.tokens[sr.at:]
+            if mod not in self.p.props:
+                args = {k for k in props if k != "key" and self.p.name(mod,k) not in self.p.input_fields and self.p.name(mod,k) not in self.p.fields}
+                check(args.issubset(self.p.callbacks[mod].keys()), f"unexpected widget arguments {kind}")
+            inline_scope = {}
+            for pk, pv in props.items():
+                if pk != "key" and pk not in self.p.callbacks.get(mod, {}) and self.p.name(mod, pk) not in self.p.input_fields and self.p.name(mod, pk) in self.p.fields:
+                    inline_scope[pk] = self.expr(pv)
             named_slots = {}
             if slot_tokens:
                 # Check if widget body supplies named `slot (name: "...") { ... }` blocks.
@@ -566,19 +601,26 @@ class Layout:
             else:
                 self.slot_stack.append('View::Empty')
                 self.named_slots_stack.append({})
-            result = self.inline(mod, self.p.views[mod,""], {})
+            result = self.inline(mod, self.p.views[mod,""], inline_scope)
             self.slot_stack.pop()
             self.named_slots_stack.pop()
             return result
         if kind in self.p.fragments:
             mod, params, tokens = self.p.fragments[kind]
             pdefs = getattr(self.p, "fragment_defaults", {}).get(kind, {})
+            if r.peek() == "{":
+                blk = r.block()
+                if blk and self._is_prop_start(Reader(blk)):
+                    br = Reader(blk)
+                    self.props(br, props)
+                    check(not br.peek(), f"unexpected children of {kind}")
+                else:
+                    check(not blk, f"unexpected children of {kind}")
             props.pop("key", None)
-            param_names = {name for name, _ in params}
+            param_types = dict(params)
+            param_names = set(param_types)
             check(set(props).issubset(param_names) and (param_names - set(props)).issubset(pdefs),
                   f"wrong view arguments {kind}")
-            if r.peek() == "{":
-                check(not r.block(), f"unexpected children of {kind}")
             scope = dict(self.scope)
             scope_ref = set(self.scope_ref)
             saved_mod = self.module
@@ -589,8 +631,17 @@ class Layout:
                     scope_ref.discard(name)
             self.module = saved_mod
             for name, v in props.items():
-                scope[name] = self.expr(v)
-                scope_ref.discard(name)
+                if param_types.get(name) == "msg":
+                    vref = v[1] if v[0] == "call" else v
+                    up_key = ("__cb_on_" + re.sub(r'(?<!^)(?=[A-Z])', '_', vref[1]).lower()) if vref[0] == "model" else ""
+                    if up_key in self.scope and isinstance(self.scope[up_key], tuple):
+                        scope[f"__cb_{name}"] = self.scope[up_key]
+                    else:
+                        scope[f"__cb_{name}"] = (self.module, v)
+                    scope_ref.discard(f"__cb_{name}")
+                else:
+                    scope[name] = self.expr(v)
+                    scope_ref.discard(name)
             return self.inline(mod, tokens, scope, width="w-auto", scope_ref=scope_ref)
 
         label = None
@@ -600,9 +651,17 @@ class Layout:
                              'menubar-trigger', 'menubar-sub-trigger')
                     and r.peek() != '{' and not props)):
             if kind == 'text' and r.peek() == '{':
-                peek_block = Reader(r.block())
-                label = self.read(peek_block)
-                check(not peek_block.peek(), "unexpected trailing tokens in text block")
+                blk = r.block()
+                if not blk:
+                    label = ("lit", "")
+                elif self._is_prop_start(Reader(blk)):
+                    br = Reader(blk)
+                    self.props(br, props)
+                    label = self.read(br) if br.peek() else props.pop("text", ("lit", ""))
+                else:
+                    peek_block = Reader(blk)
+                    label = self.read(peek_block)
+                    check(not peek_block.peek(), "unexpected trailing tokens in text block")
             # In 'button "OK" (onclick: .Submit)' the argument list belongs
             # to the element, not the quoted label.
             elif (r.peek().startswith('"') and r.peek(1) == '(') or (r.peek() == '.' and r.peek(2) == '('):
@@ -829,7 +888,7 @@ class Layout:
             body = "".join(f"{tname} = {tname}.child({p});\n" for p in parts)
             out = f'{{ let mut {tname} = View::row().style(&format!("items-center gap-1 {{}}", {style}));\n{body}{tname}.build() }}'
         elif kind == "popover":
-            open_expr = self.test(props.pop("open"))
+            open_expr = self.test(props.pop("open", ("lit", True)))
             px = props.pop("x", None)
             py = props.pop("y", None)
             pl = props.pop("placement", None)
@@ -973,7 +1032,11 @@ class Layout:
                    f'key: {key_expr}, value: {val_expr}, is_final: {is_final}, '
                    f'on_change: {on_change}, on_focus: None, on_link: {on_link}, '
                    f'placeholder: None, style: None }}).build()')
-        elif kind in ('row','col','div','span','container','sidebar_provider','sidebar_content','sidebar_group',
+        elif kind in ('row','col','div','span','p','h3','h4','code','pre','container','aside','main',
+                    'header','footer','section','nav','article','label','popover-trigger','popover-content',
+                    'thead','tbody','tr','th','td','select',
+                    'sidebar','sidebar_provider','sidebar_header',
+                    'sidebar_footer','sidebar_inset','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
                        sidebar_content="w-full flex-1 overflow-y-auto",
@@ -985,8 +1048,13 @@ class Layout:
                 # An auto-width column stretches inside its parent in CSS.
                 # Iced shrinks it to zero if its only child is a fill-width menu.
                 style = re.sub(r'(?<=[\s"])w-auto(?=[\s"])', 'w-full', style)
-            container = 'row' if kind in ('row', 'span') else 'col'
+            container = 'row' if kind in ('row', 'span', 'tr', 'select') else 'col'
             props.pop('key', None)
+            props.pop('style_obj', None)
+            if kind == 'select':
+                props.pop('value', None)
+                props.pop('onchange', None)
+                props.pop('disabled', None)
             props.pop('draggable', None)
             props.pop('title', None)
             props.pop('id', None)
@@ -997,13 +1065,13 @@ class Layout:
             props.pop('positioned-children', None)
             props.pop('retain-hidden', None)
             for ev in list(props):
-                if ev in ('ondragstart', 'ondragover.prevent', 'ondrop') or ev.startswith('onkeydown.'):
+                if ev in ('ondragstart', 'ondragover.prevent', 'ondrop', 'onfocus', 'onblur', 'ondblclick') or ev.startswith('onkeydown.'):
                     self.action(props.pop(ev))
             on_enter = f"Some({self.action(props.pop('onmouseenter'))})" if "onmouseenter" in props else "None"
             on_exit = f"Some({self.action(props.pop('onmouseleave'))})" if "onmouseleave" in props else "None"
             ctx_ev = props.pop("oncontextmenu.prevent", props.pop("oncontextmenu", None))
             on_ctx = f"Some({self.action(ctx_ev)})" if ctx_ev is not None else "None"
-            if kind == "span" and "text" in props and not nodes:
+            if kind in ("span", "p", "h3", "h4", "code", "pre", "label", "div", "th", "td") and "text" in props and not nodes:
                 stext = props.pop("text")
                 out = f'View::row().style({style}).child(crate::display_text({self.string(stext)}, {style})).build()'
             elif 'onclick' in props and on_enter == "None" and on_exit == "None" and on_ctx == "None":
@@ -1024,72 +1092,96 @@ class Layout:
             else:
                 out = self.group(nodes, container, style)
         elif kind in ("input", "textarea"):
-            binding = props.pop("value", None)
-            input_type = props.pop("type", None)
-            password = False
-            if input_type is not None:
-                check(input_type in (("lit", "password"), ("lit", "text")), f"unsupported input type {input_type}")
-                password = input_type == ("lit", "password")
-                check(not password or kind == "input", "password requires single-line input")
-            placeholder = self.string(props.pop("placeholder", ("lit", "")))
-            on_in = props.pop("oninput", None)
-            on_ch = props.pop("onchange", None)
-            target = on_in if on_in is not None else on_ch
-            field = None
-            if binding is not None and (binding[0] == "model" or binding[:2] == ("member", ("model", "store"))):
-                field = self.field(binding)
-                self.inputs.add(field)
-                val_expr = f'text(&self.model["{field}"])'
-            elif binding is not None:
-                val_expr = self.string(binding)
+            if kind == "input" and props.get("type") == ("lit", "checkbox"):
+                props.pop("type")
+                cb_ev = props.pop("onclick", props.pop("onchange", props.pop("ontoggle", None)))
+                action = self.action(cb_ev) if cb_ev is not None else self.no_action()
+                checked = self.test(props.pop("checked", ("lit", False)))
+                clabel = self.string(props.pop("text", ("lit", "")))
+                props.pop("disabled", None)
+                out = ('View::Checkbox {' + f'is_checked:{checked}, label:{clabel}, '
+                       + f'on_toggle:Some({action}), style:Style::parse({style}).ok()' + '}')
+                check(not nodes, "unexpected checkbox children")
             else:
-                val_expr = 'String::new()'
-            out = f'View::{kind}({placeholder}).value({val_expr})'
-            if password:
-                out += '.password()'
-            if target is not None:
-                implicit = (getattr(self.p, "inline_inputs", {}).get((self.module, binding[-1]))
-                            if binding is not None and binding[0] == "model" else None)
-                callback = f'AppMsg::{implicit}' if implicit else self.action(target, True)
-                if "id" in props:
+                binding = props.pop("value", None)
+                input_type = props.pop("type", None)
+                password = False
+                if input_type is not None:
+                    check(input_type[0] == "lit" and input_type[1] in ("password", "text", "number", "search", "email", "url", "date", "time"),
+                          f"unsupported input type {input_type}")
+                    password = input_type == ("lit", "password")
+                    check(not password or kind == "input", "password requires single-line input")
+                placeholder = self.string(props.pop("placeholder", ("lit", "")))
+                on_in = props.pop("oninput", None)
+                on_ch = props.pop("onchange", None)
+                target = on_in if on_in is not None else on_ch
+                field = None
+                if binding is not None and (binding[0] == "model" or binding[:2] == ("member", ("model", "store"))):
+                    field = self.field(binding)
+                    self.inputs.add(field)
+                    val_expr = f'text(&self.model["{field}"])'
+                elif binding is not None:
+                    val_expr = self.string(binding)
+                else:
+                    val_expr = 'String::new()'
+                out = f'View::{kind}({placeholder}).value({val_expr})'
+                if password:
+                    out += '.password()'
+                if target is not None:
+                    implicit = (getattr(self.p, "inline_inputs", {}).get((self.module, binding[-1]))
+                                if binding is not None and binding[0] == "model" else None)
+                    callback = f'AppMsg::{implicit}' if implicit else self.action(target, True)
+                    if "id" in props:
+                        props.pop("id")
+                        self.focus_inputs[callback.split("::")[-1].removeprefix(self.module + "_")] = placeholder
+                    out += f'.on_text({callback})'
+                    if password and field is not None:
+                        if field not in self.sensitive_fields:
+                            self.sensitive_fields.append(field)
+                        msg_name = callback.split("::")[-1]
+                        if msg_name not in self.sensitive_messages:
+                            self.sensitive_messages.append(msg_name)
+                elif "id" in props:
                     props.pop("id")
-                    self.focus_inputs[callback.split("::")[-1].removeprefix(self.module + "_")] = placeholder
-                out += f'.on_text({callback})'
-                if password and field is not None:
-                    if field not in self.sensitive_fields:
-                        self.sensitive_fields.append(field)
-                    msg_name = callback.split("::")[-1]
-                    if msg_name not in self.sensitive_messages:
-                        self.sensitive_messages.append(msg_name)
-            elif "id" in props:
-                props.pop("id")
-            if kind == 'textarea':
-                ctrl_key = field or f"{self.module}_ro_{self.controls[kind]}"
-                out += f'.controlled("{ctrl_key}".into())'
-            if 'label' in props or 'validationMessage' in props:
-                label = self.string(props.pop("label", ("lit", "")))
-                validation = self.string(props.pop("validationMessage", ("lit", "")))
-                out += f'.accessibility({label}, {validation})'
-            keys = []
-            for binding in list(props):
-                if binding.startswith("onkeydown.") and binding.endswith(".prevent"):
-                    key = binding.split('.')[1]
-                    keys.append(f'("{key}".into(), {self.action(props.pop(binding))})')
-            if keys:
-                out += '.navigation(vec![' + ', '.join(keys) + '])'
-            if 'onenter' in props:
-                out += f'.on_submit({self.action(props.pop("onenter"))})'
-            elif 'onenter.exact' in props:
-                out += f'.on_submit({self.action(props.pop("onenter.exact"))})'
-            for opt in ('oncompositionstart', 'oncompositionend', 'onfocus', 'onblur',
-                        'aria-label', 'aria-describedby', 'aria-invalid', 'required', 'readonly', 'title'):
-                props.pop(opt, None)
-            if 'disabled' in props:
-                out += f'.disabled({self.test(props.pop("disabled"))})'
-            out += f'.style({style}).build()'
-            check(not nodes, f"unexpected children of {kind}")
+                if kind == 'textarea':
+                    ctrl_key = field or f"{self.module}_ro_{self.controls[kind]}"
+                    out += f'.controlled("{ctrl_key}".into())'
+                if 'label' in props or 'validationMessage' in props:
+                    label = self.string(props.pop("label", ("lit", "")))
+                    validation = self.string(props.pop("validationMessage", ("lit", "")))
+                    out += f'.accessibility({label}, {validation})'
+                keys = []
+                for binding in list(props):
+                    if binding.startswith("onkeydown."):
+                        key = binding.split('.')[1]
+                        keys.append(f'("{key}".into(), {self.action(props.pop(binding))})')
+                if keys:
+                    out += '.navigation(vec![' + ', '.join(keys) + '])'
+                if 'onenter' in props:
+                    out += f'.on_submit({self.action(props.pop("onenter"))})'
+                elif 'onenter.exact' in props:
+                    out += f'.on_submit({self.action(props.pop("onenter.exact"))})'
+                for opt in ('oncompositionstart', 'oncompositionend', 'onfocus', 'onblur',
+                            'aria-label', 'aria-describedby', 'aria-invalid', 'required', 'readonly', 'title'):
+                    props.pop(opt, None)
+                if 'disabled' in props:
+                    out += f'.disabled({self.test(props.pop("disabled"))})'
+                out += f'.style({style}).build()'
+                check(not nodes, f"unexpected children of {kind}")
+        elif kind == "option":
+            props.pop("value", None)
+            props.pop("selected", None)
+            olabel = props.pop("text", label or ("lit", ""))
+            if "onclick" in props:
+                oact = self.action(props.pop("onclick"))
+                out = ('View::Button {' + f'label:{self.string(olabel)}, onclick:{oact}, disabled:false, '
+                       + f'content:None, style:Style::parse({style}).ok(), on_right_click:None, keyboard:None' + '}')
+            else:
+                out = f'crate::display_text({self.string(olabel)}, {style})'
+            check(not nodes, "unexpected option children")
         elif kind == "checkbox":
-            action = self.action(props.pop('onclick'))
+            cb_ev = props.pop('onclick', props.pop('onchange', props.pop('ontoggle', None)))
+            action = self.action(cb_ev) if cb_ev is not None else self.no_action()
             checked = self.test(props.pop('checked'))
             clabel = self.string(props.pop('text', ('lit', '')))
             props.pop('disabled', None)
@@ -1226,6 +1318,7 @@ class Layout:
                    f'{buf}.push_str("</svg>"); View::image_styled({buf}, {style}) }}')
         elif kind == "mouse-area":
             props.pop("key", None)
+            props.pop("title", None)
             props.pop("sample-button-positions", None)
             props.pop("escape-active", None)
             on_enter = f"Some({self.action(props.pop('onmouseenter'))})" if "onmouseenter" in props else "None"
@@ -1312,6 +1405,35 @@ class Layout:
             out = (f"View::Canvas {{ scene: {scene_expr}, logical_extent: {extent}, clear: {clear}, "
                    f"on_pen_start: {on_start}, on_pen_move: {on_move}, on_pen_end: {on_end}, "
                    f"on_hit: {on_hit}, style: Style::parse({style}).ok() }}")
+        elif kind == "terminal":
+            tkey = self.string(props.pop("key", ("lit", "terminal")))
+            tcols = f'integer(&({self.expr(props.pop("cols"))})).unwrap_or(80).clamp(1, 512) as u16' if "cols" in props else "80u16"
+            trows = f'integer(&({self.expr(props.pop("rows"))})).unwrap_or(24).clamp(1, 256) as u16' if "rows" in props else "24u16"
+            if "lines" in props:
+                tlines = f'({self.expr(props.pop("lines"))}).as_array().map(|a| a.iter().map(text).collect::<Vec<String>>()).unwrap_or_default()'
+            else:
+                tlines = "Vec::new()"
+            tscroll = f'integer(&({self.expr(props.pop("scroll_offset"))})).unwrap_or(0).max(0) as u16' if "scroll_offset" in props else "0u16"
+            tpre = f'Some({self.string(props.pop("preedit"))}).filter(|s| !s.is_empty())' if "preedit" in props else "None"
+            ton_sel = f'Some({self.action(props.pop("onselect"))})' if "onselect" in props else "None"
+            ton_menu = f'Some({self.action(props.pop("onmenu"))})' if "onmenu" in props else "None"
+            ton_in = f'Some({self.action(props.pop("oninput"))})' if "oninput" in props else "None"
+            tcr = f'integer(&({self.expr(props.pop("cursor_row"))})).unwrap_or(0).max(0) as u16' if "cursor_row" in props else "0u16"
+            tcc = f'integer(&({self.expr(props.pop("cursor_col"))})).unwrap_or(0).max(0) as u16' if "cursor_col" in props else "0u16"
+            thist = f'integer(&({self.expr(props.pop("history"))})).unwrap_or(0)' if "history" in props else "0"
+            tscheme = f'integer(&({self.expr(props.pop("scheme"))})).unwrap_or(-1)' if "scheme" in props else "-1"
+            tshort = []
+            for sk in list(props):
+                if sk.startswith("onkeydown."):
+                    kn = sk.removeprefix("onkeydown.").removesuffix(".prevent")
+                    tshort.append(f'({quote(kn)}.to_owned(), {self.action(props.pop(sk))})')
+            check(not nodes, "unexpected terminal children")
+            out = (
+                f'View::Terminal {{ key: {tkey}, cols: {tcols}, rows: {trows}, lines: {tlines}, '
+                f'scroll_offset: {tscroll}, preedit: {tpre}, on_select: {ton_sel}, on_menu: {ton_menu}, '
+                f'on_input: {ton_in}, cursor_row: {tcr}, cursor_col: {tcc}, history: {thist}, '
+                f'scheme: {tscheme}, shortcuts: vec![{", ".join(tshort)}], style: Style::parse({style}).ok() }}'
+            )
         elif kind == "image_surface":
             src = self.string(props.pop("src"))
             for opt in ("cache_identity", "alt", "fit", "zoom", "offset_x", "offset_y", "rotation"):
@@ -1335,8 +1457,13 @@ class Layout:
             out = f'store_icon({icon}, {size}, {style})'
             check(not nodes, "unexpected icon children")
         elif kind in ("text", "h1", "h2", "alert-dialog-title", "alert-dialog-description", "dialog-title", "dialog-description") and "onclick" not in props:
+            if "text" in props:
+                label = props.pop("text")
+            if label is None:
+                label = ("lit", "")
             props.pop("id", None)
             props.pop("role", None)
+            props.pop("title", None)
             # Native selectable text draws glyphs only. Keep the selection
             # surface, but paint its background and padding on a content box.
             classes = json.loads(style).split() if style.startswith('"') else []
@@ -1374,6 +1501,7 @@ class Layout:
             disabled = self.test(props.pop("disabled")) if 'disabled' in props else (
                 'true' if action == "AppMsg::__NoAction" else 'false')
             props.pop('key', None)
+            props.pop('style_obj', None)
             props.pop('size', None)
             props.pop('aria-pressed', None)
             for ev in ('onfocus', 'onblur'):
@@ -1441,7 +1569,8 @@ class Layout:
                 dynamic = None
                 family = json.loads(design.take())
             imports = p.package["modules"][p.entry]["imports"]
-            check(family in imports["themes.themes"], f"unknown theme {family}")
+            if "themes.themes" in imports:
+                check(family in imports["themes.themes"], f"unknown theme {family}")
             design.take("mode")
             design.take(":")
             if design.peek() in ('"dark"', '"light"'):
@@ -1455,7 +1584,15 @@ class Layout:
                 dark = design.name()
                 for token in ('{','"dark"','}','else','{','"light"','}'):
                     design.take(token)
-                check(not design.peek() and p.fields[dark][0] == "bool", "invalid design")
+                check(not design.peek(), "invalid design")
+                if dark not in p.fields:
+                    cands = [p.name(sm, dark) for sm in p.stores if p.name(sm, dark) in p.fields]
+                    if len(cands) == 1:
+                        dark = cands[0]
+                    else:
+                        dark, static_dark = None, True
+                if dark is not None:
+                    check(p.fields[dark][0] == "bool", "invalid design")
         else:
             dynamic, dark, static_dark, family = None, None, None, "Auto"
         variants, routes = [], []

@@ -7,7 +7,7 @@ import re
 
 from aace_ui_package import _blocks, _property, _string, resolve_theme_imports, MANIFEST
 
-_LEX = re.compile(r'//[^\n]*|/\*.*?\*/|/\*|f?"(?:\\.|[^"\\])*"|\$[A-Za-z0-9_]+|[A-Za-z_]\w*|0[xX][0-9a-fA-F]+|\d+\.\d+|\d+|'
+_LEX = re.compile(r'//[^\n]*|/\*.*?\*/|/\*|f?"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\$[A-Za-z0-9_]+|[A-Za-z_]\w*|0[xX][0-9a-fA-F]+|\d+\.\d+|\d+|'
                   r'->|=>|>=|<=|==|!=|\+=|-=|&&|\|\||\?\?|\.\.|\S', re.S)
 
 
@@ -291,6 +291,21 @@ def _module(path, back=False):
                 imports=imports, declarations=defs, exports=exports, routes=routes)
 
 
+def _resolve_dep_path(pac_dir, raw_rel):
+    cand = (pac_dir / raw_rel)
+    if cand.exists():
+        return cand.resolve(strict=True)
+    if raw_rel.startswith("../"):
+        tail = raw_rel[3:]
+        cur = pac_dir.resolve()
+        for _ in range(6):
+            cur = cur.parent
+            alt = cur / tail
+            if alt.exists():
+                return alt.resolve(strict=True)
+    return cand.resolve(strict=True)
+
+
 def _store_deps(pac, doc):
     from aace_app_package import _dependencies
     deps = {}
@@ -299,7 +314,7 @@ def _store_deps(pac, doc):
             continue
         name, value = doc[i+1:i+3]
         check(name not in deps, "duplicate dependency")
-        path = (pac.parent / _string(_property(value, "path"))).resolve(strict=True)
+        path = _resolve_dep_path(pac.parent, _string(_property(value, "path")))
         if (path / MANIFEST).is_file() or (path / "src/front").is_dir():
             deps.update(_dependencies(pac, doc[i:i+3]))
             continue
@@ -367,7 +382,7 @@ def resolve_store(root, entry):
     front_dir = root / "src/front"
     subdir_files = {}
     for sub in sorted(front_dir.iterdir()):
-        if sub.is_dir() and sub.name != "pages":
+        if sub.is_dir():
             for child in sorted(sub.glob("*.at")):
                 if child.name not in ("pac.at", "package.at"):
                     subdir_files[f"{sub.name}.{child.stem}"] = child
@@ -461,8 +476,15 @@ def resolve_store(root, entry):
             if alias in available:
                 pending = [alias]
             else:
+                explicit_stems = {
+                    t.split(".", 1)[1]
+                    for m in modules.values()
+                    for t in m["imports"]
+                    if t.startswith(alias + ".")
+                }
                 pending = [stem for stem in available
                            if stem in used_kebab or stem in used_ident
+                           or stem in explicit_stems
                            or "".join(w.capitalize() for w in stem.split("_")) in used_ident]
             if not pending:
                 continue
@@ -505,7 +527,8 @@ def resolve_store(root, entry):
             for target, names in module["imports"].items():
                 if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file',
                               'auto.image', 'auto.path', 'auto.process', 'auto.env', 'std.env',
-                              'auto.rand', 'auto.sqlite'):
+                              'auto.rand', 'auto.sqlite', 'auto.http', 'std.http', 'auto.time',
+                              'std.time', 'auto.hash'):
                     continue
                 if target == 'themes.themes':
                     theme_names.extend(names)
@@ -528,7 +551,7 @@ def resolve_store(root, entry):
                             origin = parsed
                 check(origin is not None, f"{key}: unknown module {target}")
                 available = set(origin.get("exports", []))
-                sibling = (target in modules and "." not in target and not key.startswith("back.")
+                sibling = (target in modules and not target.startswith("back.") and not key.startswith("back.")
                            and module.get("dependency") == origin.get("dependency"))
                 if not available and sibling and names:
                     # Same compatibility as aace_app_package for sibling helpers.

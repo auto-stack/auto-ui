@@ -201,6 +201,107 @@ def canonical(data):
     return data, metadata
 
 
+def _chunk_large_module(data, limit=180_000):
+    """Split a very large .at module into valid <limit-byte chunks for ui-frontend."""
+    from aace_store_package import lex, Reader
+    toks = lex(data)
+    r = Reader(toks)
+    chunks = []
+    buf = bytearray()
+
+    def flush():
+        if buf:
+            chunks.append(bytes(buf))
+            buf.clear()
+
+    def emit_piece(piece):
+        if len(buf) + len(piece) > limit and buf:
+            flush()
+        buf.extend(piece)
+        buf.append(10)
+
+    def split_block_items(inner_bytes, prefix, suffix):
+        ir = Reader(lex(inner_bytes))
+        cur = bytearray()
+        while ir.peek():
+            st = ir.tokens[ir.at].start
+            while ir.peek():
+                t = ir.peek()
+                if t in ("{", "(", "["):
+                    ir.block(t)
+                    if t == "{":
+                        if ir.peek() == "else":
+                            ir.take("else")
+                            continue
+                        break
+                else:
+                    ir.take()
+                    if ir.peek() and ir.tokens[ir.at].newline and ir.peek() not in ("{", "else", "->"):
+                        break
+            en = ir.tokens[ir.at - 1].end
+            item_b = inner_bytes[st:en]
+            if len(prefix) + len(cur) + len(item_b) + len(suffix) > limit and cur:
+                chunks.append(prefix + bytes(cur) + suffix)
+                cur.clear()
+            cur.extend(item_b)
+            cur.append(10)
+        if cur:
+            chunks.append(prefix + bytes(cur) + suffix)
+
+    while r.peek():
+        st = r.tokens[r.at].start
+        if r.accept("#"):
+            r.block("[")
+        r.accept("pub")
+        kind = r.take()
+        if kind == "design" and r.peek() == "{":
+            r.block()
+        elif kind in ("widget", "store", "fn", "type", "tag"):
+            wname = r.name()
+            if r.peek() == "(":
+                r.block("(")
+            if kind == "fn" and r.peek() not in ("{", ";"):
+                r.typename()
+            if kind == "type":
+                r.accept("=")
+            if kind == "fn" and r.peek() == ";":
+                r.take(";")
+            else:
+                b_start = r.tokens[r.at].start
+                body_toks = r.block()
+                b_end = r.tokens[r.at - 1].end
+                if kind in ("widget", "store") and (b_end - st) > limit:
+                    flush()
+                    br = Reader(body_toks)
+                    while br.peek():
+                        mst = br.tokens[br.at].start
+                        mkey = br.name()
+                        if mkey in ("view", "msg") and br.peek() != "{":
+                            br.name()
+                        mbody = br.block()
+                        men = br.tokens[br.at - 1].end
+                        sec_b = data[mst:men]
+                        if len(sec_b) + 64 <= limit:
+                            chunks.append(f"widget {wname} {{\n".encode() + sec_b + b"\n}\n")
+                        elif mkey == "on":
+                            inner = data[mbody[0].start:mbody[-1].end] if mbody else b""
+                            split_block_items(inner, f"widget {wname} {{ on {{\n".encode(), b"\n} }\n")
+                        elif mkey == "view":
+                            inner = data[mbody[0].start:mbody[-1].end] if mbody else b""
+                            split_block_items(inner, f"widget {wname} {{ view {{ col {{\n".encode(), b"\n} } }\n")
+                        else:
+                            chunks.append(f"widget {wname} {{\n".encode() + sec_b + b"\n}\n")
+                    r.accept(";")
+                    continue
+        else:
+            r.line()
+        r.accept(";")
+        en = r.tokens[r.at - 1].end
+        emit_piece(data[st:en])
+    flush()
+    return chunks
+
+
 def parse_store_module(frontend, path, folder, key):
     from aace_ui import digest, read_tree, require
     path = Path(path)
@@ -217,6 +318,23 @@ def parse_store_module(frontend, path, folder, key):
     output = folder / f"{key}.out"
     output.write_bytes(raw.stdout)
     report, end, extra = raw.stdout.decode().replace("\r\n", "\n").partition("\nEND_AST")
+    if raw.returncode != 0 and "source exceeds frontend byte limit" in report:
+        chunks = _chunk_large_module(data)
+        require(bool(chunks), f"frontend rejected {key}: unable to chunk oversized source")
+        combined = bytearray()
+        for ci, chunk in enumerate(chunks):
+            cpath = folder / f"{key}.chunk{ci}.age.at"
+            cpath.write_bytes(chunk)
+            craw = subprocess.run([frontend, cpath], cwd=folder, capture_output=True, timeout=120)
+            crep, cend, cext = craw.stdout.decode().replace("\r\n", "\n").partition("\nEND_AST")
+            require(craw.returncode == 0 and cend and not cext.strip(),
+                    f"frontend rejected {key}[chunk {ci}/{len(chunks)}]: {crep[:340]}")
+            combined.extend(craw.stdout)
+        output.write_bytes(bytes(combined))
+        require(original == path.read_bytes(), "source changed")
+        metadata = list(metadata) + [dict(kind="chunked-frontend", chunks=len(chunks))]
+        return None, dict(source=source_hash, ast=digest(output), checked=digest(checked),
+                          syntax=metadata, seconds=time.perf_counter()-start)
     require(raw.returncode == 0 and end and not extra.strip(),
             f"frontend rejected {key}: {report[:340]}")
     require(original == path.read_bytes() and data == checked.read_bytes(), "source changed")

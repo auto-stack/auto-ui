@@ -151,7 +151,11 @@ def run_build(app_dir: Path, backend: str, out_dir: Path, profile: str, jobs: in
     if backend == "aav":
         cmd.extend(["--vm-src", str(VM_SRC_DIR)])
     t0 = time.monotonic()
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+    except subprocess.TimeoutExpired:
+        dt = round(time.monotonic() - t0, 2)
+        return {"ok": False, "build_sec": dt, "error": f"build timed out after {dt}s"}
     dt = round(time.monotonic() - t0, 2)
     if p.returncode != 0:
         return {
