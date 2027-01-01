@@ -234,6 +234,33 @@ def _resolve(modules, entry, deps):
     return closure, sorted(set(modules) - set(closure)), list(dict.fromkeys(themes))
 
 
+def _resolve_standalone_widget(entry):
+    info = _module(entry)
+    widgets = [d["name"] for d in info["declarations"] if d["kind"] == "widget"]
+    if not widgets:
+        raise ValueError(f"expected src/front/*.at, got {entry}")
+    mod_name = entry.stem
+    themes_path = (Path(__file__).resolve().parents[1] / "packages/themes").resolve()
+    title = f"AutoUI {widgets[0]}"
+    raw = entry.read_bytes()
+    sha = sha256(raw).hexdigest()
+    return {
+        "name": f"standalone-{mod_name}",
+        "version": "0.1.0",
+        "root": str(entry.parent),
+        "entry": str(entry),
+        "entry_module": mod_name,
+        "store": {"module": mod_name, "type": widgets[0]},
+        "order": [mod_name],
+        "modules": {mod_name: info},
+        "themes": {
+            "path": str(themes_path),
+            "desktop": {"title": title, "window": ""},
+        },
+        "package_sha256": sha,
+    }
+
+
 def resolve_app(source):
     """Build a JSON-ready source manifest without copying or rewriting any input."""
     source = Path(source).resolve(strict=True)
@@ -243,8 +270,10 @@ def resolve_app(source):
     else:
         entry = source
         root = entry.parent.parent.parent
-        if entry.parent != root / "src/front" or entry.suffix != ".at":
+        if entry.suffix != ".at":
             raise ValueError(f"expected src/front/*.at, got {source}")
+        if entry.parent != root / "src/front" or not (root / "pac.at").is_file():
+            return _resolve_standalone_widget(entry)
     from aace_store_package import is_store, resolve_store
     if is_store(root):
         return resolve_store(root, entry)

@@ -184,7 +184,10 @@ class Layout:
                 return "&" + self.string(("format", value[1]))
             return quote(value[1])
         if value[0] == "choice":
-            return f'if {self.test(value[1])} {{ {self.style(value[2])} }} else {{ {self.style(value[3])} }}'
+            yes, no = self.style(value[2]), self.style(value[3])
+            if yes.startswith('"') and no.startswith('"'):
+                return f'if {self.test(value[1])} {{ {yes} }} else {{ {no} }}'
+            return f'&(if {self.test(value[1])} {{ ({yes}).to_owned() }} else {{ ({no}).to_owned() }})'
         if value[0] == "styles":
             return f'&format!("{{}} {{}}", {self.style(value[1])}, {self.style(value[2])})'
         if value[0] == "list":
@@ -543,6 +546,7 @@ class Layout:
                     + f'if {is_current} {{"bg-accent"}} else {{"bg-transparent"}})).ok(), '
                     + 'on_right_click:None, keyboard:None })')
         if kind == "grid":
+            props.pop("key", None)
             cols = props.pop("cols", None)
             gap = props.pop("gap", ("lit", 0))
             if cols is not None:
@@ -701,12 +705,67 @@ class Layout:
             out = f'{{ let mut {tname} = View::row().style(&format!("items-center gap-1 {{}}", {style}));\n{body}{tname}.build() }}'
         elif kind == "popover":
             open_expr = self.test(props.pop("open"))
-            props.pop("x", None)
-            props.pop("y", None)
-            if "ondismiss" in props:
-                self.action(props.pop("ondismiss"))
-            inner = self.group(nodes, "col", style)
-            out = f'if {open_expr} {{ {inner} }} else {{ View::Empty }}'
+            px = props.pop("x", None)
+            py = props.pop("y", None)
+            pl = props.pop("placement", None)
+            on_dismiss = f"Some({self.action(props.pop('ondismiss'))})" if "ondismiss" in props else "None"
+            if pl is not None:
+                pl_expr = (f'match ({self.string(pl)}).as_str() {{ '
+                           '"top" => auto_ui_runtime::ui::view::PopoverPlacement::Top, '
+                           '"top-start" => auto_ui_runtime::ui::view::PopoverPlacement::TopStart, '
+                           '"top-end" => auto_ui_runtime::ui::view::PopoverPlacement::TopEnd, '
+                           '"bottom" => auto_ui_runtime::ui::view::PopoverPlacement::Bottom, '
+                           '"bottom-start" => auto_ui_runtime::ui::view::PopoverPlacement::BottomStart, '
+                           '"bottom-end" => auto_ui_runtime::ui::view::PopoverPlacement::BottomEnd, '
+                           '"left" => auto_ui_runtime::ui::view::PopoverPlacement::Left, '
+                           '"right" => auto_ui_runtime::ui::view::PopoverPlacement::Right, '
+                           '"right-top" => auto_ui_runtime::ui::view::PopoverPlacement::RightTop, '
+                           '"modal" => auto_ui_runtime::ui::view::PopoverPlacement::Modal, '
+                           '_ => auto_ui_runtime::ui::view::PopoverPlacement::BottomStart }')
+            else:
+                pl_expr = "auto_ui_runtime::ui::view::PopoverPlacement::BottomStart"
+            if px is not None or py is not None:
+                x_val = f"number(&({self.expr(px)})).unwrap_or(0.0) as f32" if px is not None else "0.0"
+                y_val = f"number(&({self.expr(py)})).unwrap_or(0.0) as f32" if py is not None else "0.0"
+                anchor = f"auto_ui_runtime::ui::view::PopoverAnchor::Point {{ x: {x_val}, y: {y_val} }}"
+                content = self.group(nodes, "col", style)
+            else:
+                pr = Reader(nodes)
+                if pr.peek():
+                    if pr.accept("if"):
+                        pa = f"pa{self.depth}"
+                        self.depth += 1
+                        cond_body = self.conditional(pr, pa)
+                        self.depth -= 1
+                        first = f'{{ let mut {pa} = View::col(); {cond_body} {pa}.build() }}'
+                    else:
+                        first = self.node(pr)
+                    if pr.peek():
+                        anchor = f"auto_ui_runtime::ui::view::PopoverAnchor::Widget(Box::new({first}))"
+                        content = self.group(pr.tokens[pr.at:], "col", style)
+                    else:
+                        anchor = "auto_ui_runtime::ui::view::PopoverAnchor::Widget(Box::new(View::Empty))"
+                        content = first
+                else:
+                    anchor = "auto_ui_runtime::ui::view::PopoverAnchor::Widget(Box::new(View::Empty))"
+                    content = "View::Empty"
+            out = (f'View::Popover {{ anchor: {anchor}, content: Box::new({content}), '
+                   f'placement: {pl_expr}, open: {open_expr}, on_dismiss: {on_dismiss} }}')
+        elif kind == "spacer":
+            check(not nodes, "unexpected spacer children")
+            out = f'View::container(View::Empty).style({style}).build()'
+        elif kind == "window_thumbnail":
+            wid_expr = self.string(props.pop("wid", ("lit", "")))
+            fb_expr = self.string(props.pop("fallback_icon", ("lit", "app-window")))
+            check(not nodes, "unexpected window_thumbnail children")
+            out = f'View::WindowThumbnail {{ wid: {wid_expr}, fallback_icon: {fb_expr}, style: Style::parse({style}).ok() }}'
+        elif kind == "workspace_preview":
+            ws_expr = self.string(props.pop("ws", ("lit", "")))
+            fb_expr = self.string(props.pop("fallback", props.pop("fallback_icon", ("lit", "app-window"))))
+            check(not nodes, "unexpected workspace_preview children")
+            out = f'View::WorkspacePreview {{ ws: {ws_expr}, fallback_icon: {fb_expr}, style: Style::parse({style}).ok() }}'
+        elif kind == "taskbar":
+            out = self.group(nodes, "row", style)
         elif kind == "code_editor":
             key_expr = self.string(props.pop("key", ("lit", "editor")))
             val_expr = self.string(props.pop("content", props.pop("value", ("lit", ""))))
@@ -805,10 +864,14 @@ class Layout:
             for ev in list(props):
                 if ev in ('ondragstart', 'ondragover.prevent', 'ondrop') or ev.startswith('onkeydown.'):
                     self.action(props.pop(ev))
+            on_enter = f"Some({self.action(props.pop('onmouseenter'))})" if "onmouseenter" in props else "None"
+            on_exit = f"Some({self.action(props.pop('onmouseleave'))})" if "onmouseleave" in props else "None"
+            ctx_ev = props.pop("oncontextmenu.prevent", props.pop("oncontextmenu", None))
+            on_ctx = f"Some({self.action(ctx_ev)})" if ctx_ev is not None else "None"
             if kind == "span" and "text" in props and not nodes:
                 stext = props.pop("text")
                 out = f'View::row().style({style}).child(crate::display_text({self.string(stext)}, {style})).build()'
-            elif 'onclick' in props:
+            elif 'onclick' in props and on_enter == "None" and on_exit == "None" and on_ctx == "None":
                 action = self.action(props.pop('onclick'))
                 self.button_content += 1
                 content = self.group(nodes, container, '"w-full"')
@@ -816,6 +879,13 @@ class Layout:
                 out = ('label_button(View::Button { label:String::new(), '
                        + f'onclick:{action}, disabled:false, content:Some(Box::new({content})), '
                        + f'style:Style::parse({style}).ok(), on_right_click:None, keyboard:None' + '})')
+            elif 'onclick' in props or on_enter != "None" or on_exit != "None" or on_ctx != "None":
+                on_click = f"Some({self.action(props.pop('onclick'))})" if "onclick" in props else "None"
+                inner = self.group(nodes, container, style)
+                out = (f'View::MouseArea {{ content: Box::new({inner}), on_enter: {on_enter}, '
+                       f'on_exit: {on_exit}, on_double_click: None, on_click: {on_click}, '
+                       f'on_context_menu: {on_ctx}, on_release: None, on_move: None, '
+                       f'logical_extent: None, style: None }}')
             else:
                 out = self.group(nodes, container, style)
         elif kind in ("input", "textarea"):
@@ -1074,6 +1144,12 @@ class Layout:
             for ev in ("onload", "onerror", "onwheel", "onpan", "ondblclick", "ondragstart", "ondrag", "ondragend"):
                 props.pop(ev, None)
             check(not nodes, "unexpected image_surface children")
+            out = f'View::image_styled({src}, {style})'
+        elif kind in ("image", "img"):
+            src = self.string(props.pop("src", ("lit", "")))
+            for opt in ("alt", "fit", "width", "height", "loading"):
+                props.pop(opt, None)
+            check(not nodes, f"unexpected {kind} children")
             out = f'View::image_styled({src}, {style})'
         elif kind == 'icon':
             icon = self.string(props.pop("name"))
@@ -1395,7 +1471,12 @@ pub struct App {{
 }}
 
 fn store_icon(name: String, size:String, style:&str) -> View<AppMsg> {{
-    View::image_styled(format!("lucide:{{name}}"), &format!("{{style}} w-[{{size}}px] h-[{{size}}px]"))
+    let src = if name.starts_with("iconfile:") || name.starts_with("hicon:") || name.starts_with("lucide:") {{
+        name
+    }} else {{
+        format!("lucide:{{name}}")
+    }};
+    View::image_styled(src, &format!("{{style}} w-[{{size}}px] h-[{{size}}px]"))
 }}
 
 #[allow(dead_code)]
