@@ -203,7 +203,7 @@ mod __native_editor_ops {
         if fn.name in p.messages:
             variables = [f"x{j}" for j in range(n)]
             pattern = "(" + ",".join(variables) + ")" if variables else ""
-            invoke = call(fn, [f"arg(json!({k}))" for k in variables])
+            invoke = call(fn, [f"arg(resolve_ce_msg(json!({k})))" for k in variables])
             routes.append(f"AppMsg::{fn.name}{pattern} => {invoke},")
     lines.append("_ => unreachable!(),\n}\n}")
     support, begin, navigate, commit = route_code(p, call)
@@ -316,6 +316,15 @@ mod __native_editor_ops {
             cargs = [f'arg(V::String(format!("ctx-{cmod}-{cidx}")))', 'arg(V::from(1200))'][:len(cfn.params)]
             ctx_calls.append(call(cfn, cargs) + ";")
         complete += "\nif _initial { " + " ".join(ctx_calls) + " }"
+    lines.append('''fn resolve_ce_msg(v: V) -> V {
+    if let V::String(ref s) = v {
+        if let Some(key) = s.strip_prefix("__aace_ce_key__:") {
+            return V::String(auto_ui_runtime::ui::code_editor::code_editor_text(key).unwrap_or_default());
+        }
+    }
+    v
+}
+''')
     lines.append(f'''
 const DATABASE_KEY: &str = concat!("aace.store.v1.", {quote(p.package["name"])});
 impl App {{

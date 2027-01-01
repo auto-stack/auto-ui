@@ -727,9 +727,9 @@ class Layout:
                     if not fn.params:
                         on_chg = f"Some(AppMsg::{fn.name})"
                     elif len(fn.params) == 1 and fn.params[0][1] in ("str", "Str"):
-                        on_chg = f"Some(AppMsg::{fn.name}(String::new()))"
+                        on_chg = f'Some(AppMsg::{fn.name}(format!("__aace_ce_key__:{{}}", {key_expr})))'
                     elif len(fn.params) == 1:
-                        on_chg = f"Some(AppMsg::{fn.name}(V::String(String::new())))"
+                        on_chg = f'Some(AppMsg::{fn.name}(V::String(format!("__aace_ce_key__:{{}}", {key_expr}))))'
                     else:
                         on_chg = f"Some({self.action(ev)})"
                 else:

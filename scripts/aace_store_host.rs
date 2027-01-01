@@ -908,7 +908,7 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>, d: Option<&V>) -
         10 => V::Bool(Path::new(a?.as_str()?).is_dir()),
         11 => V::from(std::fs::metadata(a?.as_str()?).map(|m| m.len() as i64).unwrap_or(-1)),
         12 => V::Bool(Path::new(a?.as_str()?).exists()),
-        13 => { std::fs::create_dir(a?.as_str()?).ok()?; V::Null }
+        13 => { std::fs::create_dir_all(a?.as_str()?).ok()?; V::Null }
         14 => { std::fs::write(a?.as_str()?, b?.as_str()?).ok()?; V::Null }
         15 => { std::fs::remove_dir(a?.as_str()?).ok()?; V::Null }
         16 => { std::fs::remove_file(a?.as_str()?).ok()?; V::Null }
