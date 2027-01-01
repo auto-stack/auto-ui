@@ -223,7 +223,7 @@ class Program:
                 elif kind == 'use_web':
                     self.web_components.add(key)
                 else:
-                    check(kind == 'use', f"unexpected Store declaration {kind}")
+                    check(kind in ('use', 'design'), f"unexpected Store declaration {kind}")
         self.wire_callbacks()
         self.bind_inputs()
         for _, callback in self.services.items():
@@ -647,6 +647,8 @@ class Program:
         if owner_name in self.store_by_name:
             return self.store_by_name[owner_name]
         candidates = [mod for mod in self.imported_stores(module) if (mod, key) in self.names]
+        if not candidates:
+            candidates = [mod for mod in self.stores if (mod, key) in self.names]
         check(len(candidates) == 1, f"ambiguous or unknown store handler {module}.{owner_name}.{key}: {candidates}")
         return candidates[0]
 
@@ -1165,7 +1167,18 @@ class Lower:
             from aace_store_service import local_call
             try:
                 fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
-                return fn.symbol + "(" + ", ".join(self.value(x) for x in params) + ")"
+                parsed_cache = {}
+                eval_params = []
+                for x in params:
+                    if isinstance(x, tuple) and x and x[0] == "__json_field__":
+                        _, pay_node, fname = x
+                        pid = id(pay_node)
+                        if pid not in parsed_cache:
+                            parsed_cache[pid] = self.temp(api(17, self.value(pay_node)))
+                        eval_params.append(api(4, parsed_cache[pid], self.p.literal(fname)))
+                    else:
+                        eval_params.append(self.value(x))
+                return fn.symbol + "(" + ", ".join(eval_params) + ")"
             except ValueError:
                 if ref[2] == "get_json" and len(node[2]) == 1:
                     return api(81, self.value(node[2][0]))
@@ -1182,12 +1195,26 @@ class Lower:
         key = ref[-1]
         if ref[0] == "member":
             owner = ref[1]
-            if owner == ("id", "store") or (owner[0] == "id" and owner[1] in self.p.store_by_name):
+            if owner in (("id", "store"), ("model", "store")) or (owner[0] == "id" and owner[1] in self.p.store_by_name):
                 module = self.p.resolve_store_call(self.module, owner[1], key)
+            elif owner in (("id", "rand"), ("id", "Rand")) and key == "secure_hex" and len(args) == 1:
+                return api(100, 2, args[0])
+            elif owner in (("id", "rand"), ("id", "Rand")) and key == "last_error" and not args:
+                return api(100, 3)
+            elif owner in (("id", "sqlite"), ("id", "Sqlite")):
+                if key == "open" and len(args) == 1:
+                    return api(101, 0, args[0])
+                if key == "last_error" and not args:
+                    return api(101, 1)
+                if key == "clear_error" and not args:
+                    return api(101, 5)
+                raise ValueError(f"unsupported sqlite.{key}/{len(args)}")
             elif owner == ("id", "Env") and key == "track" and not args:
                 return api(19)
             elif owner in (("id", "Env"), ("id", "env")) and key == "get" and len(args) == 1:
                 return api(76, *args)
+            elif owner in (("id", "Env"), ("id", "env")) and key == "local_data_dir" and not args:
+                return api(100, 4)
             elif owner in (("id", "Env"), ("id", "env")) and key == "set" and len(args) == 2:
                 return api(96, *args)
             elif owner in (("id", "Time"), ("id", "time")) and key == "now_ms" and not args:
@@ -1228,7 +1255,7 @@ class Lower:
                     "session_list": (8, 1), "session_mutate": (9, 3), "is_dir": (10, 1),
                     "file_size": (11, 1), "size": (11, 1), "exists": (12, 1),
                     "create_dir": (13, 1), "mkdir_all": (26, 1),
-                    "write_text": (14, 2), "remove_dir": (15, 1), "remove_dir_all": (27, 1),
+                    "write_text": (14, 2), "write": (14, 2), "remove_dir": (15, 1), "remove_dir_all": (27, 1),
                     "delete": (16, 1), "tree": (19, 2), "read_text": (20, 1),
                     "metadata": (21, 1), "list_dir": (22, 1),
                     "versioned_read": (28, 1), "versioned_write": (29, 4),
@@ -1330,6 +1357,8 @@ class Lower:
                     return api(97, 4, args[0])
                 if key == "is_valid" and len(args) == 1:
                     return api(97, 5, args[0])
+                if key == "type_of" and len(args) == 1:
+                    return api(97, 6, args[0])
                 check(len(args) == 1 and key in ("parse", "stringify", "from_value", "encode"),
                       f"unsupported json.{key}")
                 return api({"parse": 17, "stringify": 18, "from_value": 18, "encode": 18}[key], *args)
@@ -1345,10 +1374,18 @@ class Lower:
                 return api(78 if self.module.startswith("back.") else 79, self.value(owner), args[0])
             elif key == "body" and not args:
                 return api(99, 3, self.value(owner))
+            elif key == "status" and not args:
+                return api(99, 7, self.value(owner))
             elif key == "is_terminal" and not args:
                 return api(99, 6, self.value(owner))
             elif key == "sort" and not args:
                 return api(98, 3, self.value(owner))
+            elif key == "exec" and len(args) == 1:
+                return api(101, 2, self.value(owner), args[0])
+            elif key == "query" and len(args) == 1:
+                return api(101, 3, self.value(owner), args[0])
+            elif key == "last_insert_rowid" and not args:
+                return api(101, 4, self.value(owner))
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0), "to_lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
@@ -1358,7 +1395,8 @@ class Lower:
                              "replace": (62, 2), "remove": (65, 1), "starts_with": (66, 1),
                              "ends_with": (67, 1), "pop": (70, 0), "codepoint_at": (78, 1),
                              "charCodeAt": (78, 1), "char_at": (79, 1), "to_codepoint": (80, 0),
-                             "join": (84, 1), "len_bytes": (93, 0), "byte_len": (93, 0)}[key]
+                             "join": (84, 1), "len_bytes": (93, 0), "byte_len": (93, 0),
+                             "get": (4, 1)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":

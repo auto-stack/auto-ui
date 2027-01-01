@@ -28,7 +28,7 @@ ALLOWED = {
     **{name: {'style', 'selectable'} for name in TEXT},
     'button': {'style', 'onclick', 'variant', 'size'}, 'image': {'style'},
     'progress': {'style'}, 'avatar': {'style'},
-    'input': {'style', 'oninput', 'placeholder', 'type', 'value'},
+    'input': {'style', 'oninput', 'onchange', 'placeholder', 'type', 'value'},
     'textarea': {'style', 'oninput', 'placeholder', 'value'},
     'row': {'style'}, 'col': {'style'},
     'grid': {'style', 'gap', 'cols'}, 'grid-item': set(),
@@ -513,7 +513,7 @@ class Layout(Reader):
 
     def input(self, kind, props, label, style):
         field = props.get('value')
-        action = props.get('oninput')
+        action = props.get('oninput') or props.get('onchange')
         if field is not None:
             ty = self.schema.fields.get(field)
             if ty not in ('String', 'f64'):
@@ -676,8 +676,8 @@ class Layout(Reader):
                 self.take(':')
                 if name == 'style':
                     value = self.style()
-                elif name in ('onclick', 'oninput'):
-                    value = self.action(name == 'oninput')
+                elif name in ('onclick', 'oninput', 'onchange'):
+                    value = self.action(name in ('oninput', 'onchange'))
                 elif name == 'value':
                     if label is not None:
                         raise ValueError('duplicate input value')

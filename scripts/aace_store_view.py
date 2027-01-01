@@ -198,6 +198,12 @@ class Layout:
         ref, args = (node[1], node[2]) if node[0] == 'call' else (node, [])
         check(ref[0] == "model", f"expected a message {node}")
         name = self.p.name(self.module, ref[1])
+        if name not in self.p.messages:
+            cands = [self.p.names[sm, ref[1]] for sm in self.p.stores if (sm, ref[1]) in self.p.names]
+            if len(cands) == 1:
+                fn = cands[0]
+                name = fn.name
+                self.p.messages[name] = [ty for _, ty in fn.params]
         types = self.p.messages[name]
         if input_callback:
             if types == ["str"] and not args:
@@ -424,7 +430,8 @@ class Layout:
             result = self.group(tokens, "col", quote(width))
         else:
             result = self.node(r)
-            check(not r.peek(), f"multiple view roots in {module}")
+            if r.peek():
+                result = self.group(tokens, "col", quote(width))
         self.module, self.scope, self.scope_ref = saved
         return result
 
@@ -467,7 +474,15 @@ class Layout:
                     lines.append(f'{buf}.push_str(" {k}=\\""); svg_escape(&mut {buf}, &({self.string(v)})); {buf}.push(\'"\');')
                 if inner_nodes:
                     lines.append(f'{buf}.push(\'>\');')
-                    lines.append(self.svg_children(Reader(inner_nodes), buf))
+                    ir = Reader(inner_nodes)
+                    if tag in ("text", "tspan", "title") and ir.peek() not in ("for", "if") and (
+                        ir.peek() in (".", "(") or (ir.peek() and ir.peek()[0] in ('"', 'f'))
+                        or ir.peek(1) not in ("(", "{")
+                    ):
+                        expr = self.read(ir)
+                        lines.append(f'svg_escape(&mut {buf}, &({self.string(expr)}));')
+                    else:
+                        lines.append(self.svg_children(ir, buf))
                     lines.append(f'{buf}.push_str("</{tag}>");')
                 else:
                     lines.append(f'{buf}.push_str("/>");')
@@ -936,6 +951,16 @@ class Layout:
                         p0 = "m.target" if fn.params[0][1] in ("str", "Str") else "V::String(m.target)"
                         p1 = "m.anchor" if fn.params[1][1] in ("str", "Str") else "V::String(m.anchor)"
                         on_link = f"Some(auto_ui_runtime::ui::view::LinkCallback::new(|m| AppMsg::{fn.name}({p0}, {p1})))"
+            on_change = "None"
+            ev_chg = props.pop("oninput", None)
+            ev_chg2 = props.pop("onchange", None)
+            ev_chg = ev_chg if ev_chg is not None else ev_chg2
+            if ev_chg is not None:
+                ref = ev_chg[1] if ev_chg[0] == "call" else ev_chg
+                if ref[0] == "model":
+                    mname = self.p.name(self.module, ref[1])
+                    if mname in self.p.messages and not self.p.messages[mname]:
+                        on_change = f"Some(AppMsg::{mname})"
             for opt_k in ("format", "doc_links", "lossless_mode", "doc_uid", "doc_key", "doc_rev",
                           "can_edit", "show_actions", "dark_mode", "placeholder",
                           "on:open-doc-link", "on:rich-patch", "on:rich-fallback",
@@ -946,7 +971,7 @@ class Layout:
                 key_expr = f"auto_ui_runtime::ui::autodown_editor::core::read_view_key(&({key_expr}))"
             out = (f'View::col().style({style}).child(View::AutodownEditor {{ '
                    f'key: {key_expr}, value: {val_expr}, is_final: {is_final}, '
-                   f'on_change: None, on_focus: None, on_link: {on_link}, '
+                   f'on_change: {on_change}, on_focus: None, on_link: {on_link}, '
                    f'placeholder: None, style: None }}).build()')
         elif kind in ('row','col','div','span','container','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
@@ -1007,9 +1032,9 @@ class Layout:
                 password = input_type == ("lit", "password")
                 check(not password or kind == "input", "password requires single-line input")
             placeholder = self.string(props.pop("placeholder", ("lit", "")))
-            target = props.pop("oninput", None)
-            if target is None:
-                target = props.pop("onchange", None)
+            on_in = props.pop("oninput", None)
+            on_ch = props.pop("onchange", None)
+            target = on_in if on_in is not None else on_ch
             field = None
             if binding is not None and (binding[0] == "model" or binding[:2] == ("member", ("model", "store"))):
                 field = self.field(binding)
@@ -1092,6 +1117,8 @@ class Layout:
                         rty = TYPES.get(stypes[idx], "V")
                         bindings.append(f"let {var}: {rty} = serde_json::from_value({self.expr(arg)}).unwrap();")
                         values.append(f"{var}.clone()")
+                if not sargs and len(stypes) == 1:
+                    values.append("_frac as f64")
                 handler = (f'Some(auto_ui_runtime::ui::view::PointerMoveHandler::new({{ '
                            f'{" ".join(bindings)} move |_frac: f32, _| '
                            f'AppMsg::{sname}({", ".join(values)}) }}))')
@@ -1120,6 +1147,31 @@ class Layout:
             props.pop("playsinline", None)
             props.pop("preload", None)
             props.pop("controlRevision", None)
+            props.pop("onaudiotrack", None)
+            vkey = self.string(props.pop("key")) if "key" in props else None
+            def _media_cb(prop_name, variant):
+                ev = props.pop(prop_name, None)
+                if ev is None:
+                    return "None"
+                ref, margs = (ev[1], ev[2]) if ev[0] == "call" else (ev, [])
+                check(ref[0] == "model" and len(margs) <= 1, f"expected media message {ev}")
+                mname = self.p.name(self.module, ref[1])
+                mtypes = self.p.messages.get(mname, [])
+                if not mtypes:
+                    call_expr = f"AppMsg::{mname}"
+                else:
+                    call_expr = f"AppMsg::{mname}(v)"
+                return (
+                    'Some(auto_ui_runtime::ui::view::MediaEventHandler::new(|payload| match payload { '
+                    f'auto_ui_runtime::ui::view::MediaEventPayload::{variant}(v) => {call_expr}, '
+                    '_ => unreachable!() }))'
+                )
+            on_time = _media_cb("ontimeupdate", "Time")
+            on_meta = _media_cb("onloadedmetadata", "Duration")
+            on_play = _media_cb("onplaystatechange", "Playing")
+            on_err = _media_cb("onmediaerror", "Error")
+            on_ended = f"Some({self.action(props.pop('onended'))})" if "onended" in props else "None"
+            on_click_ev = props.pop("onclick", None)
             observed = props.pop("onmediaobserved", None)
             if observed is not None:
                 ref, oargs = (observed[1], observed[2]) if observed[0] == "call" else (observed, [])
@@ -1138,14 +1190,27 @@ class Layout:
                 )
             else:
                 tracking = "None"
-            media_key = f'Some({sess_key}).filter(|s: &String| !s.is_empty())' if sess_key else 'None'
+            mkey_src = sess_key or vkey
+            media_key = f'Some({mkey_src}).filter(|s: &String| !s.is_empty())' if mkey_src else 'None'
             label_expr = title or 'src.clone()'
-            out = ('{ let src = crate::aace_video_src(' + media + '); View::Video { '
-                   f'label:{label_expr}, src, paused:{paused}, position:{position}, '
-                   f'seek_revision:{seek_rev}, tracking:{tracking}, volume:{volume}, '
-                   f'muted:{muted}, rate:{rate}, on_time_update:None, on_loaded_metadata:None, '
-                   f'on_play_state:None, on_ended:None, on_media_error:None, media_key:{media_key}, '
-                   f'style:Style::parse({style}).ok(), controls:{controls} }} }}')
+            video_expr = (
+                '{ let src = crate::aace_video_src(' + media + '); View::Video { '
+                f'label:{label_expr}, src, paused:{paused}, position:{position}, '
+                f'seek_revision:{seek_rev}, tracking:{tracking}, volume:{volume}, '
+                f'muted:{muted}, rate:{rate}, on_time_update:{on_time}, on_loaded_metadata:{on_meta}, '
+                f'on_play_state:{on_play}, on_ended:{on_ended}, on_media_error:{on_err}, media_key:{media_key}, '
+                f'style:Style::parse({style}).ok(), controls:{controls} }} }}'
+            )
+            if on_click_ev is not None:
+                oc = self.action(on_click_ev)
+                out = (
+                    f'View::MouseArea {{ content: Box::new({video_expr}), on_enter: None, '
+                    f'on_exit: None, on_double_click: None, on_click: Some({oc}), '
+                    f'on_context_menu: None, on_release: None, on_move: None, '
+                    f'logical_extent: None, style: Style::parse({style}).ok() }}'
+                )
+            else:
+                out = video_expr
         elif kind == "svg":
             props.pop("key", None)
             self.depth += 1

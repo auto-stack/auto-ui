@@ -124,6 +124,8 @@ class Reader:
 
 
 def is_store(root):
+    if (root / "src/back").is_dir():
+        return True
     front = root / "src/front"
     if front.is_dir():
         for p in front.glob("*.at"):
@@ -164,6 +166,11 @@ def declarations(data):
             r.accept(';')
             yield (dict(name=name, kind='use_web', public=public, start=start,
                         end=r.tokens[r.at - 1].end, result=None), [], [])
+            continue
+        if kind == 'design' and r.peek() == '{':
+            body = r.block()
+            yield (dict(name='design', kind='design', public=public, start=start,
+                        end=r.tokens[r.at - 1].end, result=None), [], body)
             continue
         name = r.name()
         payload = []
@@ -261,6 +268,8 @@ def _module(path, back=False):
         name = item["name"]
         if item["kind"] == 'use_web':
             defs.append(item)
+        elif item["kind"] == 'design':
+            continue
         elif item["kind"] == 'use':
             target = name if name.startswith(("auto.", "std.")) else ('back.' + name if back else name)
             if target in imports:
@@ -483,7 +492,8 @@ def resolve_store(root, entry):
         re.search(rb'(?m)^\s*var\s+[A-Za-z_]\w*\s*=\s*\[\s*\]', Path(m["path"]).read_bytes())
         for m in modules.values()
     )
-    check((len(stores) >= 1 or has_widget_pkg or has_dynamic_list) and entry.stem in modules,
+    has_back = (root / "src/back").is_dir()
+    check((len(stores) >= 1 or has_widget_pkg or has_dynamic_list or has_back) and entry.stem in modules,
           "expected at least one Store or widget package and one root")
     theme_names = []
     checked_mods = set()
@@ -494,7 +504,8 @@ def resolve_store(root, entry):
             checked_mods.add(key)
             for target, names in module["imports"].items():
                 if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file',
-                              'auto.image', 'auto.path', 'auto.process', 'auto.env', 'std.env'):
+                              'auto.image', 'auto.path', 'auto.process', 'auto.env', 'std.env',
+                              'auto.rand', 'auto.sqlite'):
                     continue
                 if target == 'themes.themes':
                     theme_names.extend(names)

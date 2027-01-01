@@ -777,6 +777,50 @@ fn transfer_registry() -> &'static std::sync::Mutex<std::collections::HashMap<u6
     REG.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+fn sqlite_registry() -> &'static std::sync::Mutex<(u64, std::collections::HashMap<u64, auto_native_std::sqlite::SqliteDb>)> {
+    static REG: std::sync::OnceLock<std::sync::Mutex<(u64, std::collections::HashMap<u64, auto_native_std::sqlite::SqliteDb>)>> = std::sync::OnceLock::new();
+    REG.get_or_init(|| std::sync::Mutex::new((1, std::collections::HashMap::new())))
+}
+
+fn sqlite_op(sub: i32, a: Option<&V>, b: Option<&V>) -> Option<V> {
+    match sub {
+        0 => {
+            let path = a?.as_str()?;
+            let db = auto_native_std::sqlite::open(path);
+            let mut guard = sqlite_registry().lock().unwrap_or_else(|e| e.into_inner());
+            let id = guard.0;
+            guard.0 = guard.0.wrapping_add(1).max(1);
+            guard.1.insert(id, db);
+            Some(json!({"__sqlite_id": id}))
+        }
+        1 => Some(V::String(auto_native_std::sqlite::last_error())),
+        2 => {
+            let id = a?.get("__sqlite_id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let sql = b?.as_str()?;
+            let db = sqlite_registry().lock().unwrap_or_else(|e| e.into_inner()).1.get(&id).cloned();
+            let n = db.map(|d| d.exec(sql)).unwrap_or(-1);
+            Some(V::from(n))
+        }
+        3 => {
+            let id = a?.get("__sqlite_id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let sql = b?.as_str()?;
+            let db = sqlite_registry().lock().unwrap_or_else(|e| e.into_inner()).1.get(&id).cloned();
+            let rows = db.map(|d| d.query(sql)).unwrap_or_default();
+            Some(V::Array(rows.into_iter().map(|r| V::Array(r.into_iter().map(V::String).collect())).collect()))
+        }
+        4 => {
+            let id = a?.get("__sqlite_id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let db = sqlite_registry().lock().unwrap_or_else(|e| e.into_inner()).1.get(&id).cloned();
+            Some(V::from(db.map(|d| d.last_insert_rowid()).unwrap_or(0)))
+        }
+        5 => {
+            auto_native_std::sqlite::clear_error();
+            Some(V::Null)
+        }
+        _ => None,
+    }
+}
+
 fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
     use std::sync::atomic::Ordering;
     match sub {
@@ -816,6 +860,7 @@ fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
                 .get(&id).map(|tr| tr.is_terminal()).unwrap_or(true);
             Some(V::Bool(done))
         }
+        7 => Some(V::from(a?.get("status").and_then(integer).unwrap_or(0))),
         _ => None,
     }
 }
@@ -1385,6 +1430,14 @@ impl Arena {
                 3 => V::String(self.get(y)?.as_str().unwrap_or("").to_owned()),
                 4 => V::from(self.get(y)?.as_i64().unwrap_or(0)),
                 5 => V::Bool(self.get(y)?.as_str().is_some_and(|s| serde_json::from_str::<V>(s).is_ok())),
+                6 => V::String(match self.get(y)? {
+                    V::Null => "null",
+                    V::Bool(_) => "bool",
+                    V::Number(_) => "number",
+                    V::String(_) => "string",
+                    V::Array(_) => "array",
+                    V::Object(_) => "object",
+                }.to_owned()),
                 _ => return None,
             },
             98 => match x {
@@ -1415,8 +1468,21 @@ impl Arena {
                     V::Bool(true)
                 }
                 1 => V::String(clipboard_get()),
+                2 => V::String(auto_native_std::rand::secure_hex(i64::from(integer(self.get(y)?)?))),
+                3 => V::String(auto_native_std::rand::last_error()),
+                4 => V::String(
+                    std::env::var("XDG_DATA_HOME")
+                        .or_else(|_| std::env::var("LOCALAPPDATA"))
+                        .or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.local/share")))
+                        .unwrap_or_else(|_| "/tmp".to_owned()),
+                ),
                 _ => return None,
             },
+            101 => {
+                let a = if y != 0 { self.get(y) } else { None };
+                let b = if z != 0 { self.get(z) } else { None };
+                sqlite_op(x, a, b)?
+            }
             _ => return None,
         };
         Some(self.put(value))
