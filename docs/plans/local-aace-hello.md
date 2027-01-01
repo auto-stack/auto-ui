@@ -320,5 +320,20 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
 - **正式 CLI 集成 `auto-ui-tool aace-desktop`**（`e87862cb`）：在 `crates/auto-ui-tools/src/aace_desktop.rs` 新增 `check` / `build` / `run` 子命令并接入 `auto-ui-tool` 主入口（不改变任何既有 RACE 默认行为），内置 `auto_host_runtime::aace_cli::validate_sdk_manifest` 离线 SDK 校验、零回退硬拦截（`--backend aac|aa2r` 传 `--vm-src` 直接报 `aace.desktop/zero-fallback` 退出码 2）、`build.json` 后端身份与二进制 SHA-256 校验及 `--reuse` 复用执行。4/4 Rust 单元测试通过，并端到端通过正式 CLI 完成 `002-counter` 三路（AAV/AAC/AA2R）构建与 `--self-check`、`AutoCalc` 三路构建以及 `auto-jade` AAC/AA2R `--reuse --self-check` 验收。
 - **全量回归**：`auto-ui` `test_aace_app_package` + `test_aace_store_package` + `test_aace_ui_package` 共 53 项（含 `auto-edit`/`auto-calendar`/`auto-jade` 三产品仓回归）、`test_aace_store` 8 项、`auto-ui-tools` `aace_desktop` 4 项全通过；零符号链接，`examples/`、`packages/` 与各产品仓源码零改动。
 
+### 2027-01-01 · Spark Linux ARM64 试点（r15：Jade 草稿崩溃恢复 + Calendar 只读异步挂起 + AutoOS 桌面壳五面三路实窗）
+
+在不修改 `auto-jade`、`auto-calendar`、`auto-os`、`examples/`、`packages/` 与 Cranelift 后端的前提下，完成三项高风险产品桌面能力在 AAV / AAC Release / AA2R Release 三路的实机闭环（仅本地提交未推送）：
+
+- **AutoJade 0.6.2 草稿崩溃恢复与 35 路径矩阵**（`cdce8d5d`，`scripts/test_aace_jade_draft_recovery.py`）：
+  - 实测修复两个隐藏缺陷：① `View::CodeEditor` `oninput` 此前发射空串，改为 `__aace_ce_key__:<key>` 哨兵并在 `App::handle` 中读取 `code_editor_text(key)`；② `aace_store_host.rs` 的 `fs.create_dir`（sub 13）此前用非递归 `std::fs::create_dir` 导致 `<data>/drafts/x1` 多级创建失败，修正为与 `auto_native_std::fs::create_dir` 一致的 `std::fs::create_dir_all`。
+  - AAV / AAC Release / AA2R Release 三路全部通过 **35 组路径谓词**（`4 workspace + 7 external + 24 rejected`）与**独立进程 exit-86 崩溃恢复**：`AUTO_OPEN_PATH` 单文件模式写入 `drafts/x1/x0001/c00001.{body,orig,meta}`（`src_kind=external`，`state="saved"`，`note="草稿已保护"`），硬退出 `86`，确认原文逐字节未变且原文件目录无 `.auto-jade/` 泄漏，新进程 `RecoverOpen` → `RecoverCopy` 恢复为独立脏副本（46 字节 UTF-8）。
+- **AutoCalendar 0.5.2 只读异步 HTTP 挂起**（`67d4cb1c`，`scripts/test_aace_calendar_async.py`）：
+  - 在 `aace_store_compile.py` 与 `aace_store_view.py` 新增可选只读异步工作队列（`async_reads`，零改动未启用应用），首入拦截声明的只读服务（`RunSearch`→`events_search`、`ExportIcs`→`export_ics`）并干净回滚 `Arena`，将 owned `(model, db, args)` 投递至每根独立 FIFO 工作线程执行本路真实编译函数（AAV 跑 `vm::run_abc`，AAC/AA2R 跑原生编译函数，零回退 AAV），挂起期间 `tick_interval_ms()` 返回 `Some(8)`、`tick_msg()` 返回 `Some(AppMsg::__AsyncPoll)`，完成后重入校验票据/修订并自动停表。
+  - AAV / AAC Release / AA2R Release 三路 6/6 全通：合同探针验证挂起回滚、非阻塞 `view()` 渲染、FIFO 排队（`ExportIcs` + `SetSearchQuery("异步 🗓")` + `RunSearch` 顺序提交 `revision + 3`）、独立根隔离、空查询 `RunSearch` 同步快返与 `drop` 丢弃；并在 Xorg `DISPLAY=:1` 通过真实 Iced 事件循环 `--iced-probe` 自动订阅投递与空闲停表。
+- **AutoOS 桌面壳五面三路编译与实窗对拍**（`e01dda00`，`scripts/test_aace_autoos_shell.py`）：
+  - 在 `aace_app_package.py` 新增独立 `.at` 组件解析（无需 `pac.at`），在 `aace_store_view.py` 补齐 `View::Popover`（组件/坐标双锚 + 动态 `placement` + `if` 首子锚）、`spacer`、`taskbar`、`window_thumbnail`、`workspace_preview`、`image`/`img`、容器 `onmouseenter`/`onmouseleave`/`oncontextmenu` 与条件动态样式生命周期修复。
+  - 原源码零修改通过最新 4 边任务栏 `auto-os/shell/`（`0f39586`）全部 5 面（`shell.at` / `desktop.at` / `dashboard.at` / `notification_center.at` / `switcher.at`）在 AAV / AAC Release / AA2R Release 三路 15/15 独立构建、投影注入与 `__desktop_cmd` 命令总线验证（`shell` 7 命令 + 4 边视图、`desktop` 4 命令、`dashboard`、`notification_center`、`switcher`）。
+  - Xorg `DISPLAY=:1` 实窗验证 `shell`（AAV `270 ms` / AAC `243 ms` / AA2R `243 ms`，实时 MCP 点击启动器与虚拟桌面钮触发 `summon\tlauncher` 与 `workspace_open="1"` + `chrome_open`）与 `desktop`（AAV `245 ms` / AAC `243 ms` / AA2R `243 ms`），**三路 AURA 树（`shell` 3596 B / `desktop` 2241 B）与 PNG 截图（`shell` 89692 B `sha256=143e7ab4...` / `desktop` 87426 B `sha256=e8d87adf...`）逐字节 100% 一致**。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。
