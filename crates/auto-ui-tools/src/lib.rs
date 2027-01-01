@@ -24,6 +24,7 @@
 
 pub mod resources;
 pub mod a2r_linux_pkg;
+pub mod aace_desktop;
 pub mod theme_package;
 pub mod validate;
 

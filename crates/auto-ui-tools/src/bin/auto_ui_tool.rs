@@ -30,7 +30,8 @@ fn main() {
                         auto-ui-tool run-vm [entry]   run VM/Wayland/MCP app directly\n\
                         auto-ui-tool gen-vue [dir]    generate Vue frontend for project\n\
                         auto-ui-tool serve-back <api.at> [port]  serve HTTP backend proxy\n\
-                        auto-ui-tool rqhost [--pipe <name>]  run standalone rqhost compositor daemon",
+                        auto-ui-tool rqhost [--pipe <name>]  run standalone rqhost compositor daemon\n\
+                        auto-ui-tool aace-desktop <check|build|run> <source> --backend <aav|aac|aa2r>",
                 auto_ui_tools::TOOL_NAME,
                 env!("CARGO_PKG_VERSION")
             );
@@ -190,6 +191,9 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+        }
+        [cmd, rest @ ..] if cmd == "aace-desktop" => {
+            std::process::exit(auto_ui_tools::aace_desktop::run_cli(rest));
         }
         _ => {
             eprintln!("unknown arguments: {args:?} (see --help)");
