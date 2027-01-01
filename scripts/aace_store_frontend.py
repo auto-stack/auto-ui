@@ -65,14 +65,129 @@ def canonical(data):
     # shorthands ($event.target.value, , $0) into canonical AGE syntax.
     def _escape_str(m):
         raw = m.group(0)
-        if b"\n" not in raw and b"\r" not in raw:
+        if raw.startswith(b"/") or (b"\n" not in raw and b"\r" not in raw):
             return raw
         metadata.append(dict(kind="multiline-str", offset=m.start()))
         return raw.replace(b"\r\n", b"\\n").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
 
-    data = re.sub(rb'f?"(?:\\.|[^"\\])*"', _escape_str, data, flags=re.S)
+    data = re.sub(rb'//[^\n]*|/\*.*?\*/|f?"(?:\\.|[^"\\])*"', _escape_str, data, flags=re.S)
+    # Project `is <expr> { <pat> -> { ... } else -> { ... } }` blocks into
+    # equivalent if/else chains so AGE still checks every branch body.
+    def _project_is_blocks(buf):
+        out = bytearray()
+        pos = 0
+        count = 0
+        pat = re.compile(rb'(?m)^([ \t]*)is\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\{')
+        while True:
+            m = pat.search(buf, pos)
+            if not m:
+                out.extend(buf[pos:])
+                return bytes(out), count
+            indent = m.group(1)
+            subj = m.group(2)
+            # Find matching closing brace (strings are single-line after _escape_str)
+            i = m.end()
+            depth = 1
+            in_str = False
+            while i < len(buf) and depth > 0:
+                b = buf[i]
+                if in_str:
+                    if b == 92:  # backslash
+                        i += 2
+                        continue
+                    if b == 34:  # quote
+                        in_str = False
+                else:
+                    if b == 34:
+                        in_str = True
+                    elif b == 47 and i + 1 < len(buf) and buf[i + 1] == 47:
+                        nl = buf.find(b'\n', i)
+                        i = len(buf) if nl < 0 else nl + 1
+                        continue
+                    elif b == 123:  # '{'
+                        depth += 1
+                    elif b == 125:  # '}'
+                        depth -= 1
+                i += 1
+            if depth != 0:
+                out.extend(buf[pos:m.end()])
+                pos = m.end()
+                continue
+            inner = buf[m.end():i - 1]
+            arms = []
+            j = 0
+            ok = True
+            while j < len(inner):
+                while j < len(inner) and inner[j] in b' \t\r\n':
+                    j += 1
+                if j >= len(inner):
+                    break
+                if inner[j:j + 2] == b'//':
+                    nl = inner.find(b'\n', j)
+                    j = len(inner) if nl < 0 else nl + 1
+                    continue
+                arrow = inner.find(b'->', j)
+                if arrow < 0:
+                    ok = False
+                    break
+                lhs = inner[j:arrow].strip()
+                k = arrow + 2
+                while k < len(inner) and inner[k] in b' \t\r\n':
+                    k += 1
+                if k >= len(inner) or inner[k] != 123:
+                    ok = False
+                    break
+                bstart = k
+                k += 1
+                bdepth = 1
+                in_s = False
+                while k < len(inner) and bdepth > 0:
+                    c = inner[k]
+                    if in_s:
+                        if c == 92:
+                            k += 2
+                            continue
+                        if c == 34:
+                            in_s = False
+                    else:
+                        if c == 34:
+                            in_s = True
+                        elif c == 123:
+                            bdepth += 1
+                        elif c == 125:
+                            bdepth -= 1
+                    k += 1
+                if bdepth != 0:
+                    ok = False
+                    break
+                arms.append((lhs, inner[bstart:k]))
+                j = k
+            if not ok or not arms:
+                out.extend(buf[pos:m.end()])
+                pos = m.end()
+                continue
+            rebuilt = []
+            for idx, (lhs, body_b) in enumerate(arms):
+                if lhs in (b'else', b'_'):
+                    rebuilt.append((b'else ' if idx else b'if true ') + body_b)
+                else:
+                    kw = b'if ' if idx == 0 else b'else if '
+                    rebuilt.append(kw + subj + b' == ' + lhs + b' ' + body_b)
+            out.extend(buf[pos:m.start()])
+            out.extend(indent + b' '.join(rebuilt))
+            pos = i
+            count += 1
+
+    data, is_count = _project_is_blocks(data)
+    if is_count:
+        metadata.append(dict(kind='is-match', count=is_count))
+
     for pattern, repl, kind in (
         (rb'(?m)^[ \t]*use\.web\s+component\s+[A-Za-z_]\w*\s+from\s+"[^"\r\n]*"[ \t]*$', b'', 'use-web-component'),
+        (rb'(?m)^([ \t]*(?:pub\s+)?fn\s+[A-Za-z_]\w*\s*\([^)\r\n]*\)[^;{\r\n]*);[ \t]*$', rb'\1 {}', 'extern-sidecar-fn'),
+        (rb'(?m)^([ \t]*)return[ \t]*$', rb'\1return 0', 'bare-return'),
+        (rb'(?m)^([ \t]*)(?:\.?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\[[^\]\r\n]+\]\.[A-Za-z_]\w*[ \t]*=[ \t]*(.+)$', rb'\1_idx_field = \2', 'index-field-assign'),
+        (rb',([ \t]*\r?\n[ \t]*\))', rb'\1', 'trailing-call-comma'),
         (rb'\bList<[^>\r\n]+>\.new\s*\(', b'(', 'list-generic-new'),
         (rb'\bList<([^>\r\n]+)>', rb'[]\1', 'list-generic-type'),
         (rb'\$event(?:\.[A-Za-z_][A-Za-z0-9_]*)+', b'$event', 'event-prop-access'),

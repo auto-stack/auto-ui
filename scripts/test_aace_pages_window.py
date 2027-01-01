@@ -948,6 +948,84 @@ def prod_calendar_reopened(ui):
     ui.capture("restored", "2026年6月", "Spark 评审会")
 
 
+class ProdJadeWindow(FileManagerWindow):
+    tick = "__TickAll"
+    background = ("__TickAll", "Tick", "DraftTick", "IndexTick", "PulseTick", "SessionTick", "WatchTick")
+    workspace_dir = None
+    data_dir = None
+
+    def extra_env(self):
+        ws = self.workspace_dir or (self.out / "vault")
+        data = self.data_dir or (self.out / "jade_data")
+        ws.mkdir(parents=True, exist_ok=True)
+        data.mkdir(parents=True, exist_ok=True)
+        if not (ws / "welcome.ad").exists():
+            (ws / "welcome.ad").write_text(
+                "# Welcome to Jade\n\n## Overview\n\nLink to [[guide]].\n",
+                encoding="utf-8",
+            )
+            (ws / "guide.md").write_text(
+                "# User Guide\n\n## Getting Started\n\nAACE native desktop check.\n",
+                encoding="utf-8",
+            )
+        return {
+            "AUTO_JADE_WORKSPACE": str(ws),
+            "AUTO_PROJECT_DIR": str(ws),
+            "AUTO_JADE_DATA_DIR": str(data),
+            "XDG_DATA_HOME": str(data),
+            "APPDATA": str(data),
+        }
+
+
+def _wait_jade_rendered(ui):
+    for _ in range(60):
+        try:
+            if "welcome.ad" in ui.snapshot():
+                return
+        except Exception:
+            pass
+        time.sleep(0.05)
+
+
+def prod_jade(ui):
+    ui.verify("Init", dark_mode=True, editor_store_tab_count=0)
+    _wait_jade_rendered(ui)
+    names = sorted(n["id"] for n in ui.last["ft_nodes"])
+    check(names == ["guide.md", "welcome.ad"], f"unexpected initial vault files: {names!r}")
+    ui.capture("initial", "welcome.ad", "guide.md", "新建")
+    # Open both vault notes (exercises fs.versioned_read + tabs + recents).
+    press(ui, r"^welcome\.ad$", "OpenFile", "welcome.ad",
+          editor_store_tab_count=1, editor_store_active_path="welcome.ad")
+    check("Welcome to Jade" in ui.last["editor_store_active_body"],
+          "welcome.ad body did not load via versioned_read")
+    press(ui, r"^guide\.md$", "OpenFile", "guide.md",
+          editor_store_tab_count=2, editor_store_active_path="guide.md")
+    # Extract outline via autodown-core source map and switch to native autodown preview.
+    ui.button("大纲", "ActOutline", editor_store_outline_open=True)
+    headings = [(h.get("level"), h.get("text")) for h in ui.last.get("outline_raw_headings", [])]
+    check(headings == [(1, "User Guide"), (2, "Getting Started")],
+          f"unexpected outline headings: {headings!r}")
+    ui.button("只读预览 (Ctrl+E)", "ActModePreview", editor_store_preview=True)
+    # Create daily note on disk (exercises rust_sidecar jade_windows::jade_versioned_write).
+    ui.button("今日笔记", "ActDaily", editor_store_tab_count=3)
+    daily_path = ui.last["editor_store_active_path"]
+    check(daily_path.endswith(".ad") and (ui.out / "vault" / daily_path).is_file(),
+          f"daily note not written via jade_windows sidecar: {daily_path!r}")
+    ui.button("分屏", "ActSplitToggle", split_open=True)
+    ui.capture("workspace", "welcome.ad", "guide.md")
+
+
+def prod_jade_reopened(ui):
+    ui.verify("Init", dark_mode=True)
+    _wait_jade_rendered(ui)
+    names = sorted(n["id"] for n in ui.last["ft_nodes"])
+    check(len(names) == 3 and "guide.md" in names and "welcome.ad" in names,
+          f"daily note missing after restart: {names!r}")
+    check("welcome.ad" in ui.last["recent_paths"],
+          f"recents did not persist across restart: {ui.last['recent_paths']!r}")
+    ui.capture("restored", "welcome.ad", "guide.md")
+
+
 def photo_gallery(ui):
     ui.verify("Init", mode="grid")
     st = ui.wait_state(
@@ -1378,19 +1456,20 @@ RESTORE = {"017": chat_reopened, "018": reader_reopened, "019": video_reopened,
            "023": realworld_reopened, "025": sys_monitor_reopened, "027": file_manager_reopened,
            "028": launcher_reopened, "029": photo_gallery_reopened, "030": video_player_missing_root,
            "031-paint": paint_reopened, "041": auto_edit_reopened, "prod-edit": prod_edit_reopened,
-           "prod-calendar": prod_calendar_reopened}
+           "prod-calendar": prod_calendar_reopened, "prod-jade": prod_jade_reopened}
 
 DEMOS = {"016": calendar, "017": chat, "018": reader, "019": video, "020": music, "021": blog,
          "022": kanban, "023": realworld, "024": charts, "025": sys_monitor, "026": database,
          "027": file_manager, "028": launcher, "029": photo_gallery, "030": video_player,
          "031-image-viewer": image_viewer, "031-paint": paint, "038": minesweeper,
-         "041": auto_edit, "prod-edit": prod_edit, "prod-calendar": prod_calendar}
+         "041": auto_edit, "prod-edit": prod_edit, "prod-calendar": prod_calendar,
+         "prod-jade": prod_jade}
 WINDOWS = {"016": CalendarWindow, "017": ChatWindow, "019": VideoWindow, "020": MusicWindow,
            "024": ChartsWindow, "025": SysMonitorWindow, "026": DatabaseWindow,
            "027": FileManagerWindow, "028": LauncherWindow, "029": PhotoGalleryWindow,
            "030": VideoPlayerWindow, "031-image-viewer": ImageViewerWindow, "031-paint": PaintWindow,
            "038": MinesweeperWindow, "041": AutoEditWindow, "prod-edit": ProdEditWindow,
-           "prod-calendar": ProdCalendarWindow}
+           "prod-calendar": ProdCalendarWindow, "prod-jade": ProdJadeWindow}
 
 
 def main():
@@ -1403,7 +1482,7 @@ def main():
     out = args.out.resolve()
     digest = sha256(exe.read_bytes()).hexdigest()
     window = WINDOWS.get(args.demo, DemoWindow)
-    budget = 40 if args.demo == "prod-calendar" else 8
+    budget = 40 if args.demo == "prod-calendar" else (20 if args.demo == "prod-jade" else 8)
     report = window(exe, out, budget).run(DEMOS[args.demo])
     if report["passed"] and args.demo in RESTORE:
         second = window(exe, out / "reopened", budget)
@@ -1417,6 +1496,10 @@ def main():
         elif args.demo == "prod-calendar":
             second.data_dir = out / "cal_data"
             check((out / "cal_data" / "store").is_dir(), "no saved auto-calendar store")
+        elif args.demo == "prod-jade":
+            second.workspace_dir = out / "vault"
+            second.data_dir = out / "jade_data"
+            check((out / "vault" / ".auto-jade" / "recents.txt").is_file(), "no saved auto-jade recents")
         else:
             check(second.profile.is_file(), "no saved profile")
             if args.demo == "029":

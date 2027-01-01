@@ -44,12 +44,12 @@ def _desktop_code(package, *, video=False):
     return code
 
 
-def _project(folder, package, target, obj, release, *, video=False):
+def _project(folder, package, target, obj, release, *, video=False, autodown=False):
     """Share the existing offline runtime dependencies and theme compiler."""
     name = "aace-app-" + sha256(str(folder).encode()).hexdigest()[:16]
     host = aace_link.UI.parent / "auto-lang/crates/auto-host-runtime"
     native_std = aace_link.UI.parent / "auto-lang/crates/auto-native-std"
-    manifest = aace_link.manifest(name, retained_grid=True, video=video) + f'''
+    manifest = aace_link.manifest(name, retained_grid=True, video=video, autodown=autodown) + f'''
 [dependencies.auto-host-runtime]
 path = {quote(host.as_posix())}
 
@@ -94,7 +94,11 @@ version = "3"
     (folder / "Cargo.toml").write_text(manifest, encoding="utf-8")
     shutil.copyfile(aace_link.UI / "Cargo.lock", folder / "Cargo.lock")
     shutil.copyfile(aace_link.TEMPLATES / "palette.rs", folder / "src/palette.rs")
-    (folder / "src/main.rs").write_bytes(_desktop_code(package, video=video))
+    sidecar_mods = b""
+    for sc_name, sc_info in sorted(package.get("rust_sidecars", {}).items()):
+        shutil.copyfile(Path(sc_info["path"]), folder / "src" / f"{sc_name}.rs")
+        sidecar_mods += f"\nmod {sc_name};\n".encode("utf-8")
+    (folder / "src/main.rs").write_bytes(_desktop_code(package, video=video) + sidecar_mods)
     aace_link._palettes(folder, Path(package["themes"]["path"]), target, release)
     return aace_link._build(folder, name, target, release, folder, "build-")
 
@@ -134,7 +138,9 @@ pub const WINDOW: &str = {quote(desktop.get("window", ""))};
     (src / "app.rs").write_bytes((runtime_rs + "\n" + app).encode("utf-8"))
     _write_json(out / "view.json", inventory)
     exe = _project(folder, package, target.resolve(), obj, release,
-                   video=bool(inventory["controls"].get("video")))
+                   video=bool(inventory["controls"].get("video")),
+                   autodown=bool(inventory["controls"].get("autodown")
+                                 or inventory["controls"].get("autodown_editor")))
     if package["package_sha256"] != resolve_app(project)["package_sha256"]:
         raise ValueError("desktop inputs changed during build")
     result = out / "bin" / (name + exe.suffix)

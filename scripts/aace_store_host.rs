@@ -687,6 +687,24 @@ fn code_editor_op(sub: i32, args: &[Option<&V>]) -> Option<V> {
         43 => Some(V::String(code_editor_ape_lsp_navigate(s(0)?, s(1)?, s(2)?, n(3)?.max(0) as usize, n(4)?.max(0) as usize))),
         44 => Some(V::String(code_editor_ape_lsp_format(s(0)?, s(1)?, n(2)?.max(0) as u32, b(3)?))),
         45 => Some(V::String(code_editor_ape_doc_event(s(0)?, s(1)?, s(2)?))),
+        46 => Some(__native_editor_ops::parse_json(s(0)?)),
+        47 => Some(V::Bool(__native_editor_ops::focus(s(0)?))),
+        48 => Some(V::String(__native_editor_ops::get_selection(s(0)?))),
+        49 => Some(V::String(__native_editor_ops::view_snapshot(s(0)?))),
+        50 => Some(V::String(__native_editor_ops::view_restore(s(0)?, s(1)?, i64::from(n(2)?)))),
+        51 => Some(V::Bool(__native_editor_ops::reveal_range(s(0)?, i64::from(n(1)?), i64::from(n(2)?), b(3)?))),
+        52 => Some(V::Bool(__native_editor_ops::set_find_highlights(s(0)?, s(1)?, i64::from(n(2)?)))),
+        53 => Some(V::Bool(__native_editor_ops::replace_batch(s(0)?, s(1)?))),
+        54 => Some(V::Bool(__native_editor_ops::replace_range(s(0)?, i64::from(n(1)?), i64::from(n(2)?), s(3)?))),
+        55 => Some(V::String(__native_editor_ops::extract_outline(s(0)?, s(1)?, i64::from(n(2)?)))),
+        56 => Some(V::String(__native_editor_ops::resolve_anchor(s(0)?, s(1)?, i64::from(n(2)?), s(3)?))),
+        57 => Some(V::Bool(__native_editor_ops::schedule_anchor_reveal(
+            i64::from(n(0)?), s(1)?, s(2)?, i64::from(n(3)?), s(4)?, s(5)?,
+            i64::from(n(6)?), i64::from(n(7)?), i64::from(n(8)?), i64::from(n(9)?), s(10)?,
+        ))),
+        58 => Some(V::Bool(__native_editor_ops::cancel_anchor_reveal())),
+        59 => Some(V::Bool(__native_editor_ops::read_mode_copy())),
+        60 => Some(V::Bool(__native_editor_ops::read_mode_select_all())),
         _ => None,
     }
 }
@@ -754,6 +772,11 @@ fn http_status_cell() -> &'static std::sync::atomic::AtomicI32 {
     &ST
 }
 
+fn transfer_registry() -> &'static std::sync::Mutex<std::collections::HashMap<u64, auto_native_std::http::transfer::FileTransfer>> {
+    static REG: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, auto_native_std::http::transfer::FileTransfer>>> = std::sync::OnceLock::new();
+    REG.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
     use std::sync::atomic::Ordering;
     match sub {
@@ -773,6 +796,26 @@ fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
             Some(V::String(body))
         }
         3 => Some(V::String(a?.get("body").and_then(|v| v.as_str()).unwrap_or("").to_owned())),
+        4 => {
+            let url = a?.as_str()?;
+            let req_body = b?.as_str()?;
+            Some(V::String(auto_host_runtime::native_std::http::post_json(url, req_body)))
+        }
+        5 => {
+            let url = a?.as_str()?;
+            let dest = b?.as_str()?;
+            let opts = c?.as_str()?;
+            let tr = auto_native_std::http::transfer::transfer_download(url, dest, opts);
+            let id = tr.id();
+            transfer_registry().lock().unwrap_or_else(|e| e.into_inner()).insert(id, tr);
+            Some(json!({"__transfer_id": id}))
+        }
+        6 => {
+            let id = a?.get("__transfer_id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let done = transfer_registry().lock().unwrap_or_else(|e| e.into_inner())
+                .get(&id).map(|tr| tr.is_terminal()).unwrap_or(true);
+            Some(V::Bool(done))
+        }
         _ => None,
     }
 }
@@ -793,7 +836,7 @@ fn diff_op(sub: i32, args: &[Option<&V>]) -> Option<V> {
     }))
 }
 
-fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
+fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>, d: Option<&V>) -> Option<V> {
     use std::path::Path;
     Some(match sub {
         0 => {
@@ -898,6 +941,17 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
         24 => V::Array(auto_host_runtime::native_std::fs::read_bytes_list(a?.as_str()?)),
         25 => V::from(auto_host_runtime::native_std::fs::write_bytes_json(a?.as_str()?, b?)),
         26 => { let _ = std::fs::create_dir_all(a?.as_str()?); V::Null }
+        27 => { std::fs::remove_dir_all(a?.as_str()?).ok()?; V::Null }
+        28 => V::String(auto_host_runtime::native_std::fs::versioned_read(a?.as_str()?)),
+        29 => V::String(auto_host_runtime::native_std::fs::versioned_write(
+            a?.as_str()?, b?.as_str()?, c?.as_str()?, d?.as_str()?,
+        )),
+        30 => V::String(auto_native_std::fs::read_file_b64(a?.as_str()?)),
+        31 => V::String(auto_native_std::fs::b64_inspect(a?.as_str()?)),
+        32 => V::String(auto_native_std::fs::file_identity(a?.as_str()?)),
+        33 => V::String(auto_native_std::hash::file_sha256(a?.as_str()?)),
+        34 => V::String(auto_native_std::fs::write_b64_exclusive(a?.as_str()?, b?.as_str()?)),
+        35 => { std::fs::copy(a?.as_str()?, b?.as_str()?).ok()?; V::Null }
         _ => return None,
     })
 }
@@ -1189,7 +1243,8 @@ impl Arena {
                 let a = if y != 0 { self.get(y) } else { None };
                 let b = if z != 0 { self.get(z) } else { None };
                 let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
-                fs_op(x, a, b, c)?
+                let d = if self.more[1] != 0 { self.get(self.more[1]) } else { None };
+                fs_op(x, a, b, c, d)?
             }
             78 => {
                 let s = self.get(x)?.as_str()?;
@@ -1233,7 +1288,11 @@ impl Arena {
                 let joined = arr.iter().map(text).collect::<Vec<_>>().join(sep);
                 V::String(joined)
             }
-            85 => V::String(std::env::var("AUTO_DIALOG_OPEN_RESULT").unwrap_or_default()),
+            85 => V::String(std::env::var(if y == 1 {
+                "AUTO_DIALOG_SAVE_RESULT"
+            } else {
+                "AUTO_DIALOG_OPEN_RESULT"
+            }).unwrap_or_default()),
             86 => {
                 let p = self.get(x)?.as_str()?;
                 let base = std::path::Path::new(p)
@@ -1256,6 +1315,11 @@ impl Arena {
                     if self.more[1] != 0 { self.get(self.more[1]) } else { None },
                     if self.more[2] != 0 { self.get(self.more[2]) } else { None },
                     if self.more[3] != 0 { self.get(self.more[3]) } else { None },
+                    if self.more[4] != 0 { self.get(self.more[4]) } else { None },
+                    if self.more[5] != 0 { self.get(self.more[5]) } else { None },
+                    if self.more[6] != 0 { self.get(self.more[6]) } else { None },
+                    if self.more[7] != 0 { self.get(self.more[7]) } else { None },
+                    if self.more[8] != 0 { self.get(self.more[8]) } else { None },
                 ];
                 code_editor_op(x, &args)?
             }
@@ -1323,7 +1387,22 @@ impl Arena {
                 5 => V::Bool(self.get(y)?.as_str().is_some_and(|s| serde_json::from_str::<V>(s).is_ok())),
                 _ => return None,
             },
-            98 => V::String(local_clock_json_value()),
+            98 => match x {
+                0 => V::String(local_clock_json_value()),
+                1 => V::from(auto_native_std::time::now_sec()),
+                2 => V::String(auto_native_std::time::local_timestamp()),
+                3 => {
+                    let arr = self.items.get_mut(y as usize)?.as_array_mut()?;
+                    arr.sort_by(|a, b| text(a).cmp(&text(b)));
+                    return Some(y);
+                }
+                4 => {
+                    let ms = integer(self.get(y)?).unwrap_or(0).max(0) as u64;
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    V::Null
+                }
+                _ => return None,
+            },
             99 => {
                 let a = if y != 0 { self.get(y) } else { None };
                 let b = if z != 0 { self.get(z) } else { None };

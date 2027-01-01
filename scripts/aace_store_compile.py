@@ -80,6 +80,54 @@ def bindings(p, groups, backend):
     def quote(value):
         return json.dumps(value, ensure_ascii=False)
     lines = [Path(__file__).with_name("aace_store_host.rs").read_text(encoding="utf8")]
+    ui_gen_dir = Path(__file__).resolve().parents[1] / "crates/auto-ui-compiler/src/ui_gen"
+    has_autodown = any(
+        t.text in ("autodown", "autodown_editor")
+        for toks in p.views.values() for t in toks
+    )
+    if has_autodown:
+        bridge = (ui_gen_dir / "editor_bridge.rs").read_text(encoding="utf8")
+        bridge = bridge.replace(
+            'editor.m6_scroll_state()',
+            '{ let vp = editor.viewport_state(); (vp.first_visible_line, vp.scroll_y as u64) }',
+        )
+        bridge = bridge.replace(
+            'if parse_json(&ce::code_editor_reveal_range(key, &request.to_string()))["ok"] != true {',
+            'let _pos = |off: usize| -> ce::EditorPosition {\n'
+            '                let pref = &self.text[..off];\n'
+            '                let ln = pref.bytes().filter(|&v| v == b\'\\n\').count();\n'
+            '                let col = pref.rsplit(\'\\n\').next().unwrap_or_default().len();\n'
+            '                ce::EditorPosition { line: ln, byte: col }\n'
+            '            };\n'
+            '            let _ = request;\n'
+            '            if ce::code_editor_reveal_range(key, ce::EditorRange { start: _pos(a), end: _pos(b) }, Some(self.rev), None).status != ce::RevealStatus::Applied {',
+        )
+        lines.append("#[allow(dead_code, unused_imports)]\nmod __native_editor_ops {\n"
+                     + "pub(super) fn read_mode_copy() -> bool { auto_ui_runtime::ui::autodown_editor::core::read_mode_copy() }\n"
+                     + "pub(super) fn read_mode_select_all() -> bool { auto_ui_runtime::ui::autodown_editor::core::read_mode_select_all() }\n"
+                     + bridge + "\n"
+                     + (ui_gen_dir / "editor_outline.rs").read_text(encoding="utf8") + "\n"
+                     + (ui_gen_dir / "editor_anchor.rs").read_text(encoding="utf8") + "\n}")
+    else:
+        lines.append("""#[allow(dead_code, unused_variables)]
+mod __native_editor_ops {
+    use serde_json::{json, Value};
+    pub(super) fn read_mode_copy() -> bool { false }
+    pub(super) fn read_mode_select_all() -> bool { false }
+    pub(super) fn parse_json(raw: &str) -> Value { serde_json::from_str(raw).unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()})) }
+    pub(super) fn focus(_k: &str) -> bool { false }
+    pub(super) fn get_selection(_k: &str) -> String { String::new() }
+    pub(super) fn view_snapshot(_k: &str) -> String { String::new() }
+    pub(super) fn view_restore(_k: &str, _r: &str, _g: i64) -> String { json!({"status":"stale"}).to_string() }
+    pub(super) fn reveal_range(_k: &str, _a: i64, _b: i64, _f: bool) -> bool { false }
+    pub(super) fn set_find_highlights(_k: &str, _r: &str, _a: i64) -> bool { false }
+    pub(super) fn replace_batch(_k: &str, _r: &str) -> bool { false }
+    pub(super) fn replace_range(_k: &str, _a: i64, _b: i64, _s: &str) -> bool { false }
+    pub(super) fn extract_outline(_s: &str, _f: &str, _r: i64) -> String { json!({"ok":false}).to_string() }
+    pub(super) fn resolve_anchor(_s: &str, _f: &str, _r: i64, _q: &str) -> String { json!({"status":"missing"}).to_string() }
+    pub(super) fn schedule_anchor_reveal(_s: i64, _k: &str, _m: &str, _l: i64, _a: &str, _i: &str, _us: i64, _ue: i64, _u: i64, _g: i64, _lb: &str) -> bool { false }
+    pub(super) fn cancel_anchor_reveal() -> bool { false }
+}""")
     lines.append("const LITERALS: &[&str] = &" + quote(p.constants) + ";")
     lines.append('const TRACK: &str = ' + quote("vm" if backend == "aav" else "desktop") + ";")
     media_root = p.package.get("media_root")
@@ -135,7 +183,23 @@ def bindings(p, groups, backend):
         n = len(fn.params)
         args = ["x", "y", "z"] + [f"more[{j}]" for j in range(32)]
         check(n <= len(args), f"too many parameters {fn.name}")
-        lines.append(f"{i} => {call(fn, args[:n])},")
+        if fn.symbol in getattr(p, "extern_fns", {}):
+            sidecar, local_name, fparams, _fres = p.extern_fns[fn.symbol]
+            conv = []
+            for j, (_pname, pty) in enumerate(fparams):
+                av = args[j]
+                if pty in ("str", "Str"):
+                    conv.append(f"let _a{j} = heap(|a| text(a.get({av}).unwrap_or(&V::Null)));")
+                elif pty in ("int", "i64", "u64"):
+                    conv.append(f"let _a{j} = heap(|a| integer(a.get({av}).unwrap_or(&V::Null)).unwrap_or(0));")
+                elif pty == "bool":
+                    conv.append(f"let _a{j} = heap(|a| truthy(a.get({av}).unwrap_or(&V::Null)));")
+                else:
+                    conv.append(f"let _a{j} = heap(|a| a.get({av}).cloned().unwrap_or(V::Null));")
+            call_args = ", ".join(f"_a{j}" for j in range(len(fparams)))
+            lines.append(f"{i} => {{ {' '.join(conv)} arg(V::from(crate::{sidecar}::{local_name}({call_args}))) }},")
+        else:
+            lines.append(f"{i} => {call(fn, args[:n])},")
         if fn.name in p.messages:
             variables = [f"x{j}" for j in range(n)]
             pattern = "(" + ",".join(variables) + ")" if variables else ""

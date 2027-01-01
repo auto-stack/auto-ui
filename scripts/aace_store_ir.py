@@ -59,6 +59,8 @@ def expression(r, types, floor=1):
         node = ("unary", token, expression(r, types, 8))
     elif token in ("true", "false") or token.isdecimal() or re.fullmatch(r"\d+\.\d+", token):
         node = ("lit", json.loads(token))
+    elif re.fullmatch(r"0[xX][0-9a-fA-F]+", token):
+        node = ("lit", int(token, 16))
     elif token.startswith('"'):
         node = ("lit", decode_string(token))
     elif token in ("None", "null", "nil"):
@@ -159,10 +161,13 @@ class Program:
         self.toolbar_items = []
         self.fragment_defaults = {}
         self.symbols = {}
+        self.scope_module = {}
+        self.extern_fns = {}
         for module in package["order"]:
             item = package["modules"][module]
             data = Path(item["path"]).read_bytes()
             check(sha256(data).hexdigest() == item["sha256"], f"module changed: {module}")
+            widget_count = 0
             for decl, args, body in declarations(data):
                 key, kind = decl["name"], decl["kind"]
                 if kind == 'type':
@@ -181,8 +186,14 @@ class Program:
                               f"unknown stream source {key}")
                         self.streams[module, key] = decl["result"]
                         continue
-                    self.add(module, key, params(args), decl['result'], body, False)
+                    fn = self.add(module, key, params(args), decl['result'], body, False)
+                    if decl.get("extern"):
+                        sidecar = module.split(".", 1)[1] if module.startswith("back.") else module
+                        check(sidecar in package.get("rust_sidecars", {}),
+                              f"extern fn {module}.{key} has no matching rust_sidecar")
+                        self.extern_fns[fn.symbol] = (sidecar, key, fn.params, fn.result)
                 elif kind in ('widget', 'store'):
+                    scope = module
                     if kind == 'store':
                         self.store_name = key
                         self.stores[module] = key
@@ -195,12 +206,16 @@ class Program:
                             self.fragments[key] = (module, plist, r_view.block())
                             self.fragment_defaults[key] = pdefs
                             continue
-                        self.widgets[key] = module
+                        if widget_count > 0:
+                            scope = f"{module}__{key}"
+                            self.scope_module[scope] = module
+                        widget_count += 1
+                        self.widgets[key] = scope
                         if item.get("dependency"):
-                            self.widget_props(module, args)
+                            self.widget_props(scope, args)
                         else:
-                            self.callbacks[module] = dict(params(args))
-                    self.component(module, body, is_store=(kind == 'store'))
+                            self.callbacks[scope] = dict(params(args))
+                    self.component(scope, body, is_store=(kind == 'store'))
                 elif kind == 'style':
                     self.recipes[module, key] = body
                 elif kind == 'view':
@@ -258,9 +273,13 @@ class Program:
             r.accept(",")
         return out, defaults
 
+    def base_module(self, module):
+        return self.scope_module.get(module, module)
+
     def types_for(self, module):
+        base = self.base_module(module)
         result = dict(self.types)
-        imports = self.package["modules"].get(module, {}).get("imports", {})
+        imports = self.package["modules"].get(base, {}).get("imports", {})
         for origin, names in imports.items():
             resolved = origin.split(".", 1)[1] if "." in origin and origin not in self.package["modules"] else origin
             for name in names:
@@ -269,7 +288,7 @@ class Program:
                 elif (origin, name) in self.module_types:
                     result[name] = self.module_types[origin, name]
         for (mod, name), members in self.module_types.items():
-            if mod == module:
+            if mod in (module, base):
                 result[name] = members
         return result
 
@@ -608,7 +627,8 @@ class Program:
                 self.inline_inputs[module, field] = fn.name
 
     def imported_stores(self, module):
-        imports = self.package["modules"].get(module, {}).get("imports", {})
+        base = self.base_module(module)
+        imports = self.package["modules"].get(base, {}).get("imports", {})
         found = [m for m in imports if m in self.stores]
         if "store" in imports and self.store not in found:
             found.append(self.store)
@@ -698,7 +718,7 @@ class Program:
             s.take(':')
             alias = s.name()
             s.take('from')
-            path = (Path(self.package["modules"][module]["path"]).parent / json.loads(s.take())).resolve()
+            path = (Path(self.package["modules"][self.base_module(module)]["path"]).parent / json.loads(s.take())).resolve()
             if alias in self.package["dependencies"]:
                 check(path == Path(self.package["dependencies"][alias]["root"]),
                       f"component dependency path mismatch {alias}")
@@ -798,7 +818,7 @@ class Program:
             else:
                 declared[name] = types
             s.accept(",")
-        s = Reader(blocks["on"])
+        s = Reader(blocks.get("on", []))
         while s.peek():
             s.take(".")
             name = s.name()
@@ -987,10 +1007,15 @@ class Lower:
                 check(len(self.f.params) == 4, "photo_neighbors expects 4 args")
                 self.line(api(50, 0, "x3"))
                 self.line(f"return {api(83, 'x0', 'x1', 'x2')}")
+        elif self.f.symbol in self.p.extern_fns:
+            # Sidecar extern function dispatched directly from Rust host()
+            self.line("return 0")
         else:
             for (module, field), handler in self.p.inline_inputs.items():
                 if self.f.name == handler:
                     self.line(api(3, self.slot(self.p.name(module, field)), "x0"))
+            for i, (key, _) in enumerate(self.f.params):
+                self.locals[key] = self.temp(f"x{i}")
             try:
                 self.block(self.f.tokens, tail=True)
             except (ValueError, KeyError) as e:
@@ -1152,7 +1177,8 @@ class Lower:
             return api(cast_op, self.value(ref[1]))
         args = [self.value(v) for v in node[2]]
         module = self.module
-        imports = self.p.package["modules"][module]["imports"]
+        base_mod = self.p.base_module(module)
+        imports = self.p.package["modules"][base_mod]["imports"]
         key = ref[-1]
         if ref[0] == "member":
             owner = ref[1]
@@ -1167,7 +1193,15 @@ class Lower:
             elif owner in (("id", "Time"), ("id", "time")) and key == "now_ms" and not args:
                 return api(74)
             elif owner in (("id", "Time"), ("id", "time")) and key == "local_clock_json" and not args:
-                return api(98)
+                return api(98, 0)
+            elif owner in (("id", "Time"), ("id", "time")) and key == "now_sec" and not args:
+                return api(98, 1)
+            elif owner in (("id", "Time"), ("id", "time")) and key == "local_timestamp" and not args:
+                return api(98, 2)
+            elif owner in (("id", "Time"), ("id", "time")) and key == "sleep_ms" and len(args) == 1:
+                return api(98, 4, args[0])
+            elif owner in (("id", "Hash"), ("id", "hash")) and key == "file_sha256" and len(args) == 1:
+                return api(77, 33, args[0])
             elif owner == ("id", "http"):
                 if key == "get" and len(args) == 1:
                     return api(99, 0, args[0])
@@ -1176,6 +1210,11 @@ class Lower:
                 if key == "post_bearer" and len(args) == 3:
                     self.line(api(50, 0, args[2]))
                     return api(99, 2, args[0], args[1])
+                if key == "post_json" and len(args) == 2:
+                    return api(99, 4, args[0], args[1])
+                if key == "transfer_download" and len(args) == 3:
+                    self.line(api(50, 0, args[2]))
+                    return api(99, 5, args[0], args[1])
                 raise ValueError(f"unsupported http.{key}/{len(args)}")
             elif owner == ("id", "Process") and key == "exit" and len(args) == 1:
                 return api(69, *args)
@@ -1187,24 +1226,27 @@ class Lower:
                     "dir_names": (2, 1), "read_dir": (3, 1), "rename": (4, 2),
                     "copy_recursive": (5, 2), "canonical": (6, 1), "session_root": (7, 0),
                     "session_list": (8, 1), "session_mutate": (9, 3), "is_dir": (10, 1),
-                    "file_size": (11, 1), "exists": (12, 1), "mkdir_all": (26, 1),
-                    "write_text": (14, 2), "remove_dir": (15, 1), "delete": (16, 1),
-                    "tree": (19, 2), "read_text": (20, 1), "metadata": (21, 1),
-                    "list_dir": (22, 1),
+                    "file_size": (11, 1), "size": (11, 1), "exists": (12, 1),
+                    "create_dir": (13, 1), "mkdir_all": (26, 1),
+                    "write_text": (14, 2), "remove_dir": (15, 1), "remove_dir_all": (27, 1),
+                    "delete": (16, 1), "tree": (19, 2), "read_text": (20, 1),
+                    "metadata": (21, 1), "list_dir": (22, 1),
+                    "versioned_read": (28, 1), "versioned_write": (29, 4),
+                    "read_file_b64": (30, 1), "b64_inspect": (31, 1),
+                    "file_identity": (32, 1), "write_b64_exclusive": (34, 2),
                 }
                 check(key in fs_ops, f"unsupported fs.{key}")
                 sub, count = fs_ops[key]
                 check(count == len(args), f"incorrect argument count fs.{key}")
-                if count == 3:
-                    self.line(api(50, 0, args[2]))
-                    return api(77, sub, args[0], args[1])
-                return api(77, sub, *args)
+                for idx_a, extra in enumerate(args[2:]):
+                    self.line(api(50, idx_a, extra))
+                return api(77, sub, *(args[:2]))
             elif owner in (("id", "file"), ("id", "File")):
                 file_ops = {
                     "is_dir": (10, 1), "size": (11, 1), "exists": (12, 1),
                     "create_dir": (13, 1), "write_text": (14, 2), "remove_dir": (15, 1),
                     "delete": (16, 1), "read_text": (20, 1), "read_text_range": (23, 3),
-                    "read_bytes": (24, 1), "write_bytes": (25, 2),
+                    "read_bytes": (24, 1), "write_bytes": (25, 2), "copy": (35, 2),
                 }
                 check(key in file_ops, f"unsupported file.{key}")
                 sub, count = file_ops[key]
@@ -1303,6 +1345,10 @@ class Lower:
                 return api(78 if self.module.startswith("back.") else 79, self.value(owner), args[0])
             elif key == "body" and not args:
                 return api(99, 3, self.value(owner))
+            elif key == "is_terminal" and not args:
+                return api(99, 6, self.value(owner))
+            elif key == "sort" and not args:
+                return api(98, 3, self.value(owner))
             else:
                 op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0), "to_lower": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "substr": (34, 2),
@@ -1311,8 +1357,8 @@ class Lower:
                              "split": (55, 1), "slice": (58, 2), "sub": (58, 2),
                              "replace": (62, 2), "remove": (65, 1), "starts_with": (66, 1),
                              "ends_with": (67, 1), "pop": (70, 0), "codepoint_at": (78, 1),
-                             "char_at": (79, 1), "to_codepoint": (80, 0), "join": (84, 1),
-                             "len_bytes": (93, 0)}[key]
+                             "charCodeAt": (78, 1), "char_at": (79, 1), "to_codepoint": (80, 0),
+                             "join": (84, 1), "len_bytes": (93, 0), "byte_len": (93, 0)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 return api(op, self.value(owner), *args)
         elif ref[0] == "id":
@@ -1325,7 +1371,9 @@ class Lower:
             if key == "json_object_i32" and len(args) == 3:
                 return api(73, *args)
             if key == "dialog_open" and len(args) in (0, 1):
-                return api(85, *(args or [self.p.literal("")]))
+                return api(85, *(args or [self.p.literal("")]), 0)
+            if key == "dialog_save" and len(args) in (0, 1):
+                return api(85, *(args or [self.p.literal("")]), 1)
             if key == "file_basename" and len(args) == 1:
                 return api(86, *args)
             if key == "console_log" and len(args) == 1:
@@ -1399,6 +1447,21 @@ class Lower:
                     "code_editor_ape_lsp_navigate": (43, 5),
                     "code_editor_ape_lsp_format": (44, 4),
                     "code_editor_ape_doc_event": (45, 3),
+                    "code_editor_parse_json": (46, 1),
+                    "code_editor_focus": (47, 1),
+                    "code_editor_get_selection": (48, 1),
+                    "code_editor_view_snapshot": (49, 1),
+                    "code_editor_view_restore": (50, 3),
+                    "code_editor_reveal_range": (51, 4),
+                    "code_editor_set_find_highlights": (52, 3),
+                    "code_editor_replace_batch": (53, 2),
+                    "code_editor_replace_range": (54, 4),
+                    "code_editor_extract_outline": (55, 3),
+                    "code_editor_resolve_anchor": (56, 4),
+                    "code_editor_schedule_anchor_reveal": (57, 11),
+                    "code_editor_cancel_anchor_reveal": (58, 0),
+                    "code_editor_read_mode_copy": (59, 0),
+                    "code_editor_read_mode_select_all": (60, 0),
                 }
                 check(key in ce_ops, f"unsupported {key}")
                 sub, count = ce_ops[key]
@@ -1412,6 +1475,8 @@ class Lower:
                 for origin, imported in imports.items():
                     if key in imported:
                         module = origin.split(".", 1)[1] if "." in origin and origin not in self.p.package["modules"] else origin
+                if (module, key) not in self.p.names and (base_mod, key) in self.p.names:
+                    module = base_mod
         elif ref[0] == "emit" or (ref[0] == "model" and (module, key) not in self.p.names and key in self.p.outputs.get(module, {})):
             event = self.p.outputs[module][key]
             if isinstance(event, tuple) and event[0] == "multi":
@@ -1497,6 +1562,37 @@ class Lower:
                     self.local_types[key] = ty
             elif r.accept("if"):
                 self.conditional(r)
+            elif r.accept("is"):
+                subj = self.temp(self.value(expression(r, self.p.types_for(self.module))))
+                arms_r = Reader(r.block())
+                first_arm = True
+                closed = False
+                while arms_r.peek():
+                    if arms_r.accept("else") or arms_r.accept("_"):
+                        arms_r.take("->")
+                        body = arms_r.block() if arms_r.peek() == "{" else arms_r.line()
+                        if first_arm:
+                            self.block(body)
+                        else:
+                            self.line("} else {")
+                            self.block(body)
+                            self.line("}")
+                            closed = True
+                        first_arm = False
+                    else:
+                        pat = self.value(expression(arms_r, self.p.types_for(self.module)))
+                        arms_r.take("->")
+                        body = arms_r.block() if arms_r.peek() == "{" else arms_r.line()
+                        cond = api(BINARY["=="], subj, pat)
+                        if first_arm:
+                            self.line(f"if {api(10, cond)} != 0 {{")
+                            first_arm = False
+                        else:
+                            self.line(f"}} else if {api(10, cond)} != 0 {{")
+                        self.block(body)
+                    arms_r.accept(",")
+                if not first_arm and not closed:
+                    self.line("}")
             elif r.accept("loop"):
                 self.line("for ahost(51, 0, 0, 0) == 0 {")
                 self.loop_try_depths.append(self.try_depth)
@@ -1546,7 +1642,11 @@ class Lower:
             elif r.accept("try"):
                 body = r.block()
                 r.take("catch")
-                err_name = r.name() if r.peek() != "{" else None
+                if r.accept("("):
+                    err_name = r.name()
+                    r.take(")")
+                else:
+                    err_name = r.name() if r.peek() != "{" else None
                 fallback = r.block()
                 probe = Reader(body)
                 if probe.peek() == "let":

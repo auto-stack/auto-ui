@@ -320,6 +320,24 @@ class StoreFixtures(unittest.TestCase):
         code, _ = sv.Layout(prog).emit()
         self.assertIn("query_cache", code)
 
+    def test_product_auto_jade_resolves_and_lowers_when_present(self):
+        import aace_store_ir as ir
+        import aace_store_view as sv
+        candidates = [p / "auto-jade" for p in EXAMPLES.parents]
+        prod = next((c for c in candidates if c.is_dir()), None)
+        if prod is None:
+            self.skipTest("sibling auto-jade repo not present")
+        pkg = resolve_app(prod)
+        self.assertTrue(pkg["store"])
+        self.assertIn("back.wsys", pkg["modules"])
+        self.assertIn("jade_windows", pkg.get("rust_sidecars", {}))
+        prog = ir.Program(pkg)
+        self.assertGreaterEqual(len(prog.units), 2000)
+        self.assertEqual(len(prog.extern_fns), 1)
+        code, _ = sv.Layout(prog).emit()
+        self.assertIn("View::AutodownEditor", code)
+        self.assertIn("View::CodeEditor", code)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,11 +7,17 @@ import re
 
 from aace_ui_package import _blocks, _property, _string, resolve_theme_imports, MANIFEST
 
-_LEX = re.compile(r'//[^\n]*|/\*.*?\*/|/\*|f?"(?:\\.|[^"\\])*"|\$[A-Za-z0-9_]+|[A-Za-z_]\w*|\d+\.\d+|\d+|'
+_LEX = re.compile(r'//[^\n]*|/\*.*?\*/|/\*|f?"(?:\\.|[^"\\])*"|\$[A-Za-z0-9_]+|[A-Za-z_]\w*|0[xX][0-9a-fA-F]+|\d+\.\d+|\d+|'
                   r'->|=>|>=|<=|==|!=|\+=|-=|&&|\|\||\?\?|\.\.|\S', re.S)
 
 
 def decode_string(token):
+    if r'\u{' in token:
+        token = re.sub(
+            r'\\u\{([0-9a-fA-F]+)\}',
+            lambda m: json.dumps(chr(int(m.group(1), 16)))[1:-1],
+            token,
+        )
     return json.loads(token, strict=False)
 
 
@@ -169,21 +175,30 @@ def declarations(data):
         elif kind in ('widget', 'store', 'fn', 'type', 'view', 'tag'):
             if r.peek() == '(':
                 payload = r.block('(')
-            if kind == 'fn' and r.peek() != '{':
+            if kind == 'fn' and r.peek() not in ('{', ';'):
                 result = r.typename()
             if kind == 'type':
                 r.accept('=')
-            body = r.block()
+            if kind == 'fn' and r.peek() == ';':
+                body = []
+                is_extern = True
+            else:
+                body = r.block()
+                is_extern = False
         elif kind in ('var', 'style'):
             if kind == 'var':
                 result = r.typename()
             r.take('=')
             body = r.line()
+            is_extern = False
         else:
             raise ValueError(f"unsupported Store package item {kind!r} at byte {start}")
         r.accept(';')
-        yield (dict(name=name, kind=kind, public=public, start=start,
-                    end=r.tokens[r.at - 1].end, result=result), payload, body)
+        item_dict = dict(name=name, kind=kind, public=public, start=start,
+                         end=r.tokens[r.at - 1].end, result=result)
+        if kind == 'fn' and is_extern:
+            item_dict["extern"] = True
+        yield (item_dict, payload, body)
 
 
 def _routes(tokens):
@@ -308,10 +323,32 @@ def resolve_store(root, entry):
     deps = _store_deps(pac, doc)
     modules = {}
     for side in ("front", "back"):
-        for path in sorted((root / "src" / side).glob("*.at")):
+        side_dir = root / "src" / side
+        if not side_dir.is_dir():
+            continue
+        for path in sorted(side_dir.glob("*.at")):
             key = ("back." if side == 'back' else '') + path.stem
             check(re.fullmatch(r"\w+", path.stem), f"invalid module {path}")
             modules[key] = _module(path, side == "back")
+        if side == "back":
+            for sub in sorted(side_dir.iterdir()):
+                mod_at = sub / "mod.at"
+                if sub.is_dir() and mod_at.is_file():
+                    check(re.fullmatch(r"\w+", sub.name), f"invalid module {mod_at}")
+                    modules["back." + sub.name] = _module(mod_at, True)
+    rust_sidecars = {}
+    for i, tok in enumerate(doc):
+        if tok == "rust_sidecar" and i + 1 < len(doc) and isinstance(doc[i + 1], list):
+            blk = doc[i + 1]
+            for j, bt in enumerate(blk):
+                if isinstance(bt, str) and bt.startswith('"') and ":" in bt:
+                    raw_s = _string(bt)
+                    sname, srel = raw_s.split(":", 1)
+                    spath = (root / srel).resolve(strict=True)
+                    rust_sidecars[sname] = dict(
+                        name=sname, path=str(spath),
+                        sha256=sha256(spath.read_bytes()).hexdigest(),
+                    )
     # Resolve sibling subdirectories under src/front (e.g. components/) referenced by imports.
     front_dir = root / "src/front"
     subdir_files = {}
@@ -492,6 +529,8 @@ def resolve_store(root, entry):
         inputs[f"dep/{alias}/pac.at"] = dep["pac_sha256"]
         for name, m in dep.get("modules", {}).items():
             inputs[f"dep/{alias}/{name}"] = m["sha256"]
+    for sname, sc in rust_sidecars.items():
+        inputs[f"sidecar/{sname}"] = sc["sha256"]
     order = [key for key in modules if key != entry.stem] + [entry.stem]
     stamp = sha256(json.dumps([entry.stem, inputs], sort_keys=True).encode()).hexdigest()
     media_root = _string(_property(doc, "media_root")) if "media_root" in doc else None
@@ -499,6 +538,7 @@ def resolve_store(root, entry):
                 version=_string(_property(doc, "version")), pac=str(pac), pac_sha256=inputs["pac.at"],
                 root=str(root), entry=str(entry), entry_module=entry.stem, modules=modules,
                 routes=routes, endpoints=endpoints, order=order, media_root=media_root,
+                rust_sidecars=rust_sidecars,
                 unreferenced=sorted(filenames.keys() - modules.keys()),
                 store={"module": stores[0] if stores else None, "modules": stores},
                 dependencies=deps, themes=themes,

@@ -12,12 +12,14 @@ UI = Path(__file__).resolve().parents[1]
 TEMPLATES = UI / "crates/auto-ui-runtime/examples/aace_hello_window"
 
 
-def manifest(name, *, retained_grid=False, video=False):
+def manifest(name, *, retained_grid=False, video=False, autodown=False):
     features = []
     if retained_grid:
         features.append("aace-retained-grid")
     if video:
         features.append("mpv-widget")
+    if autodown:
+        features.append("autodown")
     if sys.platform.startswith("linux") and (
         os.environ.get("AUTO_UI_LINUX_X11") == "1"
         or (os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"))
@@ -25,6 +27,14 @@ def manifest(name, *, retained_grid=False, video=False):
         features.append("linux-x11")
     options = f", features = {json.dumps(features)}" if features else ""
     crates = json.dumps((UI / "crates").as_posix(), ensure_ascii=False)[1:-1]
+    autodown_dep = ""
+    if autodown:
+        for base in (UI.parent, UI.parent.parent.parent):
+            cand = base / "auto-down/autodown/packages/engine/rust"
+            if (cand / "Cargo.toml").is_file():
+                ad_path = json.dumps(cand.as_posix(), ensure_ascii=False)
+                autodown_dep = f"\nautodown-core = {{ path = {ad_path} }}"
+                break
     return f'''[workspace]
 resolver = "2"
 
@@ -35,7 +45,7 @@ edition = "2021"
 
 [dependencies]
 auto-ui-runtime = {{ path = "{crates}/auto-ui-runtime"{options} }}
-auto-ui-compiler = {{ path = "{crates}/auto-ui-compiler" }}
+auto-ui-compiler = {{ path = "{crates}/auto-ui-compiler" }}{autodown_dep}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = {{ version = "1", features = ["preserve_order"] }}
 

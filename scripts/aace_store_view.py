@@ -94,8 +94,9 @@ class Layout:
             return f'V::Bool({self.string(node[1][1])}.ends_with(&{self.string(node[2][0])}))'
         if kind == "call" and node[1][0] == "id":
             name = node[1][1]
-            imports = self.p.package["modules"][self.module]["imports"]
-            owner = next((m for m, names in imports.items() if name in names), self.module)
+            base_mod = self.p.base_module(self.module)
+            imports = self.p.package["modules"][base_mod]["imports"]
+            owner = next((m for m, names in imports.items() if name in names), base_mod)
             if "." in owner and owner not in self.p.package["modules"]:
                 owner = owner.split(".", 1)[1]
             fn = self.p.names[owner, name]
@@ -390,9 +391,15 @@ class Layout:
                     + '_ => View::Empty }')
         props = {}
         if r.peek() == "(":
-            args = Reader(r.block("("))
-            self.props(args, props)
-            check(not args.peek(), f"unparsed properties {kind}: {args.peek()}")
+            # `text (.expr + "...") { ... }` uses parens for a grouped label expression,
+            # not a property list. Only parse `(...)` as properties when it starts with
+            # `name:` or is empty `()`.
+            if kind == "text" and r.peek(1) != ")" and not self._is_prop_start(Reader(r.tokens[r.at + 1:])):
+                pass
+            else:
+                args = Reader(r.block("("))
+                self.props(args, props)
+                check(not args.peek(), f"unparsed properties {kind}: {args.peek()}")
         if kind in getattr(self.p, "web_components", set()):
             if r.peek() == "{":
                 r.block()
@@ -490,6 +497,15 @@ class Layout:
         idx = 0
         while idx < len(rem):
             if depth == 0 and rem[idx].text != "svgdoc":
+                # Handle `on "custom-event": <expr>` listener lines inside `{ ... }`.
+                if (rem[idx].text == "on" and idx + 2 < len(rem)
+                        and rem[idx + 1].text.startswith('"') and rem[idx + 2].text == ":"):
+                    ev_name = decode_string(rem[idx + 1].text)
+                    sub = Reader(rem[idx + 3:])
+                    props["on:" + ev_name] = self.read(sub)
+                    sub.accept(",")
+                    idx += 3 + sub.at
+                    continue
                 # Check if rem[idx:] starts a property `name(.part)*:` (not a control).
                 j = idx
                 if rem[j].text.isidentifier():
@@ -633,6 +649,7 @@ class Layout:
                    f'.axes(auto_ui_runtime::ui::scroll::{axes}).style({style}).build()')
         elif kind in ("menubar", "menubar-menu", "menubar-sub"):
             props.pop("value", None)
+            props.pop("memo", None)
             out = self.group(nodes, "row", f'&format!("items-center gap-1 {{}}", {style})')
         elif kind in ("menubar-trigger", "menubar-sub-trigger"):
             tlabel = props.pop("title", props.pop("text", label)) or ("lit", "")
@@ -696,11 +713,27 @@ class Layout:
             line_nums = self.test(props.pop("line_numbers")) if "line_numbers" in props else "true"
             wrap_expr = self.test(props.pop("wrap")) if "wrap" in props else "false"
             readonly_expr = self.test(props.pop("readonly")) if "readonly" in props else "false"
+            show_expr = self.test(props.pop("show")) if "show" in props else None
             tab_w = (f"usize::try_from(integer(&({self.expr(props.pop('tab_width'))})).unwrap_or(4)).unwrap_or(4).max(1)"
                      if "tab_width" in props else "4")
             props.pop("insert_spaces", None)
             props.pop("show_whitespace", None)
-            on_chg = f'Some({self.action(props.pop("oninput"))})' if "oninput" in props else "None"
+            on_chg = "None"
+            if "oninput" in props:
+                ev = props.pop("oninput")
+                ref = ev[1] if ev[0] == "call" else ev
+                if ref[0] == "model" and (self.module, ref[1]) in self.p.names:
+                    fn = self.p.names[self.module, ref[1]]
+                    if not fn.params:
+                        on_chg = f"Some(AppMsg::{fn.name})"
+                    elif len(fn.params) == 1 and fn.params[0][1] in ("str", "Str"):
+                        on_chg = f"Some(AppMsg::{fn.name}(String::new()))"
+                    elif len(fn.params) == 1:
+                        on_chg = f"Some(AppMsg::{fn.name}(V::String(String::new())))"
+                    else:
+                        on_chg = f"Some({self.action(ev)})"
+                else:
+                    on_chg = f"Some({self.action(ev)})"
             on_cur = f'Some({self.action(props.pop("oncursor"))})' if "oncursor" in props else "None"
             on_ctx = "None"
             if "oncontextmenu" in props:
@@ -713,11 +746,38 @@ class Layout:
                     elif len(fn.params) == 2:
                         on_ctx = f"Some(AppMsg::{fn.name}(V::from(0), V::from(0)))"
             check(not nodes, "unexpected code_editor children")
-            out = (f'View::CodeEditor {{ key: {key_expr}, value: {val_expr}, lang: {lang_expr}, '
-                   f'line_numbers: {line_nums}, wrap: {wrap_expr}, vi: false, highlight_current_line: true, '
-                   f'readonly: {readonly_expr}, tab_width: {tab_w}, font_size: 13.0, on_change: {on_chg}, '
-                   f'on_cursor: {on_cur}, on_context_menu: {on_ctx}, search: String::new(), '
-                   f'style: Style::parse({style}).ok() }}')
+            ed = (f'View::CodeEditor {{ key: {key_expr}, value: {val_expr}, lang: {lang_expr}, '
+                  f'line_numbers: {line_nums}, wrap: {wrap_expr}, vi: false, highlight_current_line: true, '
+                  f'readonly: {readonly_expr}, tab_width: {tab_w}, font_size: 13.0, on_change: {on_chg}, '
+                  f'on_cursor: {on_cur}, on_context_menu: {on_ctx}, search: String::new(), '
+                  f'style: Style::parse({style}).ok() }}')
+            out = f'if {show_expr} {{ {ed} }} else {{ View::Empty }}' if show_expr is not None else ed
+        elif kind in ("autodown", "autodown_editor"):
+            key_expr = self.string(props.pop("key", ("lit", kind)))
+            val_expr = self.string(props.pop("content", props.pop("value", ("lit", ""))))
+            is_final = self.test(props.pop("final")) if "final" in props else "true"
+            on_link = "None"
+            if "on:open-wiki-link" in props:
+                ev = props.pop("on:open-wiki-link")
+                ref = ev[1] if ev[0] == "call" else ev
+                if ref[0] == "model" and (self.module, ref[1]) in self.p.names:
+                    fn = self.p.names[self.module, ref[1]]
+                    if len(fn.params) == 2:
+                        p0 = "m.target" if fn.params[0][1] in ("str", "Str") else "V::String(m.target)"
+                        p1 = "m.anchor" if fn.params[1][1] in ("str", "Str") else "V::String(m.anchor)"
+                        on_link = f"Some(auto_ui_runtime::ui::view::LinkCallback::new(|m| AppMsg::{fn.name}({p0}, {p1})))"
+            for opt_k in ("format", "doc_links", "lossless_mode", "doc_uid", "doc_key", "doc_rev",
+                          "can_edit", "show_actions", "dark_mode", "placeholder",
+                          "on:open-doc-link", "on:rich-patch", "on:rich-fallback",
+                          "on:rich-undo", "on:rich-redo"):
+                props.pop(opt_k, None)
+            check(not nodes, f"unexpected {kind} children")
+            if kind == "autodown":
+                key_expr = f"auto_ui_runtime::ui::autodown_editor::core::read_view_key(&({key_expr}))"
+            out = (f'View::col().style({style}).child(View::AutodownEditor {{ '
+                   f'key: {key_expr}, value: {val_expr}, is_final: {is_final}, '
+                   f'on_change: None, on_focus: None, on_link: {on_link}, '
+                   f'placeholder: None, style: None }}).build()')
         elif kind in ('row','col','div','span','container','sidebar_provider','sidebar_content','sidebar_group',
                     'sidebar_group_label','sidebar_group_content','sidebar_menu','sidebar_menu_item'):
             cls = dict(sidebar_group_label="px-2 py-1 text-xs text-muted-foreground",
@@ -813,6 +873,8 @@ class Layout:
                 out += '.navigation(vec![' + ', '.join(keys) + '])'
             if 'onenter' in props:
                 out += f'.on_submit({self.action(props.pop("onenter"))})'
+            elif 'onenter.exact' in props:
+                out += f'.on_submit({self.action(props.pop("onenter.exact"))})'
             for opt in ('oncompositionstart', 'oncompositionend', 'onfocus', 'onblur',
                         'aria-label', 'aria-describedby', 'aria-invalid', 'required', 'readonly', 'title'):
                 props.pop(opt, None)
@@ -1111,7 +1173,7 @@ class Layout:
                         referenced_mods.add(target)
                         changed = True
         expected_widgets = {m for m in p.widgets.values()
-                            if m in referenced_mods or p.package["modules"][m].get("dependency")}
+                            if p.base_module(m) in referenced_mods or p.package["modules"][p.base_module(m)].get("dependency")}
         fragment_only = {m for m, _, _ in p.fragments.values()} - set(p.widgets.values())
         used_widgets = self.used - fragment_only
         check(used_widgets == expected_widgets, "unresolved Store widget ownership")
