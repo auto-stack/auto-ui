@@ -44,12 +44,13 @@ def _desktop_code(package, *, video=False):
     return code
 
 
-def _project(folder, package, target, obj, release, *, video=False, autodown=False, stage_only=False):
+def _project(folder, package, target, obj, release, *, video=False, autodown=False, stage_only=False, profile="standard"):
     """Share the existing offline runtime dependencies and theme compiler."""
     name = "aace-app-" + sha256(str(folder).encode()).hexdigest()[:16]
     host = aace_link.UI.parent / "auto-lang/crates/auto-host-runtime"
     native_std = aace_link.UI.parent / "auto-lang/crates/auto-native-std"
-    manifest = aace_link.manifest(name, retained_grid=True, video=video, autodown=autodown) + f'''
+    manifest = aace_link.manifest(name, retained_grid=True, video=video, autodown=autodown,
+                                  compact=(profile == "compact")) + f'''
 [dependencies.auto-host-runtime]
 path = {quote(host.as_posix())}
 
@@ -106,13 +107,15 @@ version = "3"
             "manifest_path": str((folder / "Cargo.toml").resolve()),
             "bin_name": name + (".exe" if os.name == "nt" else ""),
             "release": release,
+            "profile": profile,
         }
-    return aace_link._build(folder, name, target, release, folder, "build-")
+    return aace_link._build(folder, name, target, release, folder, "build-", profile=profile)
 
 
 def build(out: Path, project: Path, source: str, runtime_rs: str, target: Path,
           obj: Path | None = None, release: bool = True, *,
-          stage_only: bool = False, async_reads: dict | None = None):
+          stage_only: bool = False, async_reads: dict | None = None,
+          profile: str = "standard"):
     """Create an isolated Cargo project and (unless stage_only) build out/bin executable.
 
     runtime_rs defines App::handle(AppMsg) and the checked module's functions.
@@ -149,7 +152,7 @@ pub const WINDOW: &str = {quote(desktop.get("window", ""))};
                      video=bool(inventory["controls"].get("video")),
                      autodown=bool(inventory["controls"].get("autodown")
                                    or inventory["controls"].get("autodown_editor")),
-                     stage_only=stage_only)
+                     stage_only=stage_only, profile=profile)
     if package["package_sha256"] != resolve_app(project)["package_sha256"]:
         raise ValueError("desktop inputs changed during build")
     if stage_only:
@@ -168,6 +171,7 @@ pub const WINDOW: &str = {quote(desktop.get("window", ""))};
         "palettes_sha256": sha256((src / "palettes.json").read_bytes()).hexdigest(),
         "icon_sha256": sha256((folder / "app.ico").read_bytes()).hexdigest() if (folder / "app.ico").is_file() else None,
         "release": release,
+        "profile": profile,
         "path": str(result),
         "executable_sha256": sha256(result.read_bytes()).hexdigest(),
     })

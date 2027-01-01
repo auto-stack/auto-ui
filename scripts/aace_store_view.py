@@ -1,6 +1,7 @@
 """Emit Store projections as native AutoUI trees. No .at parsing at runtime."""
 from collections import Counter
 import json
+import os
 import re
 from pathlib import Path
 
@@ -10,13 +11,15 @@ from aace_store_ir import expression, BINARY
 
 
 class Layout:
-    def __init__(self, p, async_reads=None):
+    def __init__(self, p, async_reads=None, optimize=None):
         self.p = p
         self.async_reads = dict(async_reads or {})
+        self.opt = (os.environ.get("AACE_STORE_VIEW_OPT", "1") != "0") if optimize is None else bool(optimize)
         self.module = p.entry
         self.controls = Counter()
         self.inputs = set()
         self.scope = {}
+        self.scope_ref = set()
         self.depth = 0
         self.button_content = 0
         self.inline_font = None
@@ -51,6 +54,45 @@ class Layout:
         check(key in self.p.fields, f"unknown field {key}")
         return key
 
+    def _is_borrowed_path(self, node):
+        kind = node[0]
+        if kind == "id":
+            return node[1] in self.scope_ref
+        if kind == "model":
+            if node[1] in self.scope:
+                return node[1] in self.scope_ref
+            if (self.module, node[1]) in self.p.computed:
+                return False
+            return True
+        if node[:2] == ("member", ("model", "store")):
+            return True
+        if kind == "member":
+            return self._is_borrowed_path(node[1])
+        if kind == "index":
+            return self._is_borrowed_path(node[1])
+        return False
+
+    def expr_ref(self, node):
+        if not self.opt:
+            return f"&({self.expr(node)})"
+        kind = node[0]
+        if kind == "id" and node[1] in self.scope_ref:
+            return node[1]
+        if kind == "model" and node[1] in self.scope_ref:
+            return node[1]
+        if kind == "model" and node[1] not in self.scope and (self.module, node[1]) in self.p.computed:
+            r = Reader(self.p.computed[self.module, node[1]])
+            result = self.expr_ref(self.read(r))
+            check(not r.peek(), f"unparsed computed property {node}")
+            return result
+        if (kind == "model" and node[1] not in self.scope) or node[:2] == ("member", ("model", "store")):
+            return f'&self.model["{self.field(node)}"]'
+        if kind == "member" and self._is_borrowed_path(node[1]):
+            return f'&({self.expr_ref(node[1])})["{node[2]}"]'
+        if kind == "index" and self._is_borrowed_path(node[1]):
+            return f'lookup({self.expr_ref(node[1])}, {self.expr_ref(node[2])}).unwrap_or(&V::Null)'
+        return f'&({self.expr(node)})'
+
     def expr(self, node):
         kind = node[0]
         if kind == "lit":
@@ -67,24 +109,22 @@ class Layout:
         if kind == "model" or node[:2] == ("member", ("model", "store")):
             return f'self.model["{self.field(node)}"].clone()'
         if kind == "member":
-            return f'({self.expr(node[1])})["{node[2]}"].clone()'
+            return f'({self.expr_ref(node[1])})["{node[2]}"].clone()'
         if kind == "index":
-            source = self.expr(node[1]).removesuffix(".clone()")
-            return f'lookup(&({source}), &({self.expr(node[2])})).cloned().unwrap_or(V::Null)'
+            return f'lookup({self.expr_ref(node[1])}, {self.expr_ref(node[2])}).cloned().unwrap_or(V::Null)'
         if kind == "binary":
             op, lhs, rhs = node[1:]
             if op in ('&&','||'):
                 return f'V::Bool({self.test(lhs)} {op} {self.test(rhs)})'
-            return f'binary({BINARY[op]},&({self.expr(lhs)}),&({self.expr(rhs)})).unwrap()'
+            return f'binary({BINARY[op]},{self.expr_ref(lhs)},{self.expr_ref(rhs)}).unwrap()'
         if kind == "unary" and node[1] == "!":
             return f'V::Bool(!{self.test(node[2])})'
         if kind == "unary" and node[1] == "-":
-            return f'binary(29, &json!(0), &({self.expr(node[2])})).unwrap()'
+            return f'binary(29, &json!(0), {self.expr_ref(node[2])}).unwrap()'
         if kind == "call" and node[1] == ("member", ("id", "Env"), "track") and not node[2]:
             return 'V::String(TRACK.to_owned())'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "len" and not node[2]:
-            sequence = self.expr(node[1][1]).removesuffix(".clone()")
-            return f'V::from(size(&({sequence})).unwrap())'
+            return f'V::from(size({self.expr_ref(node[1][1])}).unwrap())'
         if kind == "call" and node[1][0] == "member" and node[1][2] in ("to_string", "str") and not node[2]:
             return f'V::String({self.string(node[1][1])})'
         if kind == "call" and node[1][0] == "member" and node[1][2] == "contains" and len(node[2]) == 1:
@@ -123,9 +163,31 @@ class Layout:
     def string(self, node):
         if node[0] == 'lit' and type(node[1]) is str:
             return quote(node[1]) + '.to_owned()'
-        return f'text(&({self.expr(node)}))'
+        return f'text({self.expr_ref(node)})'
 
     def test(self, node):
+        if self.opt:
+            kind = node[0]
+            if kind == "lit" and type(node[1]) is bool:
+                return "true" if node[1] else "false"
+            if kind == "unary" and node[1] == "!":
+                return f'(!({self.test(node[2])}))'
+            if kind == "binary":
+                op, lhs, rhs = node[1:]
+                if op in ("&&", "||"):
+                    return f'({self.test(lhs)} {op} {self.test(rhs)})'
+                if op in ("==", "!="):
+                    for expr_side, lit_side in ((lhs, rhs), (rhs, lhs)):
+                        if lit_side[0] == "lit":
+                            lv = lit_side[1]
+                            if type(lv) is str:
+                                return f'(({self.expr_ref(expr_side)}).as_str() {op} Some({quote(lv)}))'
+                            if type(lv) is bool:
+                                bval = "true" if lv else "false"
+                                return f'(({self.expr_ref(expr_side)}).as_bool() {op} Some({bval}))'
+                            if type(lv) in (int, float):
+                                return f'(({self.expr_ref(expr_side)}).as_f64() {op} Some({float(lv)!r}))'
+            return f'({self.expr_ref(node)}).as_bool().unwrap()'
         return f'({self.expr(node)}).as_bool().unwrap()'
 
     def action(self, node, input_callback=False):
@@ -176,6 +238,31 @@ class Layout:
             return ("choice", test, yes, no)
         return expression(r, self.p.types_for(self.module))
 
+    @staticmethod
+    def _static_str(expr):
+        if expr.startswith('"') and expr.endswith('"'):
+            try:
+                val = json.loads(expr)
+                if isinstance(val, str):
+                    return val
+            except Exception:
+                return None
+        return None
+
+    def _prefix_style(self, prefix, style_expr):
+        if self.opt:
+            s = self._static_str(style_expr)
+            if s is not None:
+                return quote(f"{prefix} {s}".strip())
+        return f'&format!("{prefix} {{}}", {style_expr})'
+
+    def _suffix_style(self, style_expr, suffix):
+        if self.opt:
+            s = self._static_str(style_expr)
+            if s is not None:
+                return quote(f"{s} {suffix}".strip())
+        return f'&format!("{{}} {suffix}", {style_expr})'
+
     def style(self, value):
         if value[0] == "id":
             return self.styles[self.module, value[1]]
@@ -189,10 +276,20 @@ class Layout:
                 return f'if {self.test(value[1])} {{ {yes} }} else {{ {no} }}'
             return f'&(if {self.test(value[1])} {{ ({yes}).to_owned() }} else {{ ({no}).to_owned() }})'
         if value[0] == "styles":
-            return f'&format!("{{}} {{}}", {self.style(value[1])}, {self.style(value[2])})'
+            left, right = self.style(value[1]), self.style(value[2])
+            if self.opt:
+                ls, rs = self._static_str(left), self._static_str(right)
+                if ls is not None and rs is not None:
+                    return quote(f"{ls} {rs}".strip())
+            return f'&format!("{{}} {{}}", {left}, {right})'
         if value[0] == "list":
             check(value[1], "empty style list")
-            return '&[' + ", ".join(self.style(x) for x in value[1]) + '].join(" ")'
+            items = [self.style(x) for x in value[1]]
+            if self.opt:
+                statics = [self._static_str(x) for x in items]
+                if all(s is not None for s in statics):
+                    return quote(" ".join(s for s in statics if s))
+            return '&[' + ", ".join(items) + '].join(" ")'
         if value[0] == "binary" and value[1] == "+" and value[3] == ("lit", "%"):
             prefix = value[2]
             if prefix[:3] == ("binary", "+", ("lit", "width:")):
@@ -285,18 +382,23 @@ class Layout:
                     idx_key = key
                     key = r.name()
                 r.take("in")
-                rows = self.expr(self.read(r)).removesuffix(".clone()")
+                rows_node = self.read(r)
+                rows = self.expr_ref(rows_node) if self.opt else self.expr(rows_node).removesuffix(".clone()")
                 if r.accept("key"):
                     r.take(":")
                     check(r.take() == key, "expected row key")
                     while r.accept("."):
                         r.name()
                 previous = dict(self.scope)
+                previous_ref = set(self.scope_ref)
                 if idx_key is not None:
                     self.scope[idx_key] = f'V::from(_idx_{idx_key} as i64)'
+                    self.scope_ref.discard(idx_key)
                 self.scope[key] = f'{key}.clone()'
+                self.scope_ref.add(key)
                 body = self.children(Reader(r.block()), parent)
                 self.scope = previous
+                self.scope_ref = previous_ref
                 if idx_key is not None:
                     lines.append(f'for (_idx_{idx_key}, {key}) in ({rows}).as_array().unwrap().iter().enumerate() {{\n{body}\n}}')
                 else:
@@ -312,9 +414,10 @@ class Layout:
                 lines.append(f'{parent} = {parent}.child({self.node(r)});')
         return "\n".join(lines)
 
-    def inline(self, module, tokens, scope, width="w-full"):
-        saved = self.module, self.scope
+    def inline(self, module, tokens, scope, width="w-full", scope_ref=None):
+        saved = self.module, self.scope, self.scope_ref
         self.module, self.scope = module, scope
+        self.scope_ref = set(scope_ref) if scope_ref is not None else set()
         self.used.add(module)
         r = Reader(tokens)
         if r.peek() in ("for", "if"):
@@ -322,7 +425,7 @@ class Layout:
         else:
             result = self.node(r)
             check(not r.peek(), f"multiple view roots in {module}")
-        self.module, self.scope = saved
+        self.module, self.scope, self.scope_ref = saved
         return result
 
     def svg_children(self, r, buf):
@@ -331,11 +434,15 @@ class Layout:
             if r.accept("for"):
                 key = r.name()
                 r.take("in")
-                rows = self.expr(self.read(r)).removesuffix(".clone()")
+                rows_node = self.read(r)
+                rows = self.expr_ref(rows_node) if self.opt else self.expr(rows_node).removesuffix(".clone()")
                 previous = dict(self.scope)
+                previous_ref = set(self.scope_ref)
                 self.scope[key] = f"{key}.clone()"
+                self.scope_ref.add(key)
                 body = self.svg_children(Reader(r.block()), buf)
                 self.scope = previous
+                self.scope_ref = previous_ref
                 lines.append(f"for {key} in ({rows}).as_array().unwrap() {{\n{body}\n}}")
             elif r.accept("if"):
                 test = self.test(self.read(r))
@@ -458,15 +565,18 @@ class Layout:
             if r.peek() == "{":
                 check(not r.block(), f"unexpected children of {kind}")
             scope = dict(self.scope)
+            scope_ref = set(self.scope_ref)
             saved_mod = self.module
             for name, val in pdefs.items():
                 if name not in props:
                     self.module = mod
                     scope[name] = self.expr(val)
+                    scope_ref.discard(name)
             self.module = saved_mod
             for name, v in props.items():
                 scope[name] = self.expr(v)
-            return self.inline(mod, tokens, scope, width="w-auto")
+                scope_ref.discard(name)
+            return self.inline(mod, tokens, scope, width="w-auto", scope_ref=scope_ref)
 
         label = None
         if (kind in ('text', 'h1', 'h2', 'alert-dialog-title', 'alert-dialog-description',
@@ -568,7 +678,7 @@ class Layout:
                 "outline": "border text-foreground",
             }.get(variant[1] if variant[0] == "lit" else "default", "bg-secondary text-secondary-foreground")
             btext = props.pop("text", label)
-            bstyle = f'&format!("w-auto px-2 py-0.5 rounded-full text-xs font-medium {vcls} {{}}", {style})'
+            bstyle = self._prefix_style(f"w-auto px-2 py-0.5 rounded-full text-xs font-medium {vcls}", style)
             if btext is not None:
                 out = f'View::row().style({bstyle}).child(crate::display_text({self.string(btext)}, "text-xs")).build()'
             else:
@@ -596,13 +706,13 @@ class Layout:
             props.pop("portalToTheme", None)
             container = "row" if kind.endswith("-footer") else "col"
             dcls = "w-full gap-2 justify-end" if kind.endswith("-footer") else "w-full gap-2"
-            out = self.group(nodes, container, f'&format!("{dcls} {{}}", {style})')
+            out = self.group(nodes, container, self._prefix_style(dcls, style))
         elif kind in ("table", "table-header", "table-body", "table-row", "table-head", "table-cell"):
             props.pop("key", None)
             if kind in ("table", "table-header", "table-body"):
-                out = self.group(nodes, "col", f'&format!("w-full {{}}", {style})')
+                out = self.group(nodes, "col", self._prefix_style("w-full", style))
             elif kind == "table-row":
-                rstyle = f'&format!("w-full items-center {{}}", {style})'
+                rstyle = self._prefix_style("w-full items-center", style)
                 right = f"Some({self.action(props.pop('oncontextmenu.prevent'))})" if "oncontextmenu.prevent" in props else "None"
                 if "onclick" in props:
                     action = self.action(props.pop("onclick"))
@@ -622,7 +732,7 @@ class Layout:
             elif kind == "table-head":
                 props.pop("aria-sort", None)
                 htext = props.pop("text", label)
-                hstyle = f'&format!("flex-1 {{}}", {style})'
+                hstyle = self._prefix_style("flex-1", style)
                 if "onclick" in props:
                     action = self.action(props.pop("onclick"))
                     out = ('View::Button { ' + f'label:{self.string(htext or ("lit", ""))}, onclick:{action}, '
@@ -636,7 +746,7 @@ class Layout:
                     out = self.group(nodes, "row", hstyle)
             else:
                 ctext = props.pop("text", label)
-                cstyle = f'&format!("flex-1 {{}}", {style})'
+                cstyle = self._prefix_style("flex-1", style)
                 if ctext is not None and not nodes:
                     out = f'View::row().style({cstyle}).child(crate::display_text({self.string(ctext)}, {style})).build()'
                 else:
@@ -655,11 +765,11 @@ class Layout:
         elif kind in ("menubar", "menubar-menu", "menubar-sub"):
             props.pop("value", None)
             props.pop("memo", None)
-            out = self.group(nodes, "row", f'&format!("items-center gap-1 {{}}", {style})')
+            out = self.group(nodes, "row", self._prefix_style("items-center gap-1", style))
         elif kind in ("menubar-trigger", "menubar-sub-trigger"):
             tlabel = props.pop("title", props.pop("text", label)) or ("lit", "")
             props.pop("icon", None)
-            out = f'crate::display_text({self.string(tlabel)}, &format!("px-2 py-1 text-xs text-foreground {{}}", {style}))'
+            out = f'crate::display_text({self.string(tlabel)}, {self._prefix_style("px-2 py-1 text-xs text-foreground", style)})'
         elif kind in ("menubar-content", "menubar-sub-content"):
             # Validate menu item actions while keeping popup content closed until opened.
             self.group(nodes, "col", '"w-auto"')
@@ -845,7 +955,7 @@ class Layout:
                        sidebar_group_content="w-full", sidebar_menu_item="w-full",
                        sidebar_group="w-full gap-1", sidebar_menu="w-full gap-1")
             if kind in cls:
-                style = f'&format!("{{}} {cls[kind]}",{style})'
+                style = self._suffix_style(style, cls[kind])
             if kind == "sidebar_provider" and style.startswith('"'):
                 # An auto-width column stretches inside its parent in CSS.
                 # Iced shrinks it to zero if its only child is a fill-width menu.
@@ -1190,11 +1300,11 @@ class Layout:
                 check(v[0] == 'lit' and v[1] in ('ghost', 'text', 'default', 'primary', 'secondary', 'outline', 'destructive', 'link'),
                       f"unknown button variant {v}")
                 if v[1] in ('ghost', 'text'):
-                    style = f'&format!("bg-transparent {{}}", {style})'
+                    style = self._prefix_style("bg-transparent", style)
             if 'active' in props:
                 active = self.test(props.pop('active'))
                 if kind == "sidebar_menu_button":
-                    style = f'&format!("w-full px-2 {{}}",{style})'
+                    style = self._prefix_style("w-full px-2", style)
                 style = f'&format!("{{}} {{}}",{style}, if {active} {{"bg-accent"}} else {{"bg-transparent"}})'
             disabled = self.test(props.pop("disabled")) if 'disabled' in props else (
                 'true' if action == "AppMsg::__NoAction" else 'false')

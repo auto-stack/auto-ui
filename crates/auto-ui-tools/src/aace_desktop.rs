@@ -49,6 +49,36 @@ impl AaceDesktopBackend {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AaceHostProfile {
+    Standard,
+    Compact,
+}
+
+impl AaceHostProfile {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" => Ok(Self::Standard),
+            "compact" => Ok(Self::Compact),
+            other => Err(format!(
+                "aace.desktop/invalid-profile: unknown profile '{other}' (expected standard or compact)"
+            )),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+fn default_profile_str() -> String {
+    "standard".to_owned()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AaceDesktopAction {
     Check,
@@ -62,6 +92,7 @@ pub struct AaceDesktopArgs {
     pub action: AaceDesktopAction,
     pub source: PathBuf,
     pub backend: AaceDesktopBackend,
+    pub profile: AaceHostProfile,
     pub out: Option<PathBuf>,
     pub sdk: Option<PathBuf>,
     pub frontend: Option<PathBuf>,
@@ -80,6 +111,8 @@ pub struct AaceDesktopArgs {
 pub struct StageRecord {
     pub schema: String,
     pub backend: String,
+    #[serde(default = "default_profile_str")]
+    pub profile: String,
     pub package: String,
     pub package_id: String,
     pub crate_name: String,
@@ -135,6 +168,8 @@ pub struct ShellPackSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BuildRecord {
     pub backend: String,
+    #[serde(default = "default_profile_str")]
+    pub profile: String,
     pub package: String,
     pub frontend_seconds: f64,
     pub compile_seconds: f64,
@@ -163,6 +198,7 @@ pub struct BuildSummary {
     pub ok: bool,
     pub reused: bool,
     pub backend: String,
+    pub profile: String,
     pub source: String,
     pub out: String,
     pub sdk_digest: String,
@@ -182,6 +218,7 @@ pub fn usage() -> &'static str {
        auto-ui-tool aace-desktop shell-pack <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify] [options]\n\
      Options:\n\
        --backend <aav|aac|aa2r>   AACE execution backend (default for check: aac)\n\
+       --profile <standard|compact> Host release profile (default: standard; compact = opt-in thin-LTO + abort)\n\
        --out <dir>                Output directory for build artifacts\n\
        --sdk <dir>                Offline m8.aace-sdk/1 directory (or AUTO_AACE_SDK)\n\
        --frontend <bin>           AGE ui-frontend executable (or AUTO_AACE_FRONTEND)\n\
@@ -217,6 +254,7 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
 
     let mut source: Option<PathBuf> = None;
     let mut backend: Option<AaceDesktopBackend> = None;
+    let mut profile = AaceHostProfile::Standard;
     let mut out: Option<PathBuf> = None;
     let mut sdk: Option<PathBuf> = None;
     let mut frontend: Option<PathBuf> = None;
@@ -248,6 +286,7 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
             "--help" | "-h" => return Err(usage().to_owned()),
             "--source" | "--shell-dir" => source = Some(PathBuf::from(next_val(arg, &mut i)?)),
             "--backend" => backend = Some(AaceDesktopBackend::parse(&next_val("--backend", &mut i)?)?),
+            "--profile" => profile = AaceHostProfile::parse(&next_val("--profile", &mut i)?)?,
             "--out" => out = Some(PathBuf::from(next_val("--out", &mut i)?)),
             "--sdk" => sdk = Some(PathBuf::from(next_val("--sdk", &mut i)?)),
             "--frontend" => frontend = Some(PathBuf::from(next_val("--frontend", &mut i)?)),
@@ -326,6 +365,7 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         action,
         source,
         backend,
+        profile,
         out,
         sdk,
         frontend,
@@ -635,20 +675,23 @@ fn execute_build(
 ) -> Result<BuildSummary, String> {
     if args.reuse {
         if let Ok(rec) = verify_build_record(out, args.backend) {
-            return Ok(BuildSummary {
-                ok: true,
-                reused: true,
-                backend: rec.backend,
-                source: source.display().to_string(),
-                out: out.display().to_string(),
-                sdk_digest: sdk.manifest.sdk_digest.clone(),
-                executable: rec.executable,
-                bytes: rec.bytes,
-                sha256: rec.sha256,
-                frontend_seconds: rec.frontend_seconds,
-                compile_seconds: rec.compile_seconds,
-                link_seconds: rec.link_seconds,
-            });
+            if rec.profile == args.profile.as_str() {
+                return Ok(BuildSummary {
+                    ok: true,
+                    reused: true,
+                    backend: rec.backend,
+                    profile: rec.profile,
+                    source: source.display().to_string(),
+                    out: out.display().to_string(),
+                    sdk_digest: sdk.manifest.sdk_digest.clone(),
+                    executable: rec.executable,
+                    bytes: rec.bytes,
+                    sha256: rec.sha256,
+                    frontend_seconds: rec.frontend_seconds,
+                    compile_seconds: rec.compile_seconds,
+                    link_seconds: rec.link_seconds,
+                });
+            }
         }
     }
 
@@ -686,6 +729,8 @@ fn execute_build(
         .arg(&target)
         .arg("--jobs")
         .arg(args.jobs.to_string())
+        .arg("--profile")
+        .arg(args.profile.as_str())
         .arg("--stage-only");
     if let Some(vm) = vm_src {
         cmd.arg("--vm-src").arg(vm);
@@ -752,9 +797,15 @@ fn execute_build(
         .arg(&stage.manifest_path)
         .arg("--target-dir")
         .arg(&target);
-    if stage.release {
+    let profile_dir = if stage.release && stage.profile == "compact" {
+        cargo.arg("--profile").arg("compact");
+        "compact"
+    } else if stage.release {
         cargo.arg("--release");
-    }
+        "release"
+    } else {
+        "debug"
+    };
     let cargo_out = cargo
         .output()
         .map_err(|e| format!("aace.desktop/spawn-cargo: {e}"))?;
@@ -770,7 +821,6 @@ fn execute_build(
             log_path.display()
         ));
     }
-    let profile_dir = if stage.release { "release" } else { "debug" };
     let built_exe = target.join(profile_dir).join(&stage.bin_name);
     if !built_exe.is_file() {
         return Err(format!(
@@ -796,6 +846,7 @@ fn execute_build(
 
     let build_record = BuildRecord {
         backend: args.backend.as_str().to_owned(),
+        profile: stage.profile,
         package: stage.package,
         frontend_seconds: stage.frontend_seconds,
         compile_seconds: stage.compile_seconds,
@@ -814,6 +865,7 @@ fn execute_build(
         ok: true,
         reused: false,
         backend: rec.backend,
+        profile: rec.profile,
         source: source.display().to_string(),
         out: out.display().to_string(),
         sdk_digest: sdk.manifest.sdk_digest.clone(),
@@ -1035,8 +1087,9 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
                         );
                     } else {
                         println!(
-                            "AACE desktop build OK: backend={} exe={} ({:.2} MiB, sha256={})",
+                            "AACE desktop build OK: backend={} profile={} exe={} ({:.2} MiB, sha256={})",
                             summary.backend,
+                            summary.profile,
                             summary.executable,
                             summary.bytes as f64 / 1_048_576.0,
                             &summary.sha256[..12.min(summary.sha256.len())]
@@ -1208,6 +1261,7 @@ mod tests {
         let (sha, bytes) = sha256_file_hex(&exe).expect("hash exe");
         let record = BuildRecord {
             backend: "aac".to_owned(),
+            profile: "standard".to_owned(),
             package: "deadbeef".to_owned(),
             frontend_seconds: 0.1,
             compile_seconds: 1.0,
@@ -1299,6 +1353,46 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(zf.contains("aace.desktop/zero-fallback"), "{zf}");
+    }
+
+    #[test]
+    fn parses_host_profile_and_rejects_invalid() {
+        let def = parse_args(&vec_s(&[
+            "build",
+            "examples/ui/002-counter",
+            "--backend",
+            "aac",
+            "--out",
+            "/tmp/o",
+        ]))
+        .expect("default profile");
+        assert_eq!(def.profile, AaceHostProfile::Standard);
+
+        let cmp = parse_args(&vec_s(&[
+            "build",
+            "examples/ui/002-counter",
+            "--backend",
+            "aac",
+            "--profile",
+            "compact",
+            "--out",
+            "/tmp/o",
+        ]))
+        .expect("compact profile");
+        assert_eq!(cmp.profile, AaceHostProfile::Compact);
+
+        let bad = parse_args(&vec_s(&[
+            "build",
+            "examples/ui/002-counter",
+            "--backend",
+            "aac",
+            "--profile",
+            "tiny",
+            "--out",
+            "/tmp/o",
+        ]))
+        .unwrap_err();
+        assert!(bad.contains("invalid-profile"), "{bad}");
     }
 
     #[test]

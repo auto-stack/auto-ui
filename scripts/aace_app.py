@@ -112,6 +112,8 @@ def main():
                      help="Emit Cargo project and stage.json without running cargo build (for Rust CLI driver)")
     arg.add_argument("--async-read", action="append", default=[],
                      help="Opt-in read-only async handler binding as <Msg>=<fn> (repeatable)")
+    arg.add_argument("--profile", choices=("standard", "compact"), default="standard",
+                     help="Host release profile: standard (default) or compact (opt-in size-optimized LTO+abort)")
     a = arg.parse_args()
     if (a.backend == "aav") != bool(a.vm_src):
         arg.error("use --vm-src only and always with --backend aav")
@@ -143,11 +145,12 @@ def main():
     if a.stage_only:
         staged = aace_app_window.build(
             a.out, a.source, source, rust, a.target, lib,
-            stage_only=True, async_reads=async_reads or None,
+            stage_only=True, async_reads=async_reads or None, profile=a.profile,
         )
         write_json(a.out / "stage.json", dict(
             schema="aace.desktop.stage/1",
             backend=a.backend,
+            profile=a.profile,
             package=package["package_sha256"],
             package_id=staged["package_id"],
             crate_name=staged["crate_name"],
@@ -162,9 +165,10 @@ def main():
         return
     exe = aace_app_window.build(
         a.out, a.source, source, rust, a.target, lib,
-        async_reads=async_reads or None,
+        async_reads=async_reads or None, profile=a.profile,
     )
-    write_json(a.out / "build.json", dict(backend=a.backend, package=package["package_sha256"],
+    write_json(a.out / "build.json", dict(backend=a.backend, profile=a.profile,
+               package=package["package_sha256"],
                frontend_seconds=analyzed-start, compile_seconds=generated-analyzed,
                link_seconds=time.perf_counter()-generated, executable=str(exe),
                bytes=exe.stat().st_size, sha256=digest(exe)))

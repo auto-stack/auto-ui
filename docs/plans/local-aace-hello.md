@@ -347,5 +347,20 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
   - 新增 `auto-ui-tool aace-desktop shell-pack <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify]` 子命令：强制 `m8.aace-sdk/1` 校验与零回退（`--vm-src` 与 `aac`/`aa2r` 同传直接报 `aace.desktop/zero-fallback` 退出码 2），Rust 逐面校验 `shell-pack-build.json` 中 5 份源码、生成 Rust 与 AAC 静态库的 SHA-256，并在 `--verify` 时由 Rust 直接执行 `cargo test --offline --release`。
   - 端到端实测通过：`aace_desktop` 6/6 Rust 单测通过；`002-counter` 三路构建 + `--reuse --self-check`（均 `10 view nodes`）；`auto-calendar` AAC Release 携带 `--async-read RunSearch=events_search --async-read ExportIcs=export_ics` 构建（`44.62 MiB`）+ `--self-check`（`293 view nodes`）；`auto-os/shell` 三路 `shell-pack --verify` 全通（AAV `compile 9.56 s / verify 56.34 s`，AAC `compile 17.53 s / verify 11.80 s`，AA2R `compile 22.67 s / verify 12.50 s`）。
 
+### 2027-01-01 · Spark Linux ARM64 试点（r17：宿主二进制体积归因与 opt-in `--profile compact` + Store `view()` 热点优化与真 X11 等价性）
+
+在不修改任何应用源码、示例、包目录与 Cranelift 后端、且保持默认 `standard` 路径零变化的前提下完成三项实证工作（仅本地提交未推送）：
+
+- **Release 体积归因与受控紧凑宿主 `--profile compact`**：
+  - 归因 `002-counter` AAC Release（`40.37 MiB`）：`.text` `26.16 MiB`（64.8%）、`.rodata` `5.53 MiB`（13.7%）、unwind 表（`.eh_frame`+`.eh_frame_hdr`+`.gcc_except_table`）`5.16 MiB`（12.8%）；按未剥离符号归因 99.8% 为公共宿主栈（`core`/`alloc` 单态化 `7.16 MiB`、`rav1e`/`exr`/`image`/`zune_jpeg`/`image_webp` `3.22 MiB`、`auto_ui_runtime`/`auto_ui_dialect` `2.24 MiB`、`naga`/`wgpu` `1.72 MiB`、`zbus`/`zvariant` `1.00 MiB`）。
+  - 在 `scripts/{aace_link.py,aace_app_window.py,aace_app.py}` 与 `crates/auto-ui-tools/src/aace_desktop.rs` 新增 `--profile <standard|compact>`（`compact` 为独立 `[profile.compact]`：`opt-level="s"` + `lto="thin"` + `codegen-units=1` + `panic="abort"` + `strip="symbols"`，缓存隔离于 `target-desktop/compact/`，默认 `standard` 清单逐字节不变），`auto-ui-tools` 7/7 单元测试全通。
+  - 7 组公平 A/B 对比（产物 `plan-artifacts/aace-spark/bench/compact_host_ab.json`）：体积统一收缩 **37.3%–39.0%**（`002-counter` AAV `40.81 → 25.18 MiB`、AAC `40.37 → 24.62 MiB`、AA2R `40.37 → 24.62 MiB`；`AutoCalc` AAC `41.31 → 25.31 MiB`、AA2R `40.87 → 25.06 MiB`；`auto-calendar` AAC `44.56 → 27.94 MiB`、AA2R `43.50 → 27.19 MiB`），峰值 RSS 降 `0.4–1.8 MiB`，`--self-check` 持平或更低；热链接耗时由 `10–30 s` 增至 `35–84 s`。
+  - 真 X11 等价性验证（`DISPLAY=:1` + `lvp_icd.json`，`plan-artifacts/aace-spark/bench/compact_live_x11_parity.json`）：7/7 组 `standard` vs `compact` 的渲染态 AURA 树、PNG 截图 SHA-256 与真窗按钮点击 **100% 逐字节一致**（`compact` 首帧 `243–245 ms` 均快于 `standard` `246–258 ms`）。
+- **Store `view()` 热路径优化（`Style::parse` 无锁线程局部缓存 + `aace_store_view.py` 借用与静态样式折叠）**：
+  - `crates/auto-ui-compiler/src/style/mod.rs`：将 `parse_cache` 升级为线程局部按 6-bit 槽位（5 断点 + `dark_mode`）无锁表、`Style::parse` 专属 `get_style`（跳过废弃 `unmapped` `Vec<String>` 克隆）及空串零分配快路径；`auto-ui-compiler` 150/150 `style` 单测全通（含深浅主题与断点槽位切换专项测试）。
+  - `scripts/aace_store_view.py`：新增 `expr_ref` 借用路径（消除 `for` 循环与 `self.model[...]`/`item.field` 链路中的深层 `serde_json::Value` 克隆）、无 `json!()` 堆分配字面量比较与编译期静态样式串折叠（保留 `AACE_STORE_VIEW_OPT=0` 开关用于 A/B 对照）。
+  - `scripts/bench_aace_view.py` 单核（`taskset -c 0`）三轮交错 A/B 实测（`plan-artifacts/aace-spark/bench/view_opt_ab.json`，8/8 组默认/暗色/窄屏三态 `View` 树摘要 `parity=OK`）：`auto-calendar`（293 节点，AAV/AAC/AA2R）`479–486 µs → 325–330 µs → 141–146 µs`（总提速 **3.33×–3.44× / -70.5%**，纯代码生成 **2.26×–2.31× / -56.4%**）；`auto-jade`（186 节点，三路）`219–226 µs → 102–106 µs`（**2.12×–2.15×**）；`auto-os/shell`（53 节点，AAC/AA2R）`38.0–38.1 µs → 16.4–16.7 µs`（**2.28×–2.33×**）。
+- **端到端真窗复验与回归**：`test_aace_calendar_async.py`（AAC 异步挂起 + 真 X11 `--iced-probe`）全通；`test_aace_autoos_shell.py`（AAC/AA2R 五面 + 真 X11 `shell`/`desktop` AURA 与 PNG 逐字节一致）全通；双仓零符号链接，`examples/`、`packages/` 与各产品仓源码零改动。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。

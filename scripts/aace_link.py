@@ -12,7 +12,7 @@ UI = Path(__file__).resolve().parents[1]
 TEMPLATES = UI / "crates/auto-ui-runtime/examples/aace_hello_window"
 
 
-def manifest(name, *, retained_grid=False, video=False, autodown=False):
+def manifest(name, *, retained_grid=False, video=False, autodown=False, compact=False):
     features = []
     if retained_grid:
         features.append("aace-retained-grid")
@@ -35,6 +35,15 @@ def manifest(name, *, retained_grid=False, video=False, autodown=False):
                 ad_path = json.dumps(cand.as_posix(), ensure_ascii=False)
                 autodown_dep = f"\nautodown-core = {{ path = {ad_path} }}"
                 break
+    compact_profile = '''
+[profile.compact]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+''' if compact else ""
     return f'''[workspace]
 resolver = "2"
 
@@ -72,14 +81,20 @@ opt-level = 3
 [profile.release]
 opt-level = 2
 strip = "symbols"
-'''
+{compact_profile}'''
 
 
-def _build(project, name, target, release, record, prefix):
+def _build(project, name, target, release, record, prefix, *, profile="standard"):
     cmd = ["cargo", "build", "--offline", "--jobs", "5", "--manifest-path",
            str(project / "Cargo.toml"), "--target-dir", str(target)]
-    if release:
+    if release and profile == "compact":
+        cmd.extend(["--profile", "compact"])
+        profile_dir = "compact"
+    elif release:
         cmd.append("--release")
+        profile_dir = "release"
+    else:
+        profile_dir = "debug"
     (record / f"{prefix}command.json").write_text(
         json.dumps(dict(cwd=str(UI), argv=cmd), ensure_ascii=False, indent=2),
         encoding="utf-8")
@@ -89,7 +104,7 @@ def _build(project, name, target, release, record, prefix):
     if status.returncode:
         raise ValueError(f"native Cargo build failed ({status.returncode}), see {log}")
     suffix = ".exe" if os.name == "nt" else ""
-    return target / ("release" if release else "debug") / (name + suffix)
+    return target / profile_dir / (name + suffix)
 
 
 def _palettes(project, themes, target, release):

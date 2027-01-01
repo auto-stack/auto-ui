@@ -82,37 +82,39 @@ pub mod profile {
 /// 超限整体清空（模板类串词表有限，上限仅为病态调用面兜底）。
 mod parse_cache {
     use super::{theme, Breakpoint, Style};
+    use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::OnceLock;
 
     type Entry = (Style, Vec<String>);
     const SLOTS: usize = 64;
     const CLASS_CAP: usize = 4096;
 
-    type Table = Mutex<HashMap<String, Box<[Option<Arc<Entry>>; SLOTS]>>>;
+    type SlotTable = Box<[Option<HashMap<String, Entry>>; SLOTS]>;
 
-    fn table() -> &'static Table {
-        static TABLE: OnceLock<Table> = OnceLock::new();
-        TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+    thread_local! {
+        static LOCAL: RefCell<SlotTable> =
+            RefCell::new(Box::new(std::array::from_fn(|_| None)));
     }
 
     /// 当前主题门控槽位：bit0..4 = sm/md/lg/xl/2xl 命中，bit5 = dark。
     fn slot() -> usize {
         let width = theme::window_width();
         let mut s = 0usize;
-        for (i, bp) in [
-            ("sm", Breakpoint::Sm),
-            ("md", Breakpoint::Md),
-            ("lg", Breakpoint::Lg),
-            ("xl", Breakpoint::Xl),
-            ("2xl", Breakpoint::Xxl),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if width >= bp.1.min_width() {
-                s |= 1 << i;
-            }
+        if width >= Breakpoint::Sm.min_width() {
+            s |= 1 << 0;
+        }
+        if width >= Breakpoint::Md.min_width() {
+            s |= 1 << 1;
+        }
+        if width >= Breakpoint::Lg.min_width() {
+            s |= 1 << 2;
+        }
+        if width >= Breakpoint::Xl.min_width() {
+            s |= 1 << 3;
+        }
+        if width >= Breakpoint::Xxl.min_width() {
+            s |= 1 << 4;
         }
         if theme::dark_mode() {
             s |= 1 << 5;
@@ -120,23 +122,40 @@ mod parse_cache {
         s
     }
 
-    pub fn get(input: &str) -> Option<Arc<Entry>> {
+    pub fn get(input: &str) -> Option<Entry> {
         if !enabled() {
             return None;
         }
-        let guard = table().lock().expect("style parse cache poisoned");
-        guard.get(input).and_then(|slots| slots[slot()].clone())
+        let s = slot();
+        LOCAL.with(|cell| {
+            let tbl = cell.borrow();
+            tbl[s].as_ref()?.get(input).cloned()
+        })
+    }
+
+    /// Hot path for `Style::parse`: clones only the parsed `Style`, skipping the
+    /// unused `Vec<String>` unmapped report and avoiding any global `Mutex`.
+    pub fn get_style(input: &str) -> Option<Style> {
+        if !enabled() {
+            return None;
+        }
+        let s = slot();
+        LOCAL.with(|cell| {
+            let tbl = cell.borrow();
+            tbl[s].as_ref()?.get(input).map(|(st, _)| st.clone())
+        })
     }
 
     pub fn put(input: &str, parsed: &Entry) {
-        let mut guard = table().lock().expect("style parse cache poisoned");
-        if guard.len() >= CLASS_CAP && !guard.contains_key(input) {
-            guard.clear();
-        }
-        let slots = guard
-            .entry(input.to_string())
-            .or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
-        slots[slot()] = Some(Arc::new((parsed.0.clone(), parsed.1.clone())));
+        let s = slot();
+        LOCAL.with(|cell| {
+            let mut tbl = cell.borrow_mut();
+            let map = tbl[s].get_or_insert_with(HashMap::new);
+            if map.len() >= CLASS_CAP && !map.contains_key(input) {
+                map.clear();
+            }
+            map.insert(input.to_string(), (parsed.0.clone(), parsed.1.clone()));
+        });
     }
 
     /// 缓存开关（默认开；`AUTO_STYLE_CACHE=0` 关——AC-05 前后对比的
@@ -267,9 +286,29 @@ impl Style {
     }
     /// Parse a style string into a Style collection
     pub fn parse(input: &str) -> Result<Self, String> {
-        // Plan 527 T1: route through parse_reported and drop the report —
-        // legacy callers keep the exact silent-drop behavior (compat risk 0).
-        Ok(Self::parse_reported(input).0)
+        if input.is_empty() {
+            if profile::enabled() {
+                profile::record_parse(0);
+            }
+            return Ok(Self::default());
+        }
+        let __p631_t0 = profile::enabled().then(std::time::Instant::now);
+        if parse_cache::enabled() {
+            if let Some(style) = parse_cache::get_style(input) {
+                if let Some(t0) = __p631_t0 {
+                    profile::record_parse(t0.elapsed().as_nanos() as u64);
+                }
+                return Ok(style);
+            }
+        }
+        let parsed = Self::parse_reported_uncached(input);
+        if let Some(t0) = __p631_t0 {
+            profile::record_parse(t0.elapsed().as_nanos() as u64);
+        }
+        if parse_cache::enabled() {
+            parse_cache::put(input, &parsed);
+        }
+        Ok(parsed.0)
     }
 
     /// Plan 527 T1: parse with an explicit report channel — tokens that fail
@@ -284,27 +323,26 @@ impl Style {
     /// 命中断点进 base(Plan 409 md+ 语义升级为真实断点),未命中仅登记
     /// variant_classes(可见不静默;窗口 resize 触发 view 重建→重解析生效)。
     pub fn parse_reported(input: &str) -> (Self, Vec<String>) {
+        if input.is_empty() {
+            if profile::enabled() {
+                profile::record_parse(0);
+            }
+            return (Self::default(), Vec::new());
+        }
         // PLAN-631 T-01：P631_PROFILE=1 时采集单次 parse 耗时（剖析门控，
         // 关闭时仅一次 relaxed 读）。
         let __p631_t0 = profile::enabled().then(std::time::Instant::now);
-        // PLAN-631 T-03：类串→Style intern 缓存（剖析 T-01 定位的热区：
-        // 67 行列表单次重建 ~2600 次 parse、占 builder ~70-80%）。命中时
-        // 克隆已解析 Style（Vec<StyleClass> 浅枚举克隆 ≪ 逐 token 解析）。
-        //
-        // 键完备性：parse 输出 = f(input, 断点布尔向量, dark_mode)——
-        // responsive/dark 门控只做与固定阈值的比较，故键取 (类串, 5 断点
-        // 命中位 + dark) 六位槽位；窗口 resize 在同一断点域内恒命中，跨域
-        // 产生新槽。槽位族上限 64，二级表项按需分配。
+        // PLAN-631 T-03 + AACE r17：线程局部按槽位缓存（零全局锁、零 Arc 原子计数）。
         if parse_cache::enabled() {
             if let Some(hit) = parse_cache::get(input) {
-                if let (Some(t0), true) = (__p631_t0, profile::enabled()) {
+                if let Some(t0) = __p631_t0 {
                     profile::record_parse(t0.elapsed().as_nanos() as u64);
                 }
-                return (hit.0.clone(), hit.1.clone());
+                return hit;
             }
         }
         let parsed = Self::parse_reported_uncached(input);
-        if let (Some(t0), true) = (__p631_t0, profile::enabled()) {
+        if let Some(t0) = __p631_t0 {
             profile::record_parse(t0.elapsed().as_nanos() as u64);
         }
         if parse_cache::enabled() {
@@ -1060,6 +1098,37 @@ mod plan095_tests {
     /// PLAN-814 R3-05：T-02 大迁移时被丢的回归（203e2ce91 在册，V-05
     /// 勘误——测 design_tokens 配方注册与 aura 提取集成，归属
     /// compiler（aura owner）；语义逐字保持，经 UI 领域端口组合）。
+    #[test]
+    fn style_parse_cache_respects_dark_mode_and_responsive_breakpoints() {
+        let prev_dark = theme::dark_mode();
+        let prev_width = theme::window_width();
+
+        let input = "p-2 dark:bg-card md:flex lg:gap-4";
+
+        theme::set_dark_mode(false);
+        theme::set_window_width(500.0);
+        let s_light_sm = Style::parse(input).unwrap();
+        assert_eq!(s_light_sm, Style::parse(input).unwrap());
+        assert!(!s_light_sm.classes.iter().any(|c| matches!(c, StyleClass::Flex)));
+        assert!(!s_light_sm.classes.iter().any(|c| matches!(c, StyleClass::Gap(_))));
+
+        theme::set_dark_mode(true);
+        let s_dark_sm = Style::parse(input).unwrap();
+        assert_ne!(s_light_sm, s_dark_sm, "dark: variant must switch cache slot");
+
+        theme::set_window_width(1280.0);
+        let s_dark_lg = Style::parse(input).unwrap();
+        assert!(s_dark_lg.classes.iter().any(|c| matches!(c, StyleClass::Flex)));
+        assert!(s_dark_lg.classes.iter().any(|c| matches!(c, StyleClass::Gap(_))));
+
+        // Empty string fast path matches default.
+        assert_eq!(Style::parse("").unwrap(), Style::default());
+        assert_eq!(Style::parse_reported(""), (Style::default(), Vec::new()));
+
+        theme::set_dark_mode(prev_dark);
+        theme::set_window_width(prev_width);
+    }
+
     #[test]
     fn test_style_recipe_in_widget_extraction() {
         clear_style_recipes();
