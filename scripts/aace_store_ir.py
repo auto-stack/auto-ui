@@ -199,7 +199,7 @@ class Program:
                         self.stores[module] = key
                         self.store_by_name[key] = module
                     if kind == 'widget':
-                        if item.get("dependency") and self._is_stateless_widget(body):
+                        if (item.get("dependency") or args) and self._is_stateless_widget(body):
                             r_view = Reader(body)
                             r_view.take("view")
                             plist, pdefs = self._prop_params(args)
@@ -1382,6 +1382,10 @@ class Lower:
                 return api(90, 1)
             if key == "console_clear" and not args:
                 return api(90, 2)
+            if key in ("clipboard_set_text", "clipboard_set") and len(args) == 1:
+                return api(100, 0, args[0])
+            if key in ("clipboard_get_text", "clipboard_get") and not args:
+                return api(100, 1)
             if key in ("print", "shell_add_recent"):
                 return api(37)
             if key == "scroll_state" and len(args) == 1:

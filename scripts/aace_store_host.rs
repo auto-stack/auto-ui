@@ -1409,6 +1409,14 @@ impl Arena {
                 let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
                 http_op(x, a, b, c)?
             }
+            100 => match x {
+                0 => {
+                    let _ = clipboard_set(self.get(y)?.as_str()?);
+                    V::Bool(true)
+                }
+                1 => V::String(clipboard_get()),
+                _ => return None,
+            },
             _ => return None,
         };
         Some(self.put(value))

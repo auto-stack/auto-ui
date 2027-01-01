@@ -1308,6 +1308,7 @@ class Layout:
                 style = f'&format!("{{}} {{}}",{style}, if {active} {{"bg-accent"}} else {{"bg-transparent"}})'
             disabled = self.test(props.pop("disabled")) if 'disabled' in props else (
                 'true' if action == "AppMsg::__NoAction" else 'false')
+            props.pop('key', None)
             props.pop('size', None)
             props.pop('aria-pressed', None)
             for ev in ('onfocus', 'onblur'):
@@ -1376,14 +1377,22 @@ class Layout:
                 family = json.loads(design.take())
             imports = p.package["modules"][p.entry]["imports"]
             check(family in imports["themes.themes"], f"unknown theme {family}")
-            for token in ("mode",":","if","."):
-                design.take(token)
-            dark = design.name()
-            for token in ('{','"dark"','}','else','{','"light"','}'):
-                design.take(token)
-            check(not design.peek() and p.fields[dark][0] == "bool", "invalid design")
+            design.take("mode")
+            design.take(":")
+            if design.peek() in ('"dark"', '"light"'):
+                static_dark = (design.take() == '"dark"')
+                dark = None
+                check(not design.peek(), "invalid design")
+            else:
+                static_dark = None
+                for token in ("if", "."):
+                    design.take(token)
+                dark = design.name()
+                for token in ('{','"dark"','}','else','{','"light"','}'):
+                    design.take(token)
+                check(not design.peek() and p.fields[dark][0] == "bool", "invalid design")
         else:
-            dynamic, dark, family = None, None, "Auto"
+            dynamic, dark, static_dark, family = None, None, None, "Auto"
         variants, routes = [], []
         for name, types in p.messages.items():
             if not types:
@@ -1538,6 +1547,19 @@ class Layout:
         if theme::theme_name() != family || theme::dark_mode() != dark {{
             if let Some(tree) = theme::lookup_theme_tree(family) {{
                 let _ = theme::publish_design_candidate(Some(theme::ThemeCandidate::Tree(tree)), Some(dark));
+            }}
+        }}'''
+        elif static_dark is not None:
+            fam_expr = f'self.model["{dynamic}"].as_str().unwrap()' if dynamic else quote(family)
+            dval = "true" if static_dark else "false"
+            theme_sync = f'''
+        let family = {fam_expr};
+        let dark = {dval};
+        if theme::theme_name() != family || theme::dark_mode() != dark {{
+            if let Some(tree) = theme::lookup_theme_tree(family) {{
+                let _ = theme::publish_design_candidate(Some(theme::ThemeCandidate::Tree(tree)), Some(dark));
+            }} else {{
+                theme::set_dark_mode(dark);
             }}
         }}'''
         if self.async_reads:

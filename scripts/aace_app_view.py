@@ -799,15 +799,16 @@ def number_editor(layout):
 def design_method(schema, dynamic, dark):
     accent = ('theme::set_accent_name(&self.accent_color);'
               if schema.fields.get('accent_color') == 'String' else '')
+    dark_expr = ("true" if dark is True else "false") if isinstance(dark, bool) else f"self.{dark}"
     if dynamic:
-        apply = f'''if theme::theme_name() != self.{dynamic} || theme::dark_mode() != self.{dark} {{
+        apply = f'''if theme::theme_name() != self.{dynamic} || theme::dark_mode() != {dark_expr} {{
             if let Some(tree) = theme::lookup_theme_tree(&self.{dynamic}) {{
                 let _ = theme::publish_design_candidate(
-                    Some(theme::ThemeCandidate::Tree(tree)), Some(self.{dark}));
+                    Some(theme::ThemeCandidate::Tree(tree)), Some({dark_expr}));
             }}
         }}'''
     else:
-        apply = f'theme::set_dark_mode(self.{dark});'
+        apply = f'theme::set_dark_mode({dark_expr});'
     return f'''fn __apply_design(&self) {{
         use auto_ui_runtime::ui::style::theme;
         {apply}
@@ -1047,13 +1048,20 @@ def emit(source, package):
     imports = package["modules"][package["entry_module"]]["imports"]
     if family not in imports.get("themes.themes", []):
         raise ValueError(f"undeclared theme {family!r}")
-    for token in ("mode", ":", "if", "."):
-        design.take(token)
-    dark = design.name()
-    for token in ("{", '"dark"', "}", "else", "{", '"light"', "}"):
-        design.take(token)
-    if design.peek() or schema.fields.get(dark) != "bool":
-        raise ValueError("invalid design mode")
+    design.take("mode")
+    design.take(":")
+    if design.peek() in ('"dark"', '"light"'):
+        dark = (design.take() == '"dark"')
+        if design.peek():
+            raise ValueError("invalid design mode")
+    else:
+        for token in ("if", "."):
+            design.take(token)
+        dark = design.name()
+        for token in ("{", '"dark"', "}", "else", "{", '"light"', "}"):
+            design.take(token)
+        if design.peek() or schema.fields.get(dark) != "bool":
+            raise ValueError("invalid design mode")
     styles = schema.styles
     schema.styles = resolve_styles(styles, package)
     layout = Layout(source, schema)

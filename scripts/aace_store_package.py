@@ -124,9 +124,14 @@ class Reader:
 
 
 def is_store(root):
-    if any(re.search(rb'(?m)^\s*(?:pub\s+)?store\s+[A-Za-z_]\w*\s*\{', p.read_bytes())
-           for p in (root / "src/front").glob("*.at")):
-        return True
+    front = root / "src/front"
+    if front.is_dir():
+        for p in front.glob("*.at"):
+            raw = p.read_bytes()
+            if re.search(rb'(?m)^\s*(?:pub\s+)?store\s+[A-Za-z_]\w*\s*\{', raw):
+                return True
+            if re.search(rb'(?m)^\s*var\s+[A-Za-z_]\w*\s*=\s*\[\s*\]', raw):
+                return True
     pac = root / "pac.at"
     if not pac.is_file():
         return False
@@ -474,7 +479,11 @@ def resolve_store(root, entry):
             check(alias in resolved_deps, f"no referenced widgets in dependency {alias}")
     stores = [k for k, m in modules.items() if any(d["kind"] == "store" for d in m["declarations"])]
     has_widget_pkg = any((Path(dep["root"]) / "package.at").is_file() for dep in deps.values())
-    check((len(stores) >= 1 or has_widget_pkg) and entry.stem in modules,
+    has_dynamic_list = any(
+        re.search(rb'(?m)^\s*var\s+[A-Za-z_]\w*\s*=\s*\[\s*\]', Path(m["path"]).read_bytes())
+        for m in modules.values()
+    )
+    check((len(stores) >= 1 or has_widget_pkg or has_dynamic_list) and entry.stem in modules,
           "expected at least one Store or widget package and one root")
     theme_names = []
     checked_mods = set()
