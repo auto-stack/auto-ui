@@ -528,7 +528,9 @@ class Layout:
             kind = pascal if pascal in self.p.widgets else kebab
         self.controls[kind] += 1
         if kind == "outlet":
-            check(self.module == self.p.entry and self.p.routes and not self.pages,
+            if not self.p.routes:
+                return 'View::col().style("flex-1 w-full bg-background").build()'
+            check(self.module == self.p.entry and not self.pages,
                   "an outlet requires a single routed shell")
             cases = []
             for _, module in self.p.routes:
@@ -828,6 +830,8 @@ class Layout:
         elif kind in ("scroll", "scroll-pane"):
             orientation = props.pop("orientation", props.pop("axis", ("lit", "vertical")))
             props.pop("controller", None)
+            props.pop("anchor-target", None)
+            props.pop("anchor-revision", None)
             axes = {
                 "horizontal": "ScrollAxes::X",
                 "x": "ScrollAxes::X",
@@ -1022,6 +1026,8 @@ class Layout:
                         on_change = f"Some(AppMsg::{mname})"
             for opt_k in ("format", "doc_links", "lossless_mode", "doc_uid", "doc_key", "doc_rev",
                           "can_edit", "show_actions", "dark_mode", "placeholder",
+                          "reading_mode", "reading_chapter_id", "reading_card_id", "reading_target_id",
+                          "onbookselect",
                           "on:open-doc-link", "on:rich-patch", "on:rich-fallback",
                           "on:rich-undo", "on:rich-redo"):
                 props.pop(opt_k, None)
@@ -1064,6 +1070,7 @@ class Layout:
             props.pop('item-count', None)
             props.pop('positioned-children', None)
             props.pop('retain-hidden', None)
+            props.pop('scroll-anchor', None)
             for ev in list(props):
                 if ev in ('ondragstart', 'ondragover.prevent', 'ondrop', 'onfocus', 'onblur', 'ondblclick') or ev.startswith('onkeydown.'):
                     self.action(props.pop(ev))
@@ -1162,7 +1169,8 @@ class Layout:
                 elif 'onenter.exact' in props:
                     out += f'.on_submit({self.action(props.pop("onenter.exact"))})'
                 for opt in ('oncompositionstart', 'oncompositionend', 'onfocus', 'onblur',
-                            'aria-label', 'aria-describedby', 'aria-invalid', 'required', 'readonly', 'title'):
+                            'aria-label', 'aria-describedby', 'aria-invalid', 'required', 'readonly',
+                            'title', 'height', 'width', 'rows', 'cols'):
                     props.pop(opt, None)
                 if 'disabled' in props:
                     out += f'.disabled({self.test(props.pop("disabled"))})'
@@ -1417,7 +1425,17 @@ class Layout:
             tpre = f'Some({self.string(props.pop("preedit"))}).filter(|s| !s.is_empty())' if "preedit" in props else "None"
             ton_sel = f'Some({self.action(props.pop("onselect"))})' if "onselect" in props else "None"
             ton_menu = f'Some({self.action(props.pop("onmenu"))})' if "onmenu" in props else "None"
-            ton_in = f'Some({self.action(props.pop("oninput"))})' if "oninput" in props else "None"
+            ton_in = "None"
+            if "oninput" in props:
+                ev_ti = props.pop("oninput")
+                ref_ti = ev_ti[1] if ev_ti[0] == "call" else ev_ti
+                if ref_ti[0] == "model":
+                    mname_ti = self.p.name(self.module, ref_ti[1])
+                    mtypes_ti = self.p.messages.get(mname_ti, [])
+                    if not mtypes_ti:
+                        ton_in = f"Some(AppMsg::{mname_ti})"
+                    elif mtypes_ti == ["str"]:
+                        ton_in = f"Some(AppMsg::{mname_ti}(String::new()))"
             tcr = f'integer(&({self.expr(props.pop("cursor_row"))})).unwrap_or(0).max(0) as u16' if "cursor_row" in props else "0u16"
             tcc = f'integer(&({self.expr(props.pop("cursor_col"))})).unwrap_or(0).max(0) as u16' if "cursor_col" in props else "0u16"
             thist = f'integer(&({self.expr(props.pop("history"))})).unwrap_or(0)' if "history" in props else "0"
@@ -1434,6 +1452,10 @@ class Layout:
                 f'on_input: {ton_in}, cursor_row: {tcr}, cursor_col: {tcc}, history: {thist}, '
                 f'scheme: {tscheme}, shortcuts: vec![{", ".join(tshort)}], style: Style::parse({style}).ok() }}'
             )
+        elif kind == "doc-surface":
+            for opt in ("url", "height", "width", "id", "title"):
+                props.pop(opt, None)
+            out = self.group(nodes, "col", style) if nodes else f'View::col().style({style}).build()'
         elif kind == "image_surface":
             src = self.string(props.pop("src"))
             for opt in ("cache_identity", "alt", "fit", "zoom", "offset_x", "offset_y", "rotation"):
@@ -1853,7 +1875,7 @@ impl App {{
     pub fn new() -> Self {{
         let mut app = Self{{ model: json!({{}}), db: json!({{}}), temporary: false, query_cache: Default::default(){defaults} }};
         assert!(app.initialize(), "Store initialization failed, local database left unchanged");
-        app.on(AppMsg::Init);
+        {"app.on(AppMsg::Init);" if "Init" in p.messages else ""}
         app
     }}
     {named}

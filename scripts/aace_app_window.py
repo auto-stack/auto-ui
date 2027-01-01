@@ -60,6 +60,113 @@ path = {quote(native_std.as_posix())}
 [dependencies.tempfile]
 version = "3"
 '''
+    if package.get("rust_sidecars"):
+        extra = []
+        seen_deps = set()
+        for dname, dspec in package.get("rust_sidecar_deps", []):
+            if dname in seen_deps:
+                continue
+            seen_deps.add(dname)
+            if f"{dname} =" in manifest or f"[dependencies.{dname}]" in manifest:
+                continue
+            if os.name != "nt" and dname == "windows":
+                stub_dir = folder / "windows_stub"
+                (stub_dir / "src").mkdir(parents=True, exist_ok=True)
+                (stub_dir / "Cargo.toml").write_text(
+                    '[package]\nname = "windows"\nversion = "0.58.0"\nedition = "2021"\n',
+                    encoding="utf-8",
+                )
+                (stub_dir / "src/lib.rs").write_text(
+                    '''#![allow(non_snake_case, dead_code, unused_variables)]
+pub mod core {
+    #[derive(Debug, Clone)]
+    pub struct Error(pub &'static str);
+    impl std::fmt::Display for Error {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) }
+    }
+    impl std::error::Error for Error {}
+    pub type Result<T> = std::result::Result<T, Error>;
+    #[derive(Debug, Clone, Default)]
+    pub struct HSTRING(pub String);
+    impl HSTRING {
+        pub fn to_string_lossy(&self) -> String { self.0.clone() }
+    }
+    impl From<&str> for HSTRING {
+        fn from(s: &str) -> Self { Self(s.to_owned()) }
+    }
+}
+pub mod Storage {
+    pub mod Streams {
+        use crate::core::{Error, Result};
+        pub struct InputStream;
+        pub struct AsyncOp<T>(std::marker::PhantomData<T>);
+        impl<T> AsyncOp<T> {
+            pub fn get(&self) -> Result<T> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+        }
+        pub struct DataReader;
+        impl DataReader {
+            pub fn CreateDataReader(_s: &InputStream) -> Result<Self> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+            pub fn LoadAsync(&self, _n: u32) -> Result<AsyncOp<u32>> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+            pub fn ReadBytes(&self, _b: &mut [u8]) -> Result<()> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+        }
+    }
+}
+pub mod Media {
+    pub mod Devices {
+        use crate::core::{Error, HSTRING, Result};
+        pub enum AudioDeviceRole { Default }
+        pub struct MediaDevice;
+        impl MediaDevice {
+            pub fn GetDefaultAudioRenderId(_r: AudioDeviceRole) -> Result<HSTRING> {
+                Err(Error("windows WinRT API unavailable on non-Windows host"))
+            }
+        }
+    }
+    pub mod SpeechSynthesis {
+        use crate::core::{Error, HSTRING, Result};
+        use crate::Storage::Streams::{AsyncOp, InputStream};
+        #[derive(Clone, Copy)]
+        pub enum VoiceGender { Male, Female }
+        #[derive(Clone)]
+        pub struct VoiceInformation;
+        impl VoiceInformation {
+            pub fn Id(&self) -> Result<HSTRING> { Ok(HSTRING::default()) }
+            pub fn DisplayName(&self) -> Result<HSTRING> { Ok(HSTRING::default()) }
+            pub fn Language(&self) -> Result<HSTRING> { Ok(HSTRING::default()) }
+            pub fn Gender(&self) -> Result<VoiceGender> { Ok(VoiceGender::Male) }
+        }
+        pub struct SpeechSynthesizerOptions;
+        impl SpeechSynthesizerOptions {
+            pub fn SetSpeakingRate(&self, _r: f64) -> Result<()> { Ok(()) }
+        }
+        pub struct SpeechSynthesisStream;
+        impl SpeechSynthesisStream {
+            pub fn Size(&self) -> Result<u64> { Ok(0) }
+            pub fn GetInputStreamAt(&self, _o: u64) -> Result<InputStream> { Ok(InputStream) }
+        }
+        pub struct SpeechSynthesizer;
+        impl SpeechSynthesizer {
+            pub fn new() -> Result<Self> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+            pub fn DefaultVoice() -> Result<VoiceInformation> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+            pub fn AllVoices() -> Result<Vec<VoiceInformation>> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+            pub fn SetVoice(&self, _v: &VoiceInformation) -> Result<()> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+            pub fn Options(&self) -> Result<SpeechSynthesizerOptions> { Err(Error("windows WinRT API unavailable on non-Windows host")) }
+            pub fn SynthesizeTextToStreamAsync(&self, _t: &HSTRING) -> Result<AsyncOp<SpeechSynthesisStream>> {
+                Err(Error("windows WinRT API unavailable on non-Windows host"))
+            }
+        }
+    }
+}
+''',
+                    encoding="utf-8",
+                )
+                extra.append('windows = { path = "windows_stub" }')
+                continue
+            extra.append(f"{dname} = {dspec}")
+        if "tokio" not in seen_deps and "tokio =" not in manifest and "[dependencies.tokio]" not in manifest:
+            extra.append('tokio = { version = "1", features = ["rt", "rt-multi-thread"] }')
+        if extra:
+            manifest = manifest.replace("[dependencies]\n", "[dependencies]\n" + "\n".join(extra) + "\n", 1)
     icon = Path(package["root"]) / "desktop/calculator.ico"
     steps = [
         'fn main() {',

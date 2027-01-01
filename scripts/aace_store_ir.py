@@ -27,6 +27,7 @@ BINARY = {name: index for index, name in enumerate(
 def params(tokens):
     r, result = Reader(tokens), []
     while r.peek():
+        r.accept("mut")
         key = r.name()
         r.accept(":")
         ty = "Val" if r.peek() in ("", ",") else r.typename()
@@ -231,6 +232,10 @@ class Program:
                     self.fragments[key] = (module, params(args), body)
                 elif kind == 'use_web':
                     self.web_components.add(key)
+                elif kind == 'use_web_fn':
+                    if not hasattr(self, "web_fns"):
+                        self.web_fns = set()
+                    self.web_fns.add(key)
                 else:
                     check(kind in ('use', 'design'), f"unexpected Store declaration {kind}")
         self.wire_callbacks()
@@ -555,8 +560,8 @@ class Program:
                     outputs[event_key] = ("multi", branches)
             for cname, branches in cb_branches.items():
                 if branches:
-                    uniq = {fn for _, _, fn in branches}
-                    self.callbacks[module][cname] = next(iter(uniq)) if len(uniq) == 1 else ("multi", branches)
+                    uniq = {fn.symbol: fn for _, _, fn in branches}
+                    self.callbacks[module][cname] = next(iter(uniq.values())) if len(uniq) == 1 else ("multi", branches)
                 else:
                     self.callbacks[module].pop(cname, None)
         # Unbound widget outputs still have their emit argument counts checked
@@ -910,6 +915,10 @@ class Program:
             else:
                 expected = [ty for _, ty in args]
             s.take("->")
+            if (module, name) in self.names and self.names[module, name].handler:
+                fn = self.names[module, name]
+                fn.tokens = s.block()
+                continue
             fn = self.add(module, name, args, None, s.block(), True)
             if module not in self.stores:
                 self.messages[fn.name] = expected
@@ -1264,6 +1273,10 @@ class Lower:
             except ValueError:
                 if ref[2] == "get_json" and len(node[2]) == 1:
                     return api(81, self.value(node[2][0]))
+                if ref[2] == "get" and len(node[2]) == 1:
+                    return api(99, 3, api(99, 0, self.value(node[2][0])))
+                if ref[2] in ("post", "post_json") and len(node[2]) == 2:
+                    return api(99, 4, self.value(node[2][0]), self.value(node[2][1]))
                 raise
         if ref[0] == "member" and ref[2] in ("as", "to") and len(node[2]) == 1 and node[2][0][0] == "id":
             target_ty = node[2][0][1]
@@ -1329,6 +1342,22 @@ class Lower:
                     return api(99, 10, args[0])
                 if key == "post" and len(args) == 2:
                     return api(99, 11, args[0], args[1])
+                if key == "upload_receive" and len(args) == 4:
+                    self.line(api(50, 0, args[2]))
+                    self.line(api(50, 1, args[3]))
+                    return api(99, 12, args[0], args[1])
+                if key == "upload_metadata" and len(args) == 1:
+                    return api(99, 13, args[0])
+                if key == "upload_commit" and len(args) == 2:
+                    return api(99, 14, args[0], args[1])
+                if key == "upload_reject" and len(args) == 3:
+                    self.line(api(50, 0, args[2]))
+                    return api(99, 15, args[0], args[1])
+                if key == "upload_error" and len(args) == 2:
+                    return api(99, 16, args[0], args[1])
+                if key == "file_response" and len(args) == 3:
+                    self.line(api(50, 0, args[2]))
+                    return api(99, 17, args[0], args[1])
                 if key == "transfer_download" and len(args) == 3:
                     self.line(api(50, 0, args[2]))
                     return api(99, 5, args[0], args[1])
@@ -1350,7 +1379,15 @@ class Lower:
                 for idx_a, extra in enumerate(args[2:]):
                     self.line(api(50, idx_a, extra))
                 return api(102, sub, *(args[:2]))
-            elif owner == ("id", "fs"):
+            elif owner == ("id", "zip") and "zip" not in self.locals:
+                zip_ops = {"list_json": (0, 1), "read_text": (1, 3), "extract_entry": (2, 4)}
+                check(key in zip_ops, f"unsupported zip.{key}")
+                sub, count = zip_ops[key]
+                check(count == len(args), f"incorrect argument count zip.{key}")
+                for idx_a, extra in enumerate(args[2:]):
+                    self.line(api(50, idx_a, extra))
+                return api(103, sub, *(args[:2]))
+            elif owner == ("id", "fs") and "fs" not in self.locals:
                 fs_ops = {
                     "join": (0, 2), "mtime": (1, 1), "read_dir_names": (2, 1),
                     "dir_names": (2, 1), "read_dir": (3, 1), "rename": (4, 2),
@@ -1362,7 +1399,9 @@ class Lower:
                     "delete": (16, 1), "tree": (19, 2), "read_text": (20, 1),
                     "metadata": (21, 1), "list_dir": (22, 1),
                     "versioned_read": (28, 1), "versioned_write": (29, 4),
+                    "read_text_range": (23, 3), "read_bytes": (24, 1), "write_bytes": (25, 2),
                     "parent": (36, 1), "filename": (37, 1), "ext": (17, 1), "open_default": (38, 1),
+                    "walk": (39, 1),
                     "read_file_b64": (30, 1), "b64_inspect": (31, 1),
                     "file_identity": (32, 1), "write_b64_exclusive": (34, 2),
                 }
@@ -1372,7 +1411,7 @@ class Lower:
                 for idx_a, extra in enumerate(args[2:]):
                     self.line(api(50, idx_a, extra))
                 return api(77, sub, *(args[:2]))
-            elif owner in (("id", "file"), ("id", "File")):
+            elif owner in (("id", "file"), ("id", "File")) and owner[1] not in self.locals:
                 file_ops = {
                     "is_dir": (10, 1), "size": (11, 1), "exists": (12, 1),
                     "create_dir": (13, 1), "write_text": (14, 2), "remove_dir": (15, 1),
@@ -1397,7 +1436,7 @@ class Lower:
                 raise ValueError(f"unsupported Regex.{key}/{len(args)}")
             elif owner == ("id", "frame") and key in ("begin_ms", "present_ms") and not args:
                 return api(92, 0 if key == "begin_ms" else 1)
-            elif owner == ("id", "path") and key == "extension" and len(args) == 1:
+            elif owner == ("id", "path") and "path" not in self.locals and key == "extension" and len(args) == 1:
                 return api(77, 17, args[0])
             elif owner == ("id", "image") and key == "thumb" and len(args) == 2:
                 return api(77, 18, args[0], args[1])
@@ -1468,10 +1507,11 @@ class Lower:
                     return api(97, 7, args[0])
                 if key == "keys" and len(args) == 1:
                     return api(97, 8, args[0])
-                check(len(args) == 1 and key in ("parse", "stringify", "from_value", "encode"),
+                check((len(args) == 1 or (key == "stringify" and len(args) in (2, 3)))
+                      and key in ("parse", "stringify", "from_value", "encode"),
                       f"unsupported json.{key}")
-                return api({"parse": 17, "stringify": 18, "from_value": 18, "encode": 18}[key], *args)
-            elif owner[0] == "id" and "back." + owner[1] in imports:
+                return api({"parse": 17, "stringify": 18, "from_value": 18, "encode": 18}[key], args[0])
+            elif owner[0] == "id" and owner[1] not in self.locals and "back." + owner[1] in imports:
                 module = "back." + owner[1]
             elif key == "find" and len(args) in (1, 2):
                 if len(args) == 1:
@@ -1487,8 +1527,10 @@ class Lower:
                 return api(99, 7, self.value(owner))
             elif key == "is_terminal" and not args:
                 return api(99, 6, self.value(owner))
-            elif key in ("to_upper", "upper") and not args:
+            elif key in ("to_upper", "upper", "to_uppercase") and not args:
                 return api(100, 5, self.value(owner))
+            elif key == "is_digit" and not args:
+                return api(100, 6, self.value(owner))
             elif key == "sort" and not args:
                 return api(98, 3, self.value(owner))
             elif key == "exec" and len(args) == 1:
@@ -1498,7 +1540,7 @@ class Lower:
             elif key == "last_insert_rowid" and not args:
                 return api(101, 4, self.value(owner))
             else:
-                op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0), "to_lower": (15, 0),
+                op, count = {"push": (7, 1), "len": (5, 0), "lower": (15, 0), "to_lower": (15, 0), "to_lowercase": (15, 0),
                              "contains": (16, 1), "clone": (33, 0), "move": (33, 0), "substr": (34, 2),
                              "to_string": (39, 0), "to_str": (39, 0), "str": (39, 0), "trim": (42, 0),
                              "to_int": (43, 0), "parse_float": (52, 0), "to_float": (52, 0),
@@ -1507,7 +1549,7 @@ class Lower:
                              "ends_with": (67, 1), "pop": (70, 0), "codepoint_at": (78, 1),
                              "charCodeAt": (78, 1), "char_at": (79, 1), "to_codepoint": (80, 0),
                              "join": (84, 1), "len_bytes": (93, 0), "byte_len": (93, 0),
-                             "get": (4, 1)}[key]
+                             "get": (4, 1), "set": (9, 2)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
                 recv = self.value(owner)
                 if recv.count("ahost(") >= 4:
@@ -1535,11 +1577,48 @@ class Lower:
                 return api(90, 1)
             if key == "console_clear" and not args:
                 return api(90, 2)
+            if key in getattr(self.p, "web_fns", set()):
+                return self.p.literal("")
+            if key in (
+                "engine_spawn_ex", "engine_free", "engine_write_line", "engine_write_raw",
+                "engine_rows_for", "engine_pump_for", "engine_apply_resize_for",
+                "engine_viewport_cols", "engine_viewport_rows", "engine_cursor_row",
+                "engine_cursor_col", "engine_backlog_pending_mb", "engine_backlog_paused",
+                "engine_backlog_take_alerts", "engine_backlog_dropped", "engine_interrupt",
+                "engine_is_exited", "engine_menu_take", "window_width", "window_height",
+                "config_profiles", "config_default_profile", "config_profiles_full",
+                "config_spawn_program", "config_spawn_argv", "config_spawn_cwd",
+                "engine_scroll_pending_for", "engine_pend_resize_geom", "engine_history",
+            ):
+                t_ops = {
+                    "engine_spawn_ex": (7, 5), "engine_free": (1, 1),
+                    "engine_write_line": (2, 2), "engine_write_raw": (2, 2),
+                    "engine_rows_for": (5, 2), "engine_pump_for": (8, 2),
+                    "engine_apply_resize_for": (9, 2), "engine_viewport_cols": (10, 1),
+                    "engine_viewport_rows": (11, 1), "engine_cursor_row": (12, 1),
+                    "engine_cursor_col": (13, 1), "engine_backlog_pending_mb": (14, 1),
+                    "engine_backlog_paused": (15, 1), "engine_backlog_take_alerts": (16, 1),
+                    "engine_backlog_dropped": (17, 1), "engine_interrupt": (3, 1),
+                    "engine_is_exited": (6, 1), "engine_menu_take": (18, 0),
+                    "window_width": (19, 0), "window_height": (20, 0),
+                    "config_profiles": (21, 0), "config_default_profile": (22, 0),
+                    "config_profiles_full": (23, 0), "config_spawn_program": (24, 1),
+                    "config_spawn_argv": (25, 1), "config_spawn_cwd": (26, 1),
+                    "engine_scroll_pending_for": (27, 2), "engine_pend_resize_geom": (28, 2),
+                    "engine_history": (29, 1),
+                }
+                sub, count = t_ops[key]
+                check(count == len(args), f"incorrect argument count {key}")
+                for idx_a, extra in enumerate(args[2:]):
+                    self.line(api(50, idx_a, extra))
+                return api(102, sub, *(args[:2]))
             if key in ("clipboard_set_text", "clipboard_set") and len(args) == 1:
                 return api(100, 0, args[0])
             if key in ("clipboard_get_text", "clipboard_get") and not args:
                 return api(100, 1)
-            if key in ("print", "shell_add_recent"):
+            if key == "type_of" and len(args) == 1:
+                return api(97, 6, args[0])
+            if key in ("print", "shell_add_recent", "assert", "assert_eq"):
                 return api(37)
             if key == "scroll_state" and len(args) == 1:
                 return api(91, 0, args[0])

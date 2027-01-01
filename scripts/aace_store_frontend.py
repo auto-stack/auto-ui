@@ -18,11 +18,15 @@ def canonical(data):
             raw = data[item.start:attr.end]
             match = re.fullmatch(rb'#\[\s*api\s*\(\s*method\s*=\s*"([A-Z]+)"\s*,\s*'
                                  rb'path\s*=\s*"([^"\r\n]+)"\s*\)\s*\]', raw)
-            if not match or [x.text for x in items[i+2:i+4]] != ["pub", "fn"]:
+            if match and [x.text for x in items[i+2:i+4]] == ["pub", "fn"]:
+                metadata.append(dict(kind="api", method=match[1].decode(), path=match[2].decode(),
+                                     function=items[i+4].text, offset=item.start))
+                changes.append((item.start, attr.end, b" " * len(raw)))
+            elif re.match(rb'#\[\s*api\b', raw):
                 raise ValueError(f"expected api metadata on a public function at {item.start}")
-            metadata.append(dict(kind="api", method=match[1].decode(), path=match[2].decode(),
-                                 function=items[i+4].text, offset=item.start))
-            changes.append((item.start, attr.end, b" " * len(raw)))
+            else:
+                metadata.append(dict(kind="attr", offset=item.start))
+                changes.append((item.start, attr.end, b" " * len(raw)))
         elif item.text == "tag" and i + 2 < len(items):
             # AGE already checks the same variant grammar in a message block.
             # Keep the original tag and payload types for actual Store lowering.

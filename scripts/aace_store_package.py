@@ -100,6 +100,8 @@ class Reader:
             return '[]' + self.typename()
         if self.accept('?'):
             return '?' + self.typename()
+        if self.accept('~'):
+            return '~' + self.typename()
         if self.accept('Stream'):
             self.take('<')
             ty = self.typename()
@@ -111,7 +113,14 @@ class Reader:
             ty = self.typename()
             self.take('>')
             return '[]' + ty
-        return self.name()
+        name = self.name()
+        if self.accept('<'):
+            parts = [self.typename()]
+            while self.accept(','):
+                parts.append(self.typename())
+            self.take('>')
+            return f"{name}<{','.join(parts)}>"
+        return name
 
     def line(self):
         start = self.at
@@ -133,6 +142,8 @@ def is_store(root):
             if re.search(rb'(?m)^\s*(?:pub\s+)?store\s+[A-Za-z_]\w*\s*\{', raw):
                 return True
             if re.search(rb'(?m)^\s*var\s+[A-Za-z_]\w*\s*=\s*\[\s*\]', raw):
+                return True
+            if re.search(rb'(?m)^\s*var\s+[A-Za-z_]\w*\s+List\s*(?:<\s*[A-Z]|=|\r?\n|$)', raw):
                 return True
     pac = root / "pac.at"
     if not pac.is_file():
@@ -159,12 +170,12 @@ def declarations(data):
         if kind == 'use' and r.accept('.'):
             target_env = r.name()
             check(target_env == 'web', f"unsupported use.{target_env}")
-            r.take('component')
+            is_comp = r.accept('component')
             name = r.name()
             r.take('from')
             r.take()
             r.accept(';')
-            yield (dict(name=name, kind='use_web', public=public, start=start,
+            yield (dict(name=name, kind='use_web' if is_comp else 'use_web_fn', public=public, start=start,
                         end=r.tokens[r.at - 1].end, result=None), [], [])
             continue
         if kind == 'design' and r.peek() == '{':
@@ -266,7 +277,7 @@ def _module(path, back=False):
     routes = {}
     for item, args, body in declarations(data):
         name = item["name"]
-        if item["kind"] == 'use_web':
+        if item["kind"] in ('use_web', 'use_web_fn'):
             defs.append(item)
         elif item["kind"] == 'design':
             continue
@@ -365,19 +376,39 @@ def resolve_store(root, entry):
                 if sub.is_dir() and mod_at.is_file():
                     check(re.fullmatch(r"\w+", sub.name), f"invalid module {mod_at}")
                     modules["back." + sub.name] = _module(mod_at, True)
+    has_extern_fn = any(
+        d.get("extern") for m in modules.values() for d in m["declarations"]
+    )
     rust_sidecars = {}
-    for i, tok in enumerate(doc):
-        if tok == "rust_sidecar" and i + 1 < len(doc) and isinstance(doc[i + 1], list):
-            blk = doc[i + 1]
-            for j, bt in enumerate(blk):
-                if isinstance(bt, str) and bt.startswith('"') and ":" in bt:
-                    raw_s = _string(bt)
-                    sname, srel = raw_s.split(":", 1)
-                    spath = (root / srel).resolve(strict=True)
-                    rust_sidecars[sname] = dict(
-                        name=sname, path=str(spath),
-                        sha256=sha256(spath.read_bytes()).hexdigest(),
-                    )
+    rust_sidecar_deps = []
+    if has_extern_fn:
+        for i, tok in enumerate(doc):
+            if tok == "rust_sidecar" and i + 1 < len(doc) and isinstance(doc[i + 1], list):
+                blk = doc[i + 1]
+                in_deps = False
+                for j, bt in enumerate(blk):
+                    if bt == "deps":
+                        in_deps = True
+                    elif bt == "modules":
+                        in_deps = False
+                    elif isinstance(bt, str) and bt.startswith('"') and ":" in bt:
+                        raw_s = _string(bt)
+                        sname, srel = raw_s.split(":", 1)
+                        if in_deps:
+                            if srel.startswith("path:"):
+                                dpath = (root / srel[5:]).resolve()
+                                if dpath.is_dir():
+                                    rust_sidecar_deps.append((sname, f'{{ path = "{dpath.as_posix()}" }}'))
+                            elif srel.lstrip().startswith("{"):
+                                rust_sidecar_deps.append((sname, srel.replace("'", '"')))
+                            else:
+                                rust_sidecar_deps.append((sname, f'"{srel}"'))
+                        else:
+                            spath = (root / srel).resolve(strict=True)
+                            rust_sidecars[sname] = dict(
+                                name=sname, path=str(spath),
+                                sha256=sha256(spath.read_bytes()).hexdigest(),
+                            )
     # Resolve sibling subdirectories under src/front (e.g. components/) referenced by imports.
     front_dir = root / "src/front"
     subdir_files = {}
@@ -465,12 +496,14 @@ def resolve_store(root, entry):
         return added
 
     resolved_deps = set()
+    loaded_dep_stems = set()
     changed_deps = True
     while changed_deps:
         changed_deps = _discover_inline_deps(modules)
         used_kebab, used_ident = _scan_refs(modules)
+        used_ident_low = {u.lower() for u in used_ident}
         for alias, dep in list(deps.items()):
-            if alias in resolved_deps or not (Path(dep["root"]) / "package.at").is_file():
+            if not (Path(dep["root"]) / "package.at").is_file():
                 continue
             available = dep["modules"]
             if alias in available:
@@ -485,7 +518,9 @@ def resolve_store(root, entry):
                 pending = [stem for stem in available
                            if stem in used_kebab or stem in used_ident
                            or stem in explicit_stems
+                           or stem.replace("_", "").lower() in used_ident_low
                            or "".join(w.capitalize() for w in stem.split("_")) in used_ident]
+            pending = [s for s in pending if (alias, s) not in loaded_dep_stems]
             if not pending:
                 continue
             resolved_deps.add(alias)
@@ -493,9 +528,10 @@ def resolve_store(root, entry):
             seen = set()
             while pending:
                 key = pending.pop()
-                if key in seen:
+                if key in seen or (alias, key) in loaded_dep_stems:
                     continue
                 seen.add(key)
+                loaded_dep_stems.add((alias, key))
                 if key in modules:
                     if modules[key]["sha256"] == available[key]["sha256"] or dep.get("inline"):
                         continue
@@ -511,7 +547,7 @@ def resolve_store(root, entry):
     stores = [k for k, m in modules.items() if any(d["kind"] == "store" for d in m["declarations"])]
     has_widget_pkg = any((Path(dep["root"]) / "package.at").is_file() for dep in deps.values())
     has_dynamic_list = any(
-        re.search(rb'(?m)^\s*var\s+[A-Za-z_]\w*\s*=\s*\[\s*\]', Path(m["path"]).read_bytes())
+        re.search(rb'(?m)^\s*var\s+[A-Za-z_]\w*(?:\s*=\s*\[\s*\]|\s+List\s*(?:<\s*[A-Z]|=|\r?\n|$))', Path(m["path"]).read_bytes())
         for m in modules.values()
     )
     has_back = (root / "src/back").is_dir()
@@ -528,7 +564,7 @@ def resolve_store(root, entry):
                 if target in ('auto.json', 'std.json', 'auto.math', 'auto.fs', 'auto.file',
                               'auto.image', 'auto.path', 'auto.process', 'auto.env', 'std.env',
                               'auto.rand', 'auto.sqlite', 'auto.http', 'std.http', 'auto.time',
-                              'std.time', 'auto.hash'):
+                              'std.time', 'auto.hash', 'auto.term'):
                     continue
                 if target == 'themes.themes':
                     theme_names.extend(names)
@@ -551,12 +587,13 @@ def resolve_store(root, entry):
                             origin = parsed
                 check(origin is not None, f"{key}: unknown module {target}")
                 available = set(origin.get("exports", []))
-                sibling = (target in modules and not target.startswith("back.") and not key.startswith("back.")
-                           and module.get("dependency") == origin.get("dependency"))
-                if not available and sibling and names:
-                    # Same compatibility as aace_app_package for sibling helpers.
-                    available = {d["name"] for d in origin["declarations"]
-                                 if d["kind"] in ("fn", "type", "widget", "node")}
+                sibling = (not target.startswith("back.") and not key.startswith("back.")
+                           and (target in modules or origin.get("dependency") is not None))
+                if sibling and names:
+                    # Front modules and workspace UI/brick dependencies share helper
+                    # declarations even when some symbols are marked pub (e.g. notesfp).
+                    available = available | {d["name"] for d in origin["declarations"]
+                                             if d["kind"] in ("fn", "type", "widget", "node")}
                     module.setdefault("legacy_imports", {})[target] = names.copy()
                 missing = set(names) - available
                 check(not missing, f"{key}: {target} does not export {sorted(missing)}")
@@ -582,6 +619,7 @@ def resolve_store(root, entry):
                 root=str(root), entry=str(entry), entry_module=entry.stem, modules=modules,
                 routes=routes, endpoints=endpoints, order=order, media_root=media_root,
                 rust_sidecars=rust_sidecars,
+                rust_sidecar_deps=rust_sidecar_deps,
                 unreferenced=sorted(filenames.keys() - modules.keys()),
                 store={"module": stores[0] if stores else None, "modules": stores},
                 dependencies=deps, themes=themes,

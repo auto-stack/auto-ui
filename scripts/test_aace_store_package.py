@@ -260,6 +260,9 @@ class StoreFixtures(unittest.TestCase):
     def test_legacy_import_respects_public_interface(self):
         self.page.write_bytes(b'use fmt: pct\nwidget index {}')
         (self.front / "fmt.at").write_bytes(b'fn pct() {}\npub fn other() {}')
+        pkg = resolve_app(self.root)
+        self.assertEqual(pkg["modules"]["pages.index"]["legacy_imports"], {"fmt": ["pct"]})
+        self.page.write_bytes(b'use fmt: missing\nwidget index {}')
         with self.assertRaisesRegex(ValueError, "does not export"):
             resolve_app(self.root)
 

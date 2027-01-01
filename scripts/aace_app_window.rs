@@ -156,7 +156,9 @@ fn install_host() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect(),
     );
-    theme::set_theme_tree(theme::lookup_theme_tree(App::THEME).ok_or("missing application theme")?);
+    if let Some(tree) = theme::lookup_theme_tree(App::THEME) {
+        theme::set_theme_tree(tree);
+    }
     Ok(())
 }
 

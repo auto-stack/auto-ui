@@ -534,11 +534,11 @@ mod __native_editor_ops {
         return f"abc{unit}::{fn.symbol}({params})"
 
     lines.append('''fn host(op:i32,x:i32,y:i32,z:i32) -> i32 {
-        if op < 100 { return heap(|a| a.checked(op, x,y,z)); }
+        if op < 1000 { return heap(|a| a.checked(op, x,y,z)); }
         let more = heap(|a| a.more);'''
-        + ('\n        if let Some(res) = async_intercept(op - 100, x, y, z, more) { return res; }' if async_reads else '')
+        + ('\n        if let Some(res) = async_intercept(op - 1000, x, y, z, more) { return res; }' if async_reads else '')
         + '''
-        match op - 100 {''')
+        match op - 1000 {''')
     routes = []
     for i, fn in enumerate(p.functions):
         n = len(fn.params)
@@ -546,18 +546,33 @@ mod __native_editor_ops {
         check(n <= len(args), f"too many parameters {fn.name}")
         if fn.symbol in getattr(p, "extern_fns", {}):
             sidecar, local_name, fparams, _fres = p.extern_fns[fn.symbol]
+            sc_types = []
+            sc_info = p.package.get("rust_sidecars", {}).get(sidecar)
+            if sc_info and Path(sc_info["path"]).is_file():
+                m_sig = re.search(rf"pub\s+fn\s+{re.escape(local_name)}\s*\(([^)]*)\)",
+                                  Path(sc_info["path"]).read_text(encoding="utf-8", errors="ignore"))
+                if m_sig:
+                    for part in m_sig.group(1).split(","):
+                        if ":" in part:
+                            sc_types.append(part.split(":", 1)[1].strip())
             conv = []
+            call_arg_list = []
             for j, (_pname, pty) in enumerate(fparams):
                 av = args[j]
                 if pty in ("str", "Str"):
                     conv.append(f"let _a{j} = heap(|a| text(a.get({av}).unwrap_or(&V::Null)));")
+                    rs_ty = sc_types[j] if j < len(sc_types) else ""
+                    call_arg_list.append(f"_a{j}" if rs_ty == "String" else f"_a{j}.as_str()")
                 elif pty in ("int", "i64", "u64"):
                     conv.append(f"let _a{j} = heap(|a| integer(a.get({av}).unwrap_or(&V::Null)).unwrap_or(0));")
+                    call_arg_list.append(f"_a{j}")
                 elif pty == "bool":
                     conv.append(f"let _a{j} = heap(|a| truthy(a.get({av}).unwrap_or(&V::Null)));")
+                    call_arg_list.append(f"_a{j}")
                 else:
                     conv.append(f"let _a{j} = heap(|a| a.get({av}).cloned().unwrap_or(V::Null));")
-            call_args = ", ".join(f"_a{j}" for j in range(len(fparams)))
+                    call_arg_list.append(f"_a{j}")
+            call_args = ", ".join(call_arg_list)
             lines.append(f"{i} => {{ {' '.join(conv)} arg(V::from(crate::{sidecar}::{local_name}({call_args}))) }},")
         else:
             lines.append(f"{i} => {call(fn, args[:n])},")
@@ -719,7 +734,7 @@ impl App {{
     fn handle(&mut self, msg: AppMsg) -> bool {{
         heap(|a| a.load(&self.model, &self.db));
         {begin}
-        let _initial = matches!(msg, AppMsg::Init);
+        let _initial = {"matches!(msg, AppMsg::Init)" if "Init" in p.messages else "false"};
         let Some((model, db)) = enter(|| {{
             match msg {{
                 {chr(10).join(routes)}

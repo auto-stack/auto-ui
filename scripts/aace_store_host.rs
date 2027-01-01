@@ -41,6 +41,17 @@ fn number(v: &V) -> Option<f64> {
     v.as_f64()
 }
 
+fn truthy(v: &V) -> bool {
+    match v {
+        V::Bool(b) => *b,
+        V::Number(n) => n.as_f64().unwrap_or(0.0) != 0.0,
+        V::String(s) => !s.is_empty(),
+        V::Array(a) => !a.is_empty(),
+        V::Object(m) => !m.is_empty(),
+        V::Null => false,
+    }
+}
+
 fn lookup<'a>(obj: &'a V, key: &V) -> Option<&'a V> {
     static NULL: V = V::Null;
     match (obj, key) {
@@ -853,6 +864,20 @@ fn term_op(sub: i32, a: Option<&V>, b: Option<&V>, _c: Option<&V>) -> Option<V> 
             Some(V::Array(rows.into_iter().map(V::String).collect()))
         }
         6 => Some(V::Bool(!guard.1.contains_key(&integer(a?)?))),
+        7 => {
+            let id = guard.0;
+            guard.0 = guard.0.wrapping_add(1).max(1);
+            guard.1.insert(id, Vec::new());
+            Some(V::from(id))
+        }
+        8 | 9 | 12 | 13 | 14 | 16 | 17 | 27 | 28 | 29 => Some(V::from(0)),
+        10 => Some(V::from(100)),
+        11 => Some(V::from(30)),
+        15 => Some(V::Bool(false)),
+        18 | 22 | 24 | 26 => Some(V::String(String::new())),
+        19 => Some(V::from(802)),
+        20 => Some(V::from(482)),
+        21 | 23 | 25 => Some(V::Array(Vec::new())),
         _ => None,
     }
 }
@@ -928,6 +953,15 @@ fn http_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>) -> Option<V> {
             http_status_cell().store(status, Ordering::Relaxed);
             Some(json!({"status": status, "body": r.body()}))
         }
+        12 => Some(json!({"state": "failed", "error": "desktop local mode"})),
+        13 => Some(V::String(a.map(|v| v.to_string()).unwrap_or_else(|| "{}".to_owned()))),
+        14 => Some(json!({"ok": false, "status": 501, "error": "desktop local mode"})),
+        15 | 16 => Some(json!({
+            "ok": false,
+            "status": b.and_then(integer).unwrap_or(400),
+            "error": c.and_then(|v| v.as_str()).unwrap_or("upload_error"),
+        })),
+        17 => Some(V::String(a.and_then(|v| v.as_str()).unwrap_or("").to_owned())),
         _ => None,
     }
 }
@@ -1075,6 +1109,11 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>, d: Option<&V>) -
             V::String(name)
         }
         38 => V::from(if Path::new(a?.as_str()?).exists() { 0 } else { -1 }),
+        39 => {
+            let mut out = Vec::new();
+            walk_dir_flat(Path::new(a?.as_str()?), &mut out);
+            V::Array(out.into_iter().map(V::String).collect())
+        }
         _ => return None,
     })
 }
@@ -1562,6 +1601,10 @@ impl Arena {
                         .unwrap_or_else(|_| "/tmp".to_owned()),
                 ),
                 5 => V::String(self.get(y)?.as_str()?.to_uppercase()),
+                6 => {
+                    let s = self.get(y)?.as_str()?;
+                    V::Bool(!s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                }
                 _ => return None,
             },
             101 => {
@@ -1575,6 +1618,21 @@ impl Arena {
                 let c = if self.more[0] != 0 { self.get(self.more[0]) } else { None };
                 term_op(x, a, b, c)?
             }
+            103 => match x {
+                0 => V::String(auto_native_std::zip::list_json(self.get(y)?.as_str()?)),
+                1 => V::String(auto_native_std::zip::read_text(
+                    self.get(y)?.as_str()?,
+                    self.get(z)?.as_str()?,
+                    i64::from(integer(self.get(self.more[0])?)?),
+                )),
+                2 => V::from(auto_native_std::zip::extract_entry(
+                    self.get(y)?.as_str()?,
+                    self.get(z)?.as_str()?,
+                    self.get(self.more[0])?.as_str()?,
+                    i64::from(integer(self.get(self.more[1])?)?),
+                )),
+                _ => return None,
+            },
             _ => return None,
         };
         Some(self.put(value))
