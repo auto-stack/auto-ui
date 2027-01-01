@@ -44,7 +44,7 @@ def _desktop_code(package, *, video=False):
     return code
 
 
-def _project(folder, package, target, obj, release, *, video=False, autodown=False):
+def _project(folder, package, target, obj, release, *, video=False, autodown=False, stage_only=False):
     """Share the existing offline runtime dependencies and theme compiler."""
     name = "aace-app-" + sha256(str(folder).encode()).hexdigest()[:16]
     host = aace_link.UI.parent / "auto-lang/crates/auto-host-runtime"
@@ -100,12 +100,20 @@ version = "3"
         sidecar_mods += f"\nmod {sc_name};\n".encode("utf-8")
     (folder / "src/main.rs").write_bytes(_desktop_code(package, video=video) + sidecar_mods)
     aace_link._palettes(folder, Path(package["themes"]["path"]), target, release)
+    if stage_only:
+        return {
+            "crate_name": name,
+            "manifest_path": str((folder / "Cargo.toml").resolve()),
+            "bin_name": name + (".exe" if os.name == "nt" else ""),
+            "release": release,
+        }
     return aace_link._build(folder, name, target, release, folder, "build-")
 
 
 def build(out: Path, project: Path, source: str, runtime_rs: str, target: Path,
-          obj: Path | None = None, release: bool = True) -> Path:
-    """Create an isolated Cargo project and an executable in out/bin.
+          obj: Path | None = None, release: bool = True, *,
+          stage_only: bool = False, async_reads: dict | None = None):
+    """Create an isolated Cargo project and (unless stage_only) build out/bin executable.
 
     runtime_rs defines App::handle(AppMsg) and the checked module's functions.
     The window owns input routing and presentation. It neither parses handler
@@ -117,7 +125,7 @@ def build(out: Path, project: Path, source: str, runtime_rs: str, target: Path,
     name = package_id(package)
     if package.get("store"):
         from aace_store_compile import emit_store
-        component, inventory = emit_store(source, package)
+        component, inventory = emit_store(source, package, async_reads=async_reads)
     else:
         component, inventory = emit(source, package)
     desktop = package["themes"]["desktop"]
@@ -137,12 +145,18 @@ pub const WINDOW: &str = {quote(desktop.get("window", ""))};
     src.mkdir(parents=True, exist_ok=False)
     (src / "app.rs").write_bytes((runtime_rs + "\n" + app).encode("utf-8"))
     _write_json(out / "view.json", inventory)
-    exe = _project(folder, package, target.resolve(), obj, release,
-                   video=bool(inventory["controls"].get("video")),
-                   autodown=bool(inventory["controls"].get("autodown")
-                                 or inventory["controls"].get("autodown_editor")))
+    built = _project(folder, package, target.resolve(), obj, release,
+                     video=bool(inventory["controls"].get("video")),
+                     autodown=bool(inventory["controls"].get("autodown")
+                                   or inventory["controls"].get("autodown_editor")),
+                     stage_only=stage_only)
     if package["package_sha256"] != resolve_app(project)["package_sha256"]:
         raise ValueError("desktop inputs changed during build")
+    if stage_only:
+        built["package_id"] = name
+        built["package_sha256"] = package["package_sha256"]
+        return built
+    exe = built
     result = out / "bin" / (name + exe.suffix)
     result.parent.mkdir(exist_ok=True)
     shutil.copy2(exe, result)

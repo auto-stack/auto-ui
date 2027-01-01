@@ -8,7 +8,7 @@ from aace_store_ir import Program
 from aace_store_package import check
 
 
-def compile_store(package, frontend, out, backend, sdk, vm_src, jobs):
+def compile_store(package, frontend, out, backend, sdk, vm_src, jobs, *, namespace="ui", emit_trap=True, async_reads=None):
     from aace_app_codegen import compile_app
     from aace_store_frontend import parse_store_module
     from aace_ui import digest, write_json
@@ -24,7 +24,10 @@ def compile_store(package, frontend, out, backend, sdk, vm_src, jobs):
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         modules = dict(pool.map(parse, package['order']))
     write_json(ast / "index.json", dict(frontend=digest(frontend), modules=modules))
-    return compile_app(Program(package), backend, sdk, out / "code", vm_src, jobs)
+    prog = Program(package)
+    if async_reads:
+        prog.bindings = lambda p, groups, b, _sources: bindings(p, groups, b, async_reads=async_reads)
+    return compile_app(prog, backend, sdk, out / "code", vm_src, jobs, namespace=namespace, emit_trap=emit_trap)
 
 
 def emit_store(source, package, async_reads=None):

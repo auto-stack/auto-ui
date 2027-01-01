@@ -54,6 +54,7 @@ pub enum AaceDesktopAction {
     Check,
     Build,
     Run,
+    ShellPack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +71,65 @@ pub struct AaceDesktopArgs {
     pub json: bool,
     pub self_check: bool,
     pub reuse: bool,
+    pub verify: bool,
+    pub async_reads: Vec<(String, String)>,
     pub app_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StageRecord {
+    pub schema: String,
+    pub backend: String,
+    pub package: String,
+    pub package_id: String,
+    pub crate_name: String,
+    pub manifest_path: String,
+    pub bin_name: String,
+    pub release: bool,
+    pub frontend_seconds: f64,
+    pub compile_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ShellPackFaceRecord {
+    pub id: String,
+    pub widget: String,
+    pub source: String,
+    pub source_sha256: String,
+    pub rust: String,
+    pub rust_sha256: String,
+    pub library_sha256: Option<String>,
+    pub fields: usize,
+    pub messages: usize,
+    pub functions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ShellPackRecord {
+    pub schema: String,
+    pub backend: String,
+    pub shell_dir: String,
+    pub crate_dir: String,
+    pub crate_name: String,
+    pub manifest_path: String,
+    pub sdk_digest: String,
+    pub frontend_digest: String,
+    pub compile_seconds: f64,
+    pub faces: Vec<ShellPackFaceRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShellPackSummary {
+    pub ok: bool,
+    pub backend: String,
+    pub shell_dir: String,
+    pub crate_dir: String,
+    pub manifest_path: String,
+    pub sdk_digest: String,
+    pub faces: usize,
+    pub verified: bool,
+    pub compile_seconds: f64,
+    pub verify_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -117,9 +176,10 @@ pub struct BuildSummary {
 
 pub fn usage() -> &'static str {
     "Usage:\n\
-       auto-ui-tool aace-desktop check <source> --backend <aav|aac|aa2r> [options]\n\
-       auto-ui-tool aace-desktop build <source> --backend <aav|aac|aa2r> --out <dir> [options]\n\
-       auto-ui-tool aace-desktop run   <source> --backend <aav|aac|aa2r> [--out <dir>] [--reuse] [--self-check] [options] [-- <app-args>...]\n\
+       auto-ui-tool aace-desktop check      <source> --backend <aav|aac|aa2r> [options]\n\
+       auto-ui-tool aace-desktop build      <source> --backend <aav|aac|aa2r> --out <dir> [options]\n\
+       auto-ui-tool aace-desktop run        <source> --backend <aav|aac|aa2r> [--out <dir>] [--reuse] [--self-check] [options] [-- <app-args>...]\n\
+       auto-ui-tool aace-desktop shell-pack <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify] [options]\n\
      Options:\n\
        --backend <aav|aac|aa2r>   AACE execution backend (default for check: aac)\n\
        --out <dir>                Output directory for build artifacts\n\
@@ -127,9 +187,11 @@ pub fn usage() -> &'static str {
        --frontend <bin>           AGE ui-frontend executable (or AUTO_AACE_FRONTEND)\n\
        --vm-src <dir>             AAV VM source dir (required for aav, rejected for aac/aa2r; or AUTO_AACE_VM_SRC)\n\
        --target <dir>             Shared Cargo target directory (or AUTO_AACE_TARGET)\n\
-       --jobs <1..8>              Parallel AACE compile workers (default: 4)\n\
+       --jobs <1..8>              Parallel AACE/Cargo workers (default: 4)\n\
+       --async-read <Msg>=<fn>    Opt-in non-blocking read-only handler binding (repeatable)\n\
        --reuse                    Reuse an existing verified build in --out when present\n\
        --self-check               Pass --self-check to the built desktop executable\n\
+       --verify                   Run offline cargo test on generated aace-shell-pack crate\n\
        --json                     Emit structured JSON output"
 }
 
@@ -144,9 +206,10 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         "check" => AaceDesktopAction::Check,
         "build" => AaceDesktopAction::Build,
         "run" => AaceDesktopAction::Run,
+        "shell-pack" => AaceDesktopAction::ShellPack,
         other => {
             return Err(format!(
-                "aace.desktop/unknown-subcommand: '{other}' (expected check, build, or run)\n{}",
+                "aace.desktop/unknown-subcommand: '{other}' (expected check, build, run, or shell-pack)\n{}",
                 usage()
             ));
         }
@@ -163,6 +226,8 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
     let mut json = false;
     let mut self_check = false;
     let mut reuse = false;
+    let mut verify = false;
+    let mut async_reads: Vec<(String, String)> = Vec::new();
     let mut app_args: Vec<String> = Vec::new();
 
     let mut i = 0usize;
@@ -181,13 +246,27 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         };
         match arg.as_str() {
             "--help" | "-h" => return Err(usage().to_owned()),
-            "--source" => source = Some(PathBuf::from(next_val("--source", &mut i)?)),
+            "--source" | "--shell-dir" => source = Some(PathBuf::from(next_val(arg, &mut i)?)),
             "--backend" => backend = Some(AaceDesktopBackend::parse(&next_val("--backend", &mut i)?)?),
             "--out" => out = Some(PathBuf::from(next_val("--out", &mut i)?)),
             "--sdk" => sdk = Some(PathBuf::from(next_val("--sdk", &mut i)?)),
             "--frontend" => frontend = Some(PathBuf::from(next_val("--frontend", &mut i)?)),
             "--vm-src" => vm_src = Some(PathBuf::from(next_val("--vm-src", &mut i)?)),
             "--target" => target = Some(PathBuf::from(next_val("--target", &mut i)?)),
+            "--async-read" => {
+                let raw = next_val("--async-read", &mut i)?;
+                let Some((msg_name, fn_name)) = raw.split_once('=') else {
+                    return Err(format!(
+                        "aace.desktop/invalid-async-read: '{raw}' (expected <Msg>=<fn>)"
+                    ));
+                };
+                if msg_name.is_empty() || fn_name.is_empty() {
+                    return Err(format!(
+                        "aace.desktop/invalid-async-read: '{raw}' (expected <Msg>=<fn>)"
+                    ));
+                }
+                async_reads.push((msg_name.to_owned(), fn_name.to_owned()));
+            }
             "--jobs" => {
                 let raw = next_val("--jobs", &mut i)?;
                 let parsed: usize = raw.parse().map_err(|_| {
@@ -203,6 +282,7 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
             "--json" => json = true,
             "--self-check" => self_check = true,
             "--reuse" => reuse = true,
+            "--verify" => verify = true,
             other if other.starts_with('-') => {
                 return Err(format!("aace.desktop/unknown-flag: '{other}'"));
             }
@@ -231,8 +311,8 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
             );
         }
     };
-    if action == AaceDesktopAction::Build && out.is_none() {
-        return Err("aace.desktop/missing-out: --out <dir> is required for build".to_owned());
+    if matches!(action, AaceDesktopAction::Build | AaceDesktopAction::ShellPack) && out.is_none() {
+        return Err("aace.desktop/missing-out: --out <dir> is required".to_owned());
     }
     // Enforce zero-fallback contract right at argument parsing when --vm-src is explicit.
     if !backend.requires_vm_src() && vm_src.is_some() {
@@ -255,6 +335,8 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         json,
         self_check,
         reuse,
+        verify,
+        async_reads,
         app_args,
     })
 }
@@ -458,6 +540,90 @@ pub fn verify_build_record(out: &Path, expected_backend: AaceDesktopBackend) -> 
     Ok(record)
 }
 
+/// Verify `out/shell-pack-build.json`, all 5 faces, and every recorded SHA-256 on disk.
+pub fn verify_shell_pack_record(
+    out: &Path,
+    expected_backend: AaceDesktopBackend,
+) -> Result<ShellPackRecord, String> {
+    let record_path = out.join("shell-pack-build.json");
+    let raw = std::fs::read_to_string(&record_path).map_err(|e| {
+        format!(
+            "aace.desktop/missing-shell-pack-provenance: failed to read {}: {e}",
+            record_path.display()
+        )
+    })?;
+    let record: ShellPackRecord = serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "aace.desktop/invalid-shell-pack-provenance: malformed {}: {e}",
+            record_path.display()
+        )
+    })?;
+    if record.schema != "aace.shell-pack/1" {
+        return Err(format!(
+            "aace.desktop/invalid-shell-pack-schema: expected 'aace.shell-pack/1', got '{}'",
+            record.schema
+        ));
+    }
+    if record.backend != expected_backend.as_str() {
+        return Err(format!(
+            "aace.desktop/backend-mismatch: shell-pack recorded '{}' but '{}' was requested",
+            record.backend,
+            expected_backend.as_str()
+        ));
+    }
+    if record.faces.len() != 5 {
+        return Err(format!(
+            "aace.desktop/incomplete-shell-pack: expected 5 faces, got {}",
+            record.faces.len()
+        ));
+    }
+    if !Path::new(&record.manifest_path).is_file() {
+        return Err(format!(
+            "aace.desktop/missing-shell-pack-manifest: {} not found",
+            record.manifest_path
+        ));
+    }
+    for face in &record.faces {
+        let (src_sha, _) = sha256_file_hex(Path::new(&face.source)).map_err(|e| {
+            format!("aace.desktop/hash-error: face {} source: {e}", face.id)
+        })?;
+        if src_sha != face.source_sha256 {
+            return Err(format!(
+                "aace.desktop/provenance-tampered: face {} source sha256 mismatch",
+                face.id
+            ));
+        }
+        let (rs_sha, _) = sha256_file_hex(Path::new(&face.rust)).map_err(|e| {
+            format!("aace.desktop/hash-error: face {} rust: {e}", face.id)
+        })?;
+        if rs_sha != face.rust_sha256 {
+            return Err(format!(
+                "aace.desktop/provenance-tampered: face {} rust sha256 mismatch",
+                face.id
+            ));
+        }
+        if expected_backend == AaceDesktopBackend::Aac {
+            let Some(expected_lib_sha) = face.library_sha256.as_deref() else {
+                return Err(format!(
+                    "aace.desktop/missing-aac-library: face {} has no library_sha256",
+                    face.id
+                ));
+            };
+            let lib_path = out.join("lib").join(format!("libface_{}.a", face.id));
+            let (actual_lib_sha, _) = sha256_file_hex(&lib_path).map_err(|e| {
+                format!("aace.desktop/missing-aac-library: {}: {e}", lib_path.display())
+            })?;
+            if actual_lib_sha != expected_lib_sha {
+                return Err(format!(
+                    "aace.desktop/provenance-tampered: face {} library sha256 mismatch",
+                    face.id
+                ));
+            }
+        }
+    }
+    Ok(record)
+}
+
 fn execute_build(
     args: &AaceDesktopArgs,
     ui_root: &Path,
@@ -503,6 +669,7 @@ fn execute_build(
     let script = ui_root.join("scripts/aace_app.py");
     let python = std::env::var("AUTO_AACE_PYTHON").unwrap_or_else(|_| "python3".to_owned());
 
+    // Stage 1: Emit checked AACE IR/code + Cargo project via --stage-only (no Cargo build in Python).
     let mut cmd = Command::new(&python);
     cmd.arg(&script)
         .arg("--source")
@@ -518,11 +685,14 @@ fn execute_build(
         .arg("--target")
         .arg(&target)
         .arg("--jobs")
-        .arg(args.jobs.to_string());
+        .arg(args.jobs.to_string())
+        .arg("--stage-only");
     if let Some(vm) = vm_src {
         cmd.arg("--vm-src").arg(vm);
     }
-    // Preserve Linux X11 desktop build defaults when running under X11 or requested.
+    for (msg_name, fn_name) in &args.async_reads {
+        cmd.arg("--async-read").arg(format!("{msg_name}={fn_name}"));
+    }
     if cfg!(target_os = "linux")
         && std::env::var_os("AUTO_UI_LINUX_X11").is_none()
         && std::env::var_os("WAYLAND_DISPLAY").is_none()
@@ -532,7 +702,7 @@ fn execute_build(
 
     let output = cmd.output().map_err(|e| {
         format!(
-            "aace.desktop/spawn-builder: failed to invoke {python} {}: {e}",
+            "aace.desktop/spawn-stager: failed to invoke {python} {}: {e}",
             script.display()
         )
     })?;
@@ -540,13 +710,104 @@ fn execute_build(
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(format!(
-            "aace.desktop/build-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
+            "aace.desktop/stage-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
             args.backend.as_str(),
             output.status.code(),
             stdout.trim(),
             stderr.trim()
         ));
     }
+
+    // Stage 2: Rust owns offline Cargo linking, binary installation, and SHA-256 provenance.
+    let stage_path = out.join("stage.json");
+    let stage_raw = std::fs::read_to_string(&stage_path).map_err(|e| {
+        format!(
+            "aace.desktop/missing-stage: failed to read {}: {e}",
+            stage_path.display()
+        )
+    })?;
+    let stage: StageRecord = serde_json::from_str(&stage_raw).map_err(|e| {
+        format!(
+            "aace.desktop/invalid-stage: malformed {}: {e}",
+            stage_path.display()
+        )
+    })?;
+    if stage.schema != "aace.desktop.stage/1" || stage.backend != args.backend.as_str() {
+        return Err(format!(
+            "aace.desktop/stage-mismatch: schema={} backend={} (expected {})",
+            stage.schema,
+            stage.backend,
+            args.backend.as_str()
+        ));
+    }
+
+    let link_start = std::time::Instant::now();
+    let mut cargo = Command::new("cargo");
+    cargo
+        .arg("build")
+        .arg("--offline")
+        .arg("--jobs")
+        .arg(args.jobs.to_string())
+        .arg("--manifest-path")
+        .arg(&stage.manifest_path)
+        .arg("--target-dir")
+        .arg(&target);
+    if stage.release {
+        cargo.arg("--release");
+    }
+    let cargo_out = cargo
+        .output()
+        .map_err(|e| format!("aace.desktop/spawn-cargo: {e}"))?;
+    let log_path = out.join("project/cargo-build.log");
+    let mut log_bytes = cargo_out.stdout;
+    log_bytes.extend_from_slice(&cargo_out.stderr);
+    let _ = std::fs::write(&log_path, &log_bytes);
+    if !cargo_out.status.success() {
+        return Err(format!(
+            "aace.desktop/cargo-link-failed: backend={} exit={:?}, see {}",
+            args.backend.as_str(),
+            cargo_out.status.code(),
+            log_path.display()
+        ));
+    }
+    let profile_dir = if stage.release { "release" } else { "debug" };
+    let built_exe = target.join(profile_dir).join(&stage.bin_name);
+    if !built_exe.is_file() {
+        return Err(format!(
+            "aace.desktop/missing-linked-exe: expected {}",
+            built_exe.display()
+        ));
+    }
+    let bin_dir = out.join("bin");
+    std::fs::create_dir_all(&bin_dir)
+        .map_err(|e| format!("aace.desktop/mkdir-bin: {e}"))?;
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    let dest_exe = bin_dir.join(format!("{}{}", stage.package_id, suffix));
+    std::fs::copy(&built_exe, &dest_exe).map_err(|e| {
+        format!(
+            "aace.desktop/install-exe: failed to copy {} to {}: {e}",
+            built_exe.display(),
+            dest_exe.display()
+        )
+    })?;
+    let link_seconds = link_start.elapsed().as_secs_f64();
+    let (sha, bytes) = sha256_file_hex(&dest_exe)
+        .map_err(|e| format!("aace.desktop/hash-error: {e}"))?;
+
+    let build_record = BuildRecord {
+        backend: args.backend.as_str().to_owned(),
+        package: stage.package,
+        frontend_seconds: stage.frontend_seconds,
+        compile_seconds: stage.compile_seconds,
+        link_seconds,
+        executable: dest_exe.display().to_string(),
+        bytes,
+        sha256: sha,
+    };
+    let build_json = serde_json::to_string_pretty(&build_record)
+        .map_err(|e| format!("aace.desktop/serialize-build-json: {e}"))?;
+    std::fs::write(out.join("build.json"), format!("{build_json}\n"))
+        .map_err(|e| format!("aace.desktop/write-build-json: {e}"))?;
 
     let rec = verify_build_record(out, args.backend)?;
     Ok(BuildSummary {
@@ -562,6 +823,114 @@ fn execute_build(
         frontend_seconds: rec.frontend_seconds,
         compile_seconds: rec.compile_seconds,
         link_seconds: rec.link_seconds,
+    })
+}
+
+fn execute_shell_pack(
+    args: &AaceDesktopArgs,
+    ui_root: &Path,
+    sdk: &ValidatedAaceSdk,
+    frontend: &Path,
+    vm_src: Option<&Path>,
+    shell_dir: &Path,
+    out: &Path,
+) -> Result<ShellPackSummary, String> {
+    if !shell_dir.is_dir() {
+        return Err(format!(
+            "aace.desktop/invalid-shell-dir: {} is not a directory",
+            shell_dir.display()
+        ));
+    }
+    let target = resolve_target(args.target.as_deref(), ui_root, out);
+    let script = ui_root.join("scripts/aace_shell_pack.py");
+    let python = std::env::var("AUTO_AACE_PYTHON").unwrap_or_else(|_| "python3".to_owned());
+
+    let mut cmd = Command::new(&python);
+    cmd.arg(&script)
+        .arg("--shell-dir")
+        .arg(shell_dir)
+        .arg("--backend")
+        .arg(args.backend.as_str())
+        .arg("--out")
+        .arg(out)
+        .arg("--frontend")
+        .arg(frontend)
+        .arg("--sdk")
+        .arg(&sdk.sdk_root)
+        .arg("--target")
+        .arg(&target)
+        .arg("--jobs")
+        .arg(args.jobs.to_string());
+    if let Some(vm) = vm_src {
+        cmd.arg("--vm-src").arg(vm);
+    }
+    if cfg!(target_os = "linux")
+        && std::env::var_os("AUTO_UI_LINUX_X11").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+    {
+        cmd.env("AUTO_UI_LINUX_X11", "1");
+    }
+
+    let output = cmd.output().map_err(|e| {
+        format!(
+            "aace.desktop/spawn-shell-pack: failed to invoke {python} {}: {e}",
+            script.display()
+        )
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "aace.desktop/shell-pack-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
+            args.backend.as_str(),
+            output.status.code(),
+            stdout.trim(),
+            stderr.trim()
+        ));
+    }
+
+    let rec = verify_shell_pack_record(out, args.backend)?;
+    let mut verify_seconds = None;
+    if args.verify {
+        let t0 = std::time::Instant::now();
+        let test_out = Command::new("cargo")
+            .arg("test")
+            .arg("--offline")
+            .arg("--release")
+            .arg("--jobs")
+            .arg(args.jobs.to_string())
+            .arg("--manifest-path")
+            .arg(&rec.manifest_path)
+            .arg("--target-dir")
+            .arg(&target)
+            .output()
+            .map_err(|e| format!("aace.desktop/spawn-cargo-test: {e}"))?;
+        let log_path = out.join("shell-pack-test.log");
+        let mut log_bytes = test_out.stdout;
+        log_bytes.extend_from_slice(&test_out.stderr);
+        let _ = std::fs::write(&log_path, &log_bytes);
+        if !test_out.status.success() {
+            return Err(format!(
+                "aace.desktop/shell-pack-verify-failed: backend={} exit={:?}, see {}",
+                args.backend.as_str(),
+                test_out.status.code(),
+                log_path.display()
+            ));
+        }
+        verify_seconds = Some(t0.elapsed().as_secs_f64());
+    }
+
+    Ok(ShellPackSummary {
+        ok: true,
+        backend: rec.backend,
+        shell_dir: rec.shell_dir,
+        crate_dir: rec.crate_dir,
+        manifest_path: rec.manifest_path,
+        sdk_digest: rec.sdk_digest,
+        faces: rec.faces.len(),
+        verified: args.verify,
+        compile_seconds: rec.compile_seconds,
+        verify_seconds,
     })
 }
 
@@ -722,6 +1091,38 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
                 }
             }
         }
+        AaceDesktopAction::ShellPack => {
+            let out = args.out.as_ref().expect("validated in parse_args");
+            match execute_shell_pack(
+                &args,
+                &ui_root,
+                &sdk,
+                &frontend,
+                vm_src.as_deref(),
+                &source,
+                out,
+            ) {
+                Ok(summary) => {
+                    if args.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&summary)
+                                .unwrap_or_else(|_| "{}".to_owned())
+                        );
+                    } else {
+                        println!(
+                            "AACE shell-pack OK: backend={} faces={} verified={} crate={}",
+                            summary.backend, summary.faces, summary.verified, summary.crate_dir
+                        );
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
     }
 }
 
@@ -832,6 +1233,134 @@ mod tests {
         // Tampered binary rejected.
         std::fs::write(&exe, b"tampered-bytes").expect("tamper exe");
         let tampered = verify_build_record(dir.path(), AaceDesktopBackend::Aac).unwrap_err();
+        assert!(tampered.contains("provenance-tampered"), "{tampered}");
+    }
+
+    #[test]
+    fn parses_async_reads_and_shell_pack_args() {
+        let build = parse_args(&vec_s(&[
+            "build",
+            "/tmp/auto-calendar",
+            "--backend",
+            "aac",
+            "--out",
+            "/tmp/cal-out",
+            "--async-read",
+            "RunSearch=events_search",
+            "--async-read",
+            "ExportIcs=export_ics",
+        ]))
+        .expect("parse async-read build args");
+        assert_eq!(
+            build.async_reads,
+            vec![
+                ("RunSearch".to_owned(), "events_search".to_owned()),
+                ("ExportIcs".to_owned(), "export_ics".to_owned()),
+            ]
+        );
+        let bad = parse_args(&vec_s(&[
+            "build",
+            "/tmp/cal",
+            "--backend",
+            "aac",
+            "--out",
+            "/tmp/o",
+            "--async-read",
+            "MissingEquals",
+        ]))
+        .unwrap_err();
+        assert!(bad.contains("invalid-async-read"), "{bad}");
+
+        let sp = parse_args(&vec_s(&[
+            "shell-pack",
+            "/tmp/auto-os/shell",
+            "--backend",
+            "aa2r",
+            "--out",
+            "/tmp/sp-out",
+            "--verify",
+            "--json",
+        ]))
+        .expect("parse shell-pack args");
+        assert_eq!(sp.action, AaceDesktopAction::ShellPack);
+        assert_eq!(sp.backend, AaceDesktopBackend::Aa2r);
+        assert!(sp.verify);
+        assert!(sp.json);
+
+        let zf = parse_args(&vec_s(&[
+            "shell-pack",
+            "/tmp/auto-os/shell",
+            "--backend",
+            "aac",
+            "--out",
+            "/tmp/sp-out",
+            "--vm-src",
+            "/tmp/vm",
+        ]))
+        .unwrap_err();
+        assert!(zf.contains("aace.desktop/zero-fallback"), "{zf}");
+    }
+
+    #[test]
+    fn verifies_shell_pack_record_and_detects_tampering() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let crate_dir = dir.path().join("crate");
+        let lib_dir = dir.path().join("lib");
+        std::fs::create_dir_all(crate_dir.join("src")).unwrap();
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let manifest = crate_dir.join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"sp\"\n").unwrap();
+
+        let mut faces = Vec::new();
+        for id in ["shell", "desktop", "switcher", "notification_center", "dashboard"] {
+            let src = dir.path().join(format!("{id}.at"));
+            let rs = crate_dir.join("src").join(format!("{id}.rs"));
+            let lib = lib_dir.join(format!("libface_{id}.a"));
+            std::fs::write(&src, format!("widget {id} {{}}")).unwrap();
+            std::fs::write(&rs, format!("pub struct {id};")).unwrap();
+            std::fs::write(&lib, format!("archive-{id}")).unwrap();
+            let (s_sha, _) = sha256_file_hex(&src).unwrap();
+            let (r_sha, _) = sha256_file_hex(&rs).unwrap();
+            let (l_sha, _) = sha256_file_hex(&lib).unwrap();
+            faces.push(ShellPackFaceRecord {
+                id: id.to_owned(),
+                widget: id.to_owned(),
+                source: src.display().to_string(),
+                source_sha256: s_sha,
+                rust: rs.display().to_string(),
+                rust_sha256: r_sha,
+                library_sha256: Some(l_sha),
+                fields: 1,
+                messages: 1,
+                functions: 1,
+            });
+        }
+        let rec = ShellPackRecord {
+            schema: "aace.shell-pack/1".to_owned(),
+            backend: "aac".to_owned(),
+            shell_dir: dir.path().display().to_string(),
+            crate_dir: crate_dir.display().to_string(),
+            crate_name: "aace-shell-pack-aac".to_owned(),
+            manifest_path: manifest.display().to_string(),
+            sdk_digest: "abc".to_owned(),
+            frontend_digest: "def".to_owned(),
+            compile_seconds: 1.0,
+            faces,
+        };
+        std::fs::write(
+            dir.path().join("shell-pack-build.json"),
+            serde_json::to_string_pretty(&rec).unwrap(),
+        )
+        .unwrap();
+
+        let ok = verify_shell_pack_record(dir.path(), AaceDesktopBackend::Aac).expect("valid");
+        assert_eq!(ok.faces.len(), 5);
+
+        let mismatch = verify_shell_pack_record(dir.path(), AaceDesktopBackend::Aa2r).unwrap_err();
+        assert!(mismatch.contains("backend-mismatch"), "{mismatch}");
+
+        std::fs::write(lib_dir.join("libface_shell.a"), b"corrupted").unwrap();
+        let tampered = verify_shell_pack_record(dir.path(), AaceDesktopBackend::Aac).unwrap_err();
         assert!(tampered.contains("provenance-tampered"), "{tampered}");
     }
 }

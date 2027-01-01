@@ -108,9 +108,21 @@ def main():
         arg.add_argument("--"+key, type=lambda s: Path(s).resolve(), required=key != "vm-src")
     arg.add_argument("--backend", choices=("aav", "aac", "aa2r"), required=True)
     arg.add_argument("--jobs", default=3, type=int, choices=range(1, 9))
+    arg.add_argument("--stage-only", action="store_true",
+                     help="Emit Cargo project and stage.json without running cargo build (for Rust CLI driver)")
+    arg.add_argument("--async-read", action="append", default=[],
+                     help="Opt-in read-only async handler binding as <Msg>=<fn> (repeatable)")
     a = arg.parse_args()
     if (a.backend == "aav") != bool(a.vm_src):
         arg.error("use --vm-src only and always with --backend aav")
+    async_reads = {}
+    for spec in a.async_read:
+        if "=" not in spec:
+            arg.error(f"invalid --async-read {spec!r} (expected <Msg>=<fn>)")
+        msg_name, fn_name = spec.split("=", 1)
+        if not msg_name or not fn_name:
+            arg.error(f"invalid --async-read {spec!r} (expected <Msg>=<fn>)")
+        async_reads[msg_name] = fn_name
     a.out.mkdir(parents=True)
     start = time.perf_counter()
     package = resolve_app(a.source)
@@ -118,15 +130,40 @@ def main():
     if package.get("store"):
         from aace_store_compile import compile_store
         analyzed = time.perf_counter()
-        rust, lib = compile_store(package, a.frontend, a.out, a.backend, a.sdk, a.vm_src, a.jobs)
+        rust, lib = compile_store(package, a.frontend, a.out, a.backend, a.sdk, a.vm_src, a.jobs,
+                                  async_reads=async_reads or None)
     else:
+        require(not async_reads, "--async-read requires a Store package")
         p = analyze(package, a.frontend, a.out / "ast", a.jobs)
         analyzed = time.perf_counter()
         rust, lib = compile_app(p, a.backend, a.sdk, a.out / "code", a.vm_src, a.jobs)
     generated = time.perf_counter()
     source = Path(package["entry"]).read_bytes().decode("utf8")
     require(package == resolve_app(a.source), "package changed during compilation")
-    exe = aace_app_window.build(a.out, a.source, source, rust, a.target, lib)
+    if a.stage_only:
+        staged = aace_app_window.build(
+            a.out, a.source, source, rust, a.target, lib,
+            stage_only=True, async_reads=async_reads or None,
+        )
+        write_json(a.out / "stage.json", dict(
+            schema="aace.desktop.stage/1",
+            backend=a.backend,
+            package=package["package_sha256"],
+            package_id=staged["package_id"],
+            crate_name=staged["crate_name"],
+            manifest_path=staged["manifest_path"],
+            bin_name=staged["bin_name"],
+            release=staged["release"],
+            async_reads=async_reads,
+            frontend_seconds=analyzed - start,
+            compile_seconds=generated - analyzed,
+        ))
+        print(staged["manifest_path"])
+        return
+    exe = aace_app_window.build(
+        a.out, a.source, source, rust, a.target, lib,
+        async_reads=async_reads or None,
+    )
     write_json(a.out / "build.json", dict(backend=a.backend, package=package["package_sha256"],
                frontend_seconds=analyzed-start, compile_seconds=generated-analyzed,
                link_seconds=time.perf_counter()-generated, executable=str(exe),

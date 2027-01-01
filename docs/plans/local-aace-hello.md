@@ -335,5 +335,17 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
   - 原源码零修改通过最新 4 边任务栏 `auto-os/shell/`（`0f39586`）全部 5 面（`shell.at` / `desktop.at` / `dashboard.at` / `notification_center.at` / `switcher.at`）在 AAV / AAC Release / AA2R Release 三路 15/15 独立构建、投影注入与 `__desktop_cmd` 命令总线验证（`shell` 7 命令 + 4 边视图、`desktop` 4 命令、`dashboard`、`notification_center`、`switcher`）。
   - Xorg `DISPLAY=:1` 实窗验证 `shell`（AAV `270 ms` / AAC `243 ms` / AA2R `243 ms`，实时 MCP 点击启动器与虚拟桌面钮触发 `summon\tlauncher` 与 `workspace_open="1"` + `chrome_open`）与 `desktop`（AAV `245 ms` / AAC `243 ms` / AA2R `243 ms`），**三路 AURA 树（`shell` 3596 B / `desktop` 2241 B）与 PNG 截图（`shell` 89692 B `sha256=143e7ab4...` / `desktop` 87426 B `sha256=e8d87adf...`）逐字节 100% 一致**。
 
+### 2027-01-01 · Spark Linux ARM64 试点（r16：同进程五面 `aace-shell-pack` + `auto-ui-tool aace-desktop` Rust 编译驱动收敛）
+
+在不修改 `auto-os`、`auto-calendar`、`examples/`、`packages/` 与 Cranelift 后端的前提下，完成同进程五面桌面壳装配与正式 CLI Rust 驱动收敛（仅本地提交未推送）：
+
+- **同进程五面 `aace-shell-pack`（`scripts/aace_shell_pack.py`）**：
+  - 配合语言侧 `emit_aac(..., namespace=f"sp_{face}_")` 与 `emit_trap=False`，在单个 Rust 库包内同时编译并静态链接 `auto-os/shell/`（`0f39586`）全部 5 面（`Desktop` / `DesktopSurface` / `Switcher` / `NotificationCenter` / `DashboardPanel`），完整实现与 `crates/shell-pack` 同构的 `Component` + `ShellStateAccess` + `FaceProjector<C>` + `ShellSurface` + `mount_face`。
+  - AAV / AAC Release / AA2R Release 三路全部通过 4/4 `ShellFaces` 合成器测试：`mount_face_covers_manifest`（五面 `ensure_covered` 覆盖门 + 未知 id 拒收）、`shell_state_access_covers_projection_writes`（`ShellProjection::interpreted_writes` 全键写覆盖）、`compiled_faces_smoke_roundtrip_and_multi_face_bus`（五面同装 `ShellFaces`、wire 投影应用、时钟/光标、非空 `DrawList`、`InputMsg::KeyPressed` 路由 `Switcher` `Pick`→`focus\tw2` 与 `NotificationCenter`/`Dashboard` 退场）与 `boot_latency_metric_row`（双面装载耗时：AAV `1.64 ms` / AAC `0.51 ms` / AA2R `0.62 ms`）。
+- **正式 CLI `auto-ui-tool aace-desktop` Rust 驱动收敛（`crates/auto-ui-tools/src/aace_desktop.rs`）**：
+  - Python 侧（`aace_app.py` / `aace_app_window.py`）新增 `--stage-only` 与 `--async-read <Msg>=<fn>`，退化为纯前端 AST / AACE IR / Cargo 工程暂存并输出 `stage.json`；Rust 侧直接执行 `cargo build --offline --release`、安装二进制到 `out/bin/`、计算 SHA-256 并落盘验证 `build.json`。
+  - 新增 `auto-ui-tool aace-desktop shell-pack <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify]` 子命令：强制 `m8.aace-sdk/1` 校验与零回退（`--vm-src` 与 `aac`/`aa2r` 同传直接报 `aace.desktop/zero-fallback` 退出码 2），Rust 逐面校验 `shell-pack-build.json` 中 5 份源码、生成 Rust 与 AAC 静态库的 SHA-256，并在 `--verify` 时由 Rust 直接执行 `cargo test --offline --release`。
+  - 端到端实测通过：`aace_desktop` 6/6 Rust 单测通过；`002-counter` 三路构建 + `--reuse --self-check`（均 `10 view nodes`）；`auto-calendar` AAC Release 携带 `--async-read RunSearch=events_search --async-read ExportIcs=export_ics` 构建（`44.62 MiB`）+ `--self-check`（`293 view nodes`）；`auto-os/shell` 三路 `shell-pack --verify` 全通（AAV `compile 9.56 s / verify 56.34 s`，AAC `compile 17.53 s / verify 11.80 s`，AA2R `compile 22.67 s / verify 12.50 s`）。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。
