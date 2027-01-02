@@ -431,5 +431,21 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
   - **5 面 `shell-pack` 零 Python**：`AUTO_AACE_PYTHON=/bin/false auto-ui-tool aace-desktop shell-pack .../auto-os/shell --backend aac --verify --build-client` 全通，离线 `cargo test --release` 4/4 通过且 `aace-shell-client --self-check` 输出 `aace-shell-client OK backend=aac faces=5`。
   - **`run-vm` 替换路径零 Python**：`AUTO_AACE_PYTHON=/bin/false AUTO_UI_IMPL=auto AUTO_UI_AACE_PIPELINE=native AUTO_UI_AACE_HEADLESS_VERIFY=1` 下对 `002-counter` 实测 `ace` / `ac` / `a2r` 三路冷构建 + 热缓存复用 6/6 全通，JSONL 轨迹确认 `race_invocations=0` 与 `cache/aace/` 隔离。
 
+### 2027-01-02 · Spark Linux ARM64 试点（r22：默认切换至 AACE 原生入口 + 标准离线工具链打包发现，保留 RACE 显式逃生舱）
+
+在暂不退役 RACE（显式 `AUTO_UI_IMPL=rust` 仍完整保留）的前提下，完成默认入口切换与脱离 `plan-artifacts/` 的标准工具链发现闭环：
+
+- **默认入口切换（`crates/auto-ui-tools/src/{run_vm.rs,bin/auto_ui_tool.rs}`）**：
+  - `resolve_desktop_ace_impl()` 默认值由 `Rust` 切至 `Auto`（未设 `AUTO_UI_IMPL` 即走 AACE；显式 `AUTO_UI_IMPL=rust` 保持 RACE 逃生舱；非法值继续 fail-closed 且 `race_invocations=0`）。
+  - `execute_aace_desktop_entry` 默认启用纯 Rust 原生管线（`ace`→AAV / `ac`→AAC / `a2r`→AA2R），仅在显式设置 `AUTO_UI_AACE_PIPELINE=aav-dispatch|legacy` 时走旧直连 `bin/aav age-dispatch` 路径。
+  - `auto-ui-tool run-vm [dir]` 在未设 `AUTO_UI_ENGINE` 时默认选用 `ac`（AAC Release），`run_vm_ui_flow` 在非托管 CLI + AACE 模式下直接进 `execute_aace_desktop_entry`，免除冗余 split-mode axum 后端编译。
+- **标准离线工具链打包与统一发现（`crates/auto-ui-tools/src/aace_desktop.rs`）**：
+  - 统一 `discover_sdk_root` / `discover_frontend` / `discover_vm_src` 发现链（同时被 `aace-desktop` 与 `run_vm` 共享）：`--sdk/--frontend/--vm-src` > `AUTO_AACE_SDK` / `AUTO_AACE_SDK_ROOT` / `AUTO_AACE_FRONTEND` / `AUTO_AACE_VM_SRC` > `AUTO_AACE_HOME` > `auto-ui-tool` 同目录并置 > `~/.auto/aace` > `$XDG_DATA_HOME/auto-stack/aace` > `<workspace>/target/aace-toolchain` > 历史 `plan-artifacts/`（并支持 `AUTO_AACE_NO_AUTO_DISCOVER=1` 供 fail-closed 负例测试隔离）。
+  - 新增 `auto-ui-tool aace-desktop install-toolchain [--out <dir>] [--json]`：将离线 `m8.aace-sdk/1`、AGE `ui-frontend` 与 AAV `vm-src` 安装并复验至 `~/.auto/aace`（生成 `toolchain.json` 记录 `sdk_digest` 与 `frontend_sha256`）。
+- **零环境变量 & 零 Python 实机验证**：
+  - 已执行 `auto-ui-tool aace-desktop install-toolchain` 完成 `/home/zpm/.auto/aace/{sdk,bin/ui-frontend,vm-src,toolchain.json}` 安装与自检（`sdk_digest=d44380cd6153...`、`vm_src_files=23`）。
+  - 全量单测：`aace_pipeline` **8/8**、`aace_desktop` **9/9**、`run_vm` **25/25** 全部通过。
+  - 清空全部 `AUTO_UI_*` / `AUTO_AACE_*` 环境变量并设置 `AUTO_AACE_PYTHON=/bin/false`：`aace-desktop check`（AAC/AAV）全部命中 `~/.auto/aace`（含 `sdk`、`bin/ui-frontend` 与 `vm-src`）；默认 `auto-ui-tool run-vm examples/ui/002-counter`（`Counter OK, 10 view nodes`）与 `auto-ui-tool run-vm examples/ui/013-todo`（`Todo OK, 32 view nodes`）均零 Python、`race_invocations=0` 通过。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。

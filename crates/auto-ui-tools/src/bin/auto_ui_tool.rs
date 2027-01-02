@@ -31,7 +31,7 @@ fn main() {
                         auto-ui-tool gen-vue [dir]    generate Vue frontend for project\n\
                         auto-ui-tool serve-back <api.at> [port]  serve HTTP backend proxy\n\
                         auto-ui-tool rqhost [--pipe <name>]  run standalone rqhost compositor daemon\n\
-                        auto-ui-tool aace-desktop <check|build|run> <source> --backend <aav|aac|aa2r>",
+                        auto-ui-tool aace-desktop <check|build|run|shell-pack|install-toolchain> [options]",
                 auto_ui_tools::TOOL_NAME,
                 env!("CARGO_PKG_VERSION")
             );
@@ -109,6 +109,14 @@ fn main() {
             std::process::exit(1);
         }
         [cmd] if cmd == "run-vm" => {
+            if std::env::var_os("AUTO_UI_ENGINE").is_none()
+                && matches!(
+                    auto_ui_tools::run_vm::resolve_desktop_ace_impl(),
+                    Ok(auto_ui_tools::run_vm::DesktopAceImpl::Auto)
+                )
+            {
+                std::env::set_var("AUTO_UI_ENGINE", "ac");
+            }
             let dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             if let Err(err) = auto_ui_tools::run_vm::run_vm_ui(&dir, Vec::new()) {
                 eprintln!("{err}");
@@ -117,6 +125,14 @@ fn main() {
             return;
         }
         [cmd, dir] if cmd == "run-vm" => {
+            if std::env::var_os("AUTO_UI_ENGINE").is_none()
+                && matches!(
+                    auto_ui_tools::run_vm::resolve_desktop_ace_impl(),
+                    Ok(auto_ui_tools::run_vm::DesktopAceImpl::Auto)
+                )
+            {
+                std::env::set_var("AUTO_UI_ENGINE", "ac");
+            }
             let path = std::path::Path::new(dir);
             let abs = if path.is_absolute() {
                 path.to_path_buf()

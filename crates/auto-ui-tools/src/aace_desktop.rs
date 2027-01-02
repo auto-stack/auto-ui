@@ -85,6 +85,7 @@ pub enum AaceDesktopAction {
     Build,
     Run,
     ShellPack,
+    InstallToolchain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,18 +221,36 @@ pub struct BuildSummary {
     pub link_seconds: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolchainSummary {
+    pub ok: bool,
+    pub schema: String,
+    pub toolchain_dir: String,
+    pub sdk_dir: String,
+    pub sdk_digest: String,
+    pub target_triple: String,
+    pub frontend: String,
+    pub frontend_sha256: String,
+    pub vm_src: Option<String>,
+    pub vm_src_files: usize,
+}
+
+pub const AACE_HOME_ENV: &str = "AUTO_AACE_HOME";
+pub const AACE_NO_AUTO_DISCOVER_ENV: &str = "AUTO_AACE_NO_AUTO_DISCOVER";
+
 pub fn usage() -> &'static str {
     "Usage:\n\
-       auto-ui-tool aace-desktop check      <source> --backend <aav|aac|aa2r> [options]\n\
-       auto-ui-tool aace-desktop build      <source> --backend <aav|aac|aa2r> --out <dir> [options]\n\
-       auto-ui-tool aace-desktop run        <source> --backend <aav|aac|aa2r> [--out <dir>] [--reuse] [--self-check] [options] [-- <app-args>...]\n\
-       auto-ui-tool aace-desktop shell-pack <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify] [--build-client] [options]\n\
+       auto-ui-tool aace-desktop check             <source> --backend <aav|aac|aa2r> [options]\n\
+       auto-ui-tool aace-desktop build             <source> --backend <aav|aac|aa2r> --out <dir> [options]\n\
+       auto-ui-tool aace-desktop run               <source> --backend <aav|aac|aa2r> [--out <dir>] [--reuse] [--self-check] [options] [-- <app-args>...]\n\
+       auto-ui-tool aace-desktop shell-pack        <shell-dir> --backend <aav|aac|aa2r> --out <dir> [--verify] [--build-client] [options]\n\
+       auto-ui-tool aace-desktop install-toolchain [--out <dir>] [--sdk <dir>] [--frontend <bin>] [--vm-src <dir>] [--json]\n\
      Options:\n\
        --backend <aav|aac|aa2r>   AACE execution backend (default for check: aac)\n\
        --profile <standard|compact> Host release profile (default: standard; compact = opt-in thin-LTO + abort)\n\
-       --out <dir>                Output directory for build artifacts\n\
-       --sdk <dir>                Offline m8.aace-sdk/1 directory (or AUTO_AACE_SDK)\n\
-       --frontend <bin>           AGE ui-frontend executable (or AUTO_AACE_FRONTEND)\n\
+       --out <dir>                Output directory (defaults to ~/.auto/aace for install-toolchain)\n\
+       --sdk <dir>                Offline m8.aace-sdk/1 directory (or AUTO_AACE_SDK / AUTO_AACE_SDK_ROOT / AUTO_AACE_HOME)\n\
+       --frontend <bin>           AGE ui-frontend executable (or AUTO_AACE_FRONTEND / AUTO_AACE_HOME)\n\
        --vm-src <dir>             AAV VM source dir (required for aav, rejected for aac/aa2r; or AUTO_AACE_VM_SRC)\n\
        --target <dir>             Shared Cargo target directory (or AUTO_AACE_TARGET)\n\
        --jobs <1..8>              Parallel AACE/Cargo workers (default: 4)\n\
@@ -255,9 +274,10 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         "build" => AaceDesktopAction::Build,
         "run" => AaceDesktopAction::Run,
         "shell-pack" => AaceDesktopAction::ShellPack,
+        "install-toolchain" => AaceDesktopAction::InstallToolchain,
         other => {
             return Err(format!(
-                "aace.desktop/unknown-subcommand: '{other}' (expected check, build, run, or shell-pack)\n{}",
+                "aace.desktop/unknown-subcommand: '{other}' (expected check, build, run, shell-pack, or install-toolchain)\n{}",
                 usage()
             ));
         }
@@ -351,12 +371,18 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         i += 1;
     }
 
-    let source = source.ok_or_else(|| {
-        "aace.desktop/missing-source: provide <source> directory or .at file".to_owned()
-    })?;
+    let source = if action == AaceDesktopAction::InstallToolchain {
+        source.unwrap_or_default()
+    } else {
+        source.ok_or_else(|| {
+            "aace.desktop/missing-source: provide <source> directory or .at file".to_owned()
+        })?
+    };
     let backend = match (action, backend) {
         (_, Some(b)) => b,
-        (AaceDesktopAction::Check, None) => AaceDesktopBackend::Aac,
+        (AaceDesktopAction::Check | AaceDesktopAction::InstallToolchain, None) => {
+            AaceDesktopBackend::Aac
+        }
         (_, None) => {
             return Err(
                 "aace.desktop/missing-backend: --backend <aav|aac|aa2r> is required".to_owned(),
@@ -367,7 +393,8 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
         return Err("aace.desktop/missing-out: --out <dir> is required".to_owned());
     }
     // Enforce zero-fallback contract right at argument parsing when --vm-src is explicit.
-    if !backend.requires_vm_src() && vm_src.is_some() {
+    if action != AaceDesktopAction::InstallToolchain && !backend.requires_vm_src() && vm_src.is_some()
+    {
         return Err(format!(
             "aace.desktop/zero-fallback: --vm-src is forbidden with --backend {} (native Release paths cannot link AAV)",
             backend.as_str()
@@ -443,28 +470,133 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn resolve_sdk(explicit: Option<&Path>, ui_root: &Path) -> Result<ValidatedAaceSdk, String> {
-    let sdk_path = explicit
-        .map(PathBuf::from)
-        .or_else(|| env_path("AUTO_AACE_SDK"))
-        .or_else(|| {
-            let pa = discover_plan_artifacts(ui_root)?;
-            let cand = pa.join("plan-1526/sdk-v1");
-            cand.join("sdk-manifest.json").is_file().then_some(cand)
-        })
-        .ok_or_else(|| {
-            "aace.desktop/missing-sdk: pass --sdk <dir> or set AUTO_AACE_SDK".to_owned()
-        })?;
-    validate_sdk_manifest(&sdk_path)
-        .map_err(|err| format!("aace.desktop/sdk-invalid: {err}"))
+fn auto_discover_disabled() -> bool {
+    std::env::var(AACE_NO_AUTO_DISCOVER_ENV)
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+        .unwrap_or(false)
 }
 
-fn resolve_frontend(explicit: Option<&Path>, ui_root: &Path) -> Result<PathBuf, String> {
-    let path = explicit
-        .map(PathBuf::from)
-        .or_else(|| env_path("AUTO_AACE_FRONTEND"))
-        .or_else(|| {
-            let pa = discover_plan_artifacts(ui_root)?;
+/// Default user-level AACE toolchain directory (`~/.auto/aace`).
+pub fn default_user_toolchain_dir() -> Option<PathBuf> {
+    if let Some(home) = env_path(AACE_HOME_ENV) {
+        return Some(home);
+    }
+    dirs::home_dir().map(|h| h.join(".auto").join("aace"))
+}
+
+fn toolchain_search_homes(ui_root: Option<&Path>) -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Some(h) = env_path(AACE_HOME_ENV) {
+        homes.push(h);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            homes.push(exe_dir.join("aace-toolchain"));
+            homes.push(exe_dir.to_path_buf());
+            if let Some(parent) = exe_dir.parent() {
+                homes.push(parent.join("share").join("auto-ui").join("aace"));
+                homes.push(parent.join("libexec").join("auto-ui").join("aace"));
+            }
+        }
+    }
+    if let Some(h) = dirs::home_dir() {
+        homes.push(h.join(".auto").join("aace"));
+    }
+    if let Some(xdg) = env_path("XDG_DATA_HOME") {
+        homes.push(xdg.join("auto-stack").join("aace"));
+    }
+    if let Some(root) = ui_root {
+        homes.push(root.join("target").join("aace-toolchain"));
+        if let Some(ws) = root.parent() {
+            homes.push(ws.join("target").join("aace-toolchain"));
+        }
+    }
+    homes
+}
+
+/// Unified AACE SDK (`m8.aace-sdk/1`) discovery used by both `aace-desktop` and `run_vm`.
+///
+/// Priority:
+/// 1. Explicit `--sdk`
+/// 2. `AUTO_AACE_SDK` or `AUTO_AACE_SDK_ROOT`
+/// 3. Standard toolchain homes (`AUTO_AACE_HOME`, colocated with `auto-ui-tool`, `~/.auto/aace`,
+///    `$XDG_DATA_HOME/auto-stack/aace`, `<workspace>/target/aace-toolchain`)
+/// 4. Legacy Spark dev `plan-artifacts/plan-1526/sdk-v1` fallback
+pub fn discover_sdk_root(explicit: Option<&Path>, ui_root: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.to_path_buf());
+    }
+    if let Some(p) = env_path("AUTO_AACE_SDK").or_else(|| env_path("AUTO_AACE_SDK_ROOT")) {
+        return Some(p);
+    }
+    if auto_discover_disabled() {
+        return None;
+    }
+    let resolved_ui = ui_root.map(PathBuf::from).or_else(|| find_ui_root().ok());
+    for home in toolchain_search_homes(resolved_ui.as_deref()) {
+        for cand in [home.join("sdk"), home.join("aace-sdk"), home.clone()] {
+            if cand.join("sdk-manifest.json").is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(ref root) = resolved_ui {
+        if let Some(pa) = discover_plan_artifacts(root) {
+            let cand = pa.join("plan-1526/sdk-v1");
+            if cand.join("sdk-manifest.json").is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Unified AGE `ui-frontend` discovery used by both `aace-desktop` and `run_vm`.
+pub fn discover_frontend(
+    explicit: Option<&Path>,
+    sdk_root: Option<&Path>,
+    ui_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.to_path_buf());
+    }
+    if let Some(p) = env_path("AUTO_AACE_FRONTEND") {
+        return Some(p);
+    }
+    if auto_discover_disabled() {
+        return None;
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["ui-frontend.exe", "ui-frontend"]
+    } else {
+        &["ui-frontend", "ui-frontend.exe"]
+    };
+    if let Some(sdk) = sdk_root {
+        for base in [Some(sdk.join("bin")), sdk.parent().map(|p| p.join("bin"))]
+            .into_iter()
+            .flatten()
+        {
+            for name in names {
+                let cand = base.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    let resolved_ui = ui_root.map(PathBuf::from).or_else(|| find_ui_root().ok());
+    for home in toolchain_search_homes(resolved_ui.as_deref()) {
+        for base in [home.join("bin"), home.clone()] {
+            for name in names {
+                let cand = base.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    if let Some(ref root) = resolved_ui {
+        if let Some(pa) = discover_plan_artifacts(root) {
             for rel in [
                 "aace-spark/ui-frontend/bin/ui-frontend",
                 "aace-spark/ui-frontend/bin/ui-frontend.exe",
@@ -474,12 +606,78 @@ fn resolve_frontend(explicit: Option<&Path>, ui_root: &Path) -> Result<PathBuf, 
                     return Some(cand);
                 }
             }
-            None
-        })
-        .ok_or_else(|| {
-            "aace.desktop/missing-frontend: pass --frontend <bin> or set AUTO_AACE_FRONTEND"
-                .to_owned()
-        })?;
+        }
+    }
+    None
+}
+
+fn is_vm_src_dir(cand: &Path) -> bool {
+    cand.join("exec.rs").is_file()
+        || cand.join("vm.rs").is_file()
+        || cand.join("lib.rs").is_file()
+}
+
+/// Unified AAV `vm-src` discovery (strictly for `aav` backend only).
+pub fn discover_vm_src(
+    explicit: Option<&Path>,
+    sdk_root: Option<&Path>,
+    ui_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.to_path_buf());
+    }
+    if let Some(p) = env_path("AUTO_AACE_VM_SRC") {
+        return Some(p);
+    }
+    if auto_discover_disabled() {
+        return None;
+    }
+    if let Some(sdk) = sdk_root {
+        for cand in [Some(sdk.join("vm-src")), sdk.parent().map(|p| p.join("vm-src"))]
+            .into_iter()
+            .flatten()
+        {
+            if is_vm_src_dir(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    let resolved_ui = ui_root.map(PathBuf::from).or_else(|| find_ui_root().ok());
+    for home in toolchain_search_homes(resolved_ui.as_deref()) {
+        for cand in [home.join("vm-src"), home.join("aace-vm-src")] {
+            if is_vm_src_dir(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(ref root) = resolved_ui {
+        if let Some(pa) = discover_plan_artifacts(root) {
+            let cand = pa.join("aace-spark/aav-ui/workspace/aav_ui_recovered/src");
+            if cand.is_dir() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_sdk(explicit: Option<&Path>, ui_root: &Path) -> Result<ValidatedAaceSdk, String> {
+    let sdk_path = discover_sdk_root(explicit, Some(ui_root)).ok_or_else(|| {
+        "aace.desktop/missing-sdk: pass --sdk <dir>, set AUTO_AACE_SDK / AUTO_AACE_HOME, or install ~/.auto/aace (run `auto-ui-tool aace-desktop install-toolchain`)".to_owned()
+    })?;
+    validate_sdk_manifest(&sdk_path)
+        .map_err(|err| format!("aace.desktop/sdk-invalid: {err}"))
+}
+
+fn resolve_frontend(
+    explicit: Option<&Path>,
+    sdk_root: Option<&Path>,
+    ui_root: &Path,
+) -> Result<PathBuf, String> {
+    let path = discover_frontend(explicit, sdk_root, Some(ui_root)).ok_or_else(|| {
+        "aace.desktop/missing-frontend: pass --frontend <bin>, set AUTO_AACE_FRONTEND / AUTO_AACE_HOME, or install ~/.auto/aace"
+            .to_owned()
+    })?;
     if !path.is_file() {
         return Err(format!(
             "aace.desktop/missing-frontend: frontend binary not found at {}",
@@ -492,6 +690,7 @@ fn resolve_frontend(explicit: Option<&Path>, ui_root: &Path) -> Result<PathBuf, 
 fn resolve_vm_src(
     backend: AaceDesktopBackend,
     explicit: Option<&Path>,
+    sdk_root: Option<&Path>,
     ui_root: &Path,
 ) -> Result<Option<PathBuf>, String> {
     if !backend.requires_vm_src() {
@@ -503,18 +702,10 @@ fn resolve_vm_src(
         }
         return Ok(None);
     }
-    let path = explicit
-        .map(PathBuf::from)
-        .or_else(|| env_path("AUTO_AACE_VM_SRC"))
-        .or_else(|| {
-            let pa = discover_plan_artifacts(ui_root)?;
-            let cand = pa.join("aace-spark/aav-ui/workspace/aav_ui_recovered/src");
-            cand.is_dir().then_some(cand)
-        })
-        .ok_or_else(|| {
-            "aace.desktop/missing-vm-src: --backend aav requires --vm-src <dir> or AUTO_AACE_VM_SRC"
-                .to_owned()
-        })?;
+    let path = discover_vm_src(explicit, sdk_root, Some(ui_root)).ok_or_else(|| {
+        "aace.desktop/missing-vm-src: --backend aav requires --vm-src <dir>, AUTO_AACE_VM_SRC, or ~/.auto/aace/vm-src"
+            .to_owned()
+    })?;
     if !path.is_dir() {
         return Err(format!(
             "aace.desktop/missing-vm-src: vm-src directory not found at {}",
@@ -1128,11 +1319,143 @@ fn execute_shell_pack(
     })
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("aace.toolchain/mkdir {}: {e}", dst.display()))?;
+    let mut count = 0usize;
+    let entries = std::fs::read_dir(src)
+        .map_err(|e| format!("aace.toolchain/readdir {}: {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("aace.toolchain/dirent: {e}"))?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("aace.toolchain/filetype {}: {e}", sp.display()))?;
+        if ft.is_dir() {
+            count += copy_dir_recursive(&sp, &dp)?;
+        } else if ft.is_file() {
+            std::fs::copy(&sp, &dp).map_err(|e| {
+                format!("aace.toolchain/copy {} -> {}: {e}", sp.display(), dp.display())
+            })?;
+            let perms = std::fs::metadata(&sp)
+                .map_err(|e| format!("aace.toolchain/meta {}: {e}", sp.display()))?
+                .permissions();
+            let _ = std::fs::set_permissions(&dp, perms);
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Package and verify the offline AACE toolchain (`m8.aace-sdk/1`, AGE `ui-frontend`,
+/// and AAV `vm-src`) into a self-contained directory (`~/.auto/aace` by default).
+pub fn execute_install_toolchain(
+    ui_root: &Path,
+    out_dir: &Path,
+    sdk: &ValidatedAaceSdk,
+    frontend: &Path,
+    vm_src: Option<&Path>,
+) -> Result<ToolchainSummary, String> {
+    let dest_root = if out_dir.is_absolute() {
+        out_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("aace.toolchain/cwd: {e}"))?
+            .join(out_dir)
+    };
+    let dest_sdk = dest_root.join("sdk");
+    let dest_bin = dest_root.join("bin");
+    let dest_vm = dest_root.join("vm-src");
+
+    // Avoid self-copy if source and destination already resolve to the same directory.
+    let same_path = |a: &Path, b: &Path| {
+        std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok()
+            && std::fs::canonicalize(a).is_ok()
+    };
+
+    std::fs::create_dir_all(&dest_bin)
+        .map_err(|e| format!("aace.toolchain/mkdir-bin {}: {e}", dest_bin.display()))?;
+
+    if !same_path(&sdk.sdk_root, &dest_sdk) {
+        if dest_sdk.exists() {
+            std::fs::remove_dir_all(&dest_sdk)
+                .map_err(|e| format!("aace.toolchain/clean-sdk {}: {e}", dest_sdk.display()))?;
+        }
+        copy_dir_recursive(&sdk.sdk_root, &dest_sdk)?;
+    }
+
+    let fe_name = if cfg!(windows) {
+        "ui-frontend.exe"
+    } else {
+        "ui-frontend"
+    };
+    let dest_fe = dest_bin.join(fe_name);
+    if !same_path(frontend, &dest_fe) {
+        std::fs::copy(frontend, &dest_fe).map_err(|e| {
+            format!(
+                "aace.toolchain/copy-frontend {} -> {}: {e}",
+                frontend.display(),
+                dest_fe.display()
+            )
+        })?;
+        if let Ok(meta) = std::fs::metadata(frontend) {
+            let _ = std::fs::set_permissions(&dest_fe, meta.permissions());
+        }
+    }
+
+    let mut vm_files = 0usize;
+    let installed_vm = if let Some(vsrc) = vm_src {
+        if !same_path(vsrc, &dest_vm) {
+            if dest_vm.exists() {
+                std::fs::remove_dir_all(&dest_vm)
+                    .map_err(|e| format!("aace.toolchain/clean-vm {}: {e}", dest_vm.display()))?;
+            }
+            vm_files = copy_dir_recursive(vsrc, &dest_vm)?;
+        } else {
+            vm_files = std::fs::read_dir(&dest_vm)
+                .map(|rd| rd.flatten().count())
+                .unwrap_or(0);
+        }
+        Some(dest_vm.display().to_string())
+    } else {
+        let _ = ui_root;
+        None
+    };
+
+    // Re-validate the installed SDK copy in-place to prove zero corruption.
+    let revalidated = validate_sdk_manifest(&dest_sdk)
+        .map_err(|e| format!("aace.toolchain/revalidate-sdk {}: {e}", dest_sdk.display()))?;
+    if revalidated.manifest.sdk_digest != sdk.manifest.sdk_digest {
+        return Err("aace.toolchain/sdk-digest-mismatch-after-install".to_owned());
+    }
+    let (fe_sha, _) = sha256_file_hex(&dest_fe)
+        .map_err(|e| format!("aace.toolchain/hash-frontend: {e}"))?;
+
+    let summary = ToolchainSummary {
+        ok: true,
+        schema: "aace.toolchain/1".to_owned(),
+        toolchain_dir: dest_root.display().to_string(),
+        sdk_dir: dest_sdk.display().to_string(),
+        sdk_digest: revalidated.manifest.sdk_digest,
+        target_triple: revalidated.manifest.target_triple,
+        frontend: dest_fe.display().to_string(),
+        frontend_sha256: fe_sha,
+        vm_src: installed_vm,
+        vm_src_files: vm_files,
+    };
+    let manifest_text = serde_json::to_string_pretty(&summary)
+        .map_err(|e| format!("aace.toolchain/serialize: {e}"))?;
+    std::fs::write(dest_root.join("toolchain.json"), format!("{manifest_text}\n"))
+        .map_err(|e| format!("aace.toolchain/write-manifest: {e}"))?;
+    Ok(summary)
+}
+
 /// Build (with content-addressed cache reuse) and execute an unmodified AutoUI
 /// entry through the pure-Rust AACE desktop pipeline (zero Python, zero RACE).
 ///
-/// Called by `run_vm::execute_aace_desktop_entry` when `AUTO_UI_IMPL=auto` and
-/// `AUTO_UI_AACE_PIPELINE=native` across `ace` (AAV), `ac` (AAC), and `a2r` (AA2R).
+/// Called by `run_vm::execute_aace_desktop_entry` for `AUTO_UI_IMPL=auto` (now default)
+/// across `ace` (AAV), `ac` (AAC), and `a2r` (AA2R).
 pub fn execute_native_cached_entry(
     entry: &Path,
     backend: AaceDesktopBackend,
@@ -1141,8 +1464,8 @@ pub fn execute_native_cached_entry(
     self_check: bool,
 ) -> Result<(BuildSummary, String), String> {
     let ui_root = find_ui_root()?;
-    let frontend = resolve_frontend(None, &ui_root)?;
-    let vm_src = resolve_vm_src(backend, None, &ui_root)?;
+    let frontend = resolve_frontend(None, Some(&sdk.sdk_root), &ui_root)?;
+    let vm_src = resolve_vm_src(backend, None, Some(&sdk.sdk_root), &ui_root)?;
 
     // Resolve project root when `entry` is `<project>/src/front/*.at` with a parent `pac.at`.
     let source = {
@@ -1240,6 +1563,55 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
             return 1;
         }
     };
+    if args.action == AaceDesktopAction::InstallToolchain {
+        let sdk = match resolve_sdk(args.sdk.as_deref(), &ui_root) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+        let frontend = match resolve_frontend(args.frontend.as_deref(), Some(&sdk.sdk_root), &ui_root)
+        {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+        let vm_src = discover_vm_src(args.vm_src.as_deref(), Some(&sdk.sdk_root), Some(&ui_root));
+        let dest = match args.out.clone().or_else(default_user_toolchain_dir) {
+            Some(d) => d,
+            None => {
+                eprintln!("aace.toolchain/missing-out: pass --out <dir> or set HOME");
+                return 1;
+            }
+        };
+        return match execute_install_toolchain(&ui_root, &dest, &sdk, &frontend, vm_src.as_deref()) {
+            Ok(summary) => {
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".to_owned())
+                    );
+                } else {
+                    println!(
+                        "AACE toolchain installed OK: dir={} target={} sdk={} frontend={} vm_src_files={}",
+                        summary.toolchain_dir,
+                        summary.target_triple,
+                        &summary.sdk_digest[..12.min(summary.sdk_digest.len())],
+                        &summary.frontend_sha256[..12.min(summary.frontend_sha256.len())],
+                        summary.vm_src_files
+                    );
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
     let source = match resolve_source(&args.source) {
         Ok(s) => s,
         Err(e) => {
@@ -1254,14 +1626,19 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
             return 1;
         }
     };
-    let frontend = match resolve_frontend(args.frontend.as_deref(), &ui_root) {
+    let frontend = match resolve_frontend(args.frontend.as_deref(), Some(&sdk.sdk_root), &ui_root) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
-    let vm_src = match resolve_vm_src(args.backend, args.vm_src.as_deref(), &ui_root) {
+    let vm_src = match resolve_vm_src(
+        args.backend,
+        args.vm_src.as_deref(),
+        Some(&sdk.sdk_root),
+        &ui_root,
+    ) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
@@ -1408,6 +1785,7 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
                 }
             }
         }
+        AaceDesktopAction::InstallToolchain => unreachable!(),
     }
 }
 
@@ -1705,5 +2083,74 @@ mod tests {
         std::fs::write(lib_dir.join("libface_shell.a"), b"corrupted").unwrap();
         let tampered = verify_shell_pack_record(dir.path(), AaceDesktopBackend::Aac).unwrap_err();
         assert!(tampered.contains("provenance-tampered"), "{tampered}");
+    }
+
+    #[test]
+    fn parses_install_toolchain_subcommand() {
+        let a = parse_args(&vec_s(&[
+            "install-toolchain",
+            "--out",
+            "/tmp/aace-home",
+            "--json",
+        ]))
+        .expect("parse install-toolchain");
+        assert_eq!(a.action, AaceDesktopAction::InstallToolchain);
+        assert_eq!(a.out.as_deref(), Some(Path::new("/tmp/aace-home")));
+        assert!(a.json);
+
+        let def = parse_args(&vec_s(&["install-toolchain"])).expect("default out");
+        assert_eq!(def.action, AaceDesktopAction::InstallToolchain);
+        assert!(def.out.is_none());
+    }
+
+    #[test]
+    fn discovers_toolchain_from_auto_aace_home_and_respects_no_auto_discover() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("aace-home");
+        std::fs::create_dir_all(home.join("sdk")).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("vm-src")).unwrap();
+        std::fs::write(home.join("sdk/sdk-manifest.json"), "{}").unwrap();
+        let fe_name = if cfg!(windows) {
+            "ui-frontend.exe"
+        } else {
+            "ui-frontend"
+        };
+        std::fs::write(home.join("bin").join(fe_name), "stub").unwrap();
+        std::fs::write(home.join("vm-src/vm.rs"), "// stub").unwrap();
+
+        let keys = [
+            "AUTO_AACE_SDK",
+            "AUTO_AACE_SDK_ROOT",
+            "AUTO_AACE_FRONTEND",
+            "AUTO_AACE_VM_SRC",
+            AACE_HOME_ENV,
+            AACE_NO_AUTO_DISCOVER_ENV,
+        ];
+        let saved: Vec<(&str, Option<std::ffi::OsString>)> =
+            keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+        for &k in &keys {
+            std::env::remove_var(k);
+        }
+        std::env::set_var(AACE_HOME_ENV, &home);
+
+        let found_sdk = discover_sdk_root(None, None);
+        let found_fe = discover_frontend(None, found_sdk.as_deref(), None);
+        let found_vm = discover_vm_src(None, found_sdk.as_deref(), None);
+        assert_eq!(found_sdk.as_deref(), Some(home.join("sdk").as_path()));
+        assert_eq!(found_fe.as_deref(), Some(home.join("bin").join(fe_name).as_path()));
+        assert_eq!(found_vm.as_deref(), Some(home.join("vm-src").as_path()));
+
+        std::env::set_var(AACE_NO_AUTO_DISCOVER_ENV, "1");
+        assert_eq!(discover_sdk_root(None, None), None);
+        assert_eq!(discover_frontend(None, None, None), None);
+        assert_eq!(discover_vm_src(None, None, None), None);
+
+        for (k, v) in saved {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 }

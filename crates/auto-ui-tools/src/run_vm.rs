@@ -414,17 +414,17 @@ impl DesktopAceImpl {
     }
 }
 
-/// Resolve `AUTO_UI_IMPL` (unset -> `Rust`, `"rust"` -> `Rust`, `"auto"` -> `Auto`, else fail-closed).
+/// Resolve `AUTO_UI_IMPL` (unset -> `Auto` [AACE default], `"auto"` -> `Auto`, `"rust"` -> `Rust` [RACE escape hatch], else fail-closed).
 pub fn resolve_desktop_ace_impl() -> Result<DesktopAceImpl, String> {
     let raw = match std::env::var(ACE_IMPL_ENV) {
         Ok(v) => v,
-        Err(_) => return Ok(DesktopAceImpl::Rust),
+        Err(_) => return Ok(DesktopAceImpl::Auto),
     };
     match raw.trim().to_ascii_lowercase().as_str() {
         "rust" => Ok(DesktopAceImpl::Rust),
         "auto" => Ok(DesktopAceImpl::Auto),
         _ => Err(format!(
-            "aace.cli/invalid-impl: {ACE_IMPL_ENV}=`{raw}` unsupported (expected `rust|auto`); no RACE fallback"
+            "aace.cli/invalid-impl: {ACE_IMPL_ENV}=`{raw}` unsupported (expected `auto|rust`); no RACE fallback"
         )),
     }
 }
@@ -522,13 +522,11 @@ fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResu
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let sdk_root_raw = match std::env::var_os(AACE_SDK_ROOT_ENV)
-        .filter(|v| !v.to_string_lossy().trim().is_empty())
-    {
-        Some(v) => PathBuf::from(v),
+    let sdk_root_raw = match crate::aace_desktop::discover_sdk_root(None, None) {
+        Some(v) => v,
         None => {
             let err = format!(
-                "aace.sdk/missing-root: {ACE_IMPL_ENV}=auto requires {AACE_SDK_ROOT_ENV}; no RACE fallback"
+                "aace.sdk/missing-root: {ACE_IMPL_ENV}=auto requires {AACE_SDK_ROOT_ENV}, AUTO_AACE_SDK, AUTO_AACE_HOME, or ~/.auto/aace/sdk; no RACE fallback"
             );
             record_ace_entry_trace_with_impl(
                 entry,
@@ -620,13 +618,14 @@ fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResu
     let cache_ns = cache_dir.to_string_lossy().into_owned();
     let sdk_digest = validated.manifest.sdk_digest.as_str();
 
-    // Native Rust AACE desktop pipeline path (zero Python, zero RACE fallback):
-    // Enabled via `AUTO_UI_AACE_PIPELINE=native` across all three engines:
-    //   `ace` -> AAV, `ac` -> AAC Release, `a2r` -> AA2R Release.
-    if std::env::var("AUTO_UI_AACE_PIPELINE")
-        .map(|v| v.eq_ignore_ascii_case("native"))
-        .unwrap_or(false)
-    {
+    // Native Rust AACE desktop pipeline path (default for `AUTO_UI_IMPL=auto`; zero Python, zero RACE):
+    // Maps `ace` -> AAV, `ac` -> AAC Release, `a2r` -> AA2R Release.
+    // Set `AUTO_UI_AACE_PIPELINE=aav-dispatch` (or `legacy`) to explicitly exercise the direct
+    // `bin/aav age-dispatch` path.
+    let use_legacy_dispatch = std::env::var("AUTO_UI_AACE_PIPELINE")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "aav-dispatch" | "legacy"))
+        .unwrap_or(false);
+    if !use_legacy_dispatch {
         let backend = match engine.as_str() {
             "ace" => crate::aace_desktop::AaceDesktopBackend::Aav,
             "ac" => crate::aace_desktop::AaceDesktopBackend::Aac,
@@ -2347,6 +2346,28 @@ pub fn run_vm_ui_flow(
     //
     // Plan 340 fix: 分离模式启动独立后端 HTTP 进程。后端可以是 AutoVM server
     // （VM+VM split）或 a2r 转译的 Rust axum server（VM+Rust）。
+    // Step 1/2 AACE default cutover: when running standalone CLI (`proc_host::current().is_none()`)
+    // with AACE selected (`AUTO_UI_IMPL=auto` or unset) and an ACE engine (`ace|ac|a2r`),
+    // execute directly via the pure-Rust AACE desktop pipeline without launching a redundant
+    // split-mode axum backend (AACE compiles local `src/back/` services directly in-process).
+    if proc_host::current().is_none()
+        && ace_desktop_selected()
+        && matches!(resolve_desktop_ace_impl(), Ok(DesktopAceImpl::Auto))
+    {
+        let front_dir = source
+            .declared_front_dir(project_dir)
+            .unwrap_or_else(|| project_dir.join("src").join("front"));
+        let entry = front_dir.join("app.at");
+        if !entry.exists() {
+            return Err(format!("Frontend entry not found: {}", entry.display()).into());
+        }
+        let summary = execute_aace_desktop_entry(&entry)?;
+        if !summary.is_empty() {
+            println!("{summary}");
+        }
+        return Ok(FlowEnd::Completed);
+    }
+
     // AUTO_BACKEND_IMPL=rust → Rust 后端（start_api_server）
     step(1, "resolve backend");
     let pac_path = project_dir.join("pac.at");
@@ -3679,6 +3700,7 @@ mod plan146_package_entry_tests {
     fn plan146_entry_trace_records_lane_topology_and_refusal() {
         let (_serial, _env) = super::process_env::EnvGuard::lock_and_capture(&[
             "AUTO_UI_ENGINE",
+            super::ACE_IMPL_ENV,
             "AUTO_UI_BACK_TOPOLOGY",
             "AUTO_UI_ACE_ENTRY_TRACE",
             auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV,
@@ -3686,6 +3708,7 @@ mod plan146_package_entry_tests {
         ]);
         super::process_env::EnvGuard::clear(auto_ui_runtime::native_proxy::VM_SYS_KILL_POLICY_ENV);
         super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
+        super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "rust");
 
         let dir = ScratchDir::new("trace");
         let trace_file = dir.path().join("trace.jsonl");
@@ -3853,7 +3876,7 @@ mod plan146_package_entry_tests {
         std::env::remove_var(super::ACE_IMPL_ENV);
         assert_eq!(
             super::resolve_desktop_ace_impl().unwrap(),
-            super::DesktopAceImpl::Rust
+            super::DesktopAceImpl::Auto
         );
         super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
         assert_eq!(
@@ -3895,6 +3918,9 @@ mod plan146_package_entry_tests {
             "AUTO_UI_ENGINE",
             super::ACE_IMPL_ENV,
             super::AACE_SDK_ROOT_ENV,
+            "AUTO_AACE_SDK",
+            crate::aace_desktop::AACE_HOME_ENV,
+            crate::aace_desktop::AACE_NO_AUTO_DISCOVER_ENV,
             super::ACE_ENTRY_TRACE_ENV,
         ]);
         let dir = ScratchDir::new("p157-no-sdk");
@@ -3905,6 +3931,9 @@ mod plan146_package_entry_tests {
         super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
         super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
         std::env::remove_var(super::AACE_SDK_ROOT_ENV);
+        std::env::remove_var("AUTO_AACE_SDK");
+        std::env::remove_var(crate::aace_desktop::AACE_HOME_ENV);
+        super::process_env::EnvGuard::set(crate::aace_desktop::AACE_NO_AUTO_DISCOVER_ENV, "1");
         super::process_env::EnvGuard::set(super::ACE_ENTRY_TRACE_ENV, trace.to_str().unwrap());
 
         let err = super::run_ace_entry_file(entry.to_str().unwrap())
@@ -3965,7 +3994,10 @@ mod plan146_package_entry_tests {
             "AUTO_UI_ENGINE",
             super::ACE_IMPL_ENV,
             super::AACE_SDK_ROOT_ENV,
+            "AUTO_AACE_SDK",
             "AUTO_AACE_SDK_DIGEST",
+            "AUTO_UI_AACE_PIPELINE",
+            crate::aace_desktop::AACE_NO_AUTO_DISCOVER_ENV,
             super::AACE_CACHE_ROOT_ENV,
             super::ACE_ENTRY_TRACE_ENV,
         ]);
@@ -4066,6 +4098,9 @@ mod plan146_package_entry_tests {
         super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ac");
         super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
         super::process_env::EnvGuard::set(super::AACE_SDK_ROOT_ENV, sdk.to_str().unwrap());
+        std::env::remove_var("AUTO_AACE_SDK");
+        super::process_env::EnvGuard::set("AUTO_UI_AACE_PIPELINE", "aav-dispatch");
+        super::process_env::EnvGuard::set(crate::aace_desktop::AACE_NO_AUTO_DISCOVER_ENV, "1");
         super::process_env::EnvGuard::set(super::AACE_CACHE_ROOT_ENV, cache_root.to_str().unwrap());
         super::process_env::EnvGuard::set(super::ACE_ENTRY_TRACE_ENV, trace.to_str().unwrap());
 
@@ -4087,6 +4122,21 @@ mod plan146_package_entry_tests {
         let ns = rec["cache_namespace"].as_str().expect("cache_namespace");
         assert!(ns.contains("cache/aace/"), "expected aace cache ns: {ns}");
         assert!(!ns.contains("cache/race/"), "must not overlap race cache: {ns}");
+
+        // Default native pipeline without ui-frontend must also fail closed with zero RACE calls.
+        std::env::remove_var("AUTO_UI_AACE_PIPELINE");
+        let native_err = super::run_ace_entry_file(entry.to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            native_err.contains("missing-frontend") && native_err.contains("no RACE fallback"),
+            "unexpected native missing-frontend err: {native_err}"
+        );
+        let native_lines = std::fs::read_to_string(&trace).expect("trace written");
+        let native_rec: serde_json::Value =
+            serde_json::from_str(native_lines.lines().last().unwrap()).expect("valid json trace");
+        assert_eq!(native_rec["race_invocations"], 0);
+        assert_eq!(native_rec["stage"], "aace_native_failed");
 
         // TOCTOU digest pin mismatch must also fail closed with zero RACE calls.
         super::process_env::EnvGuard::set(
@@ -4144,7 +4194,9 @@ mod plan146_package_entry_tests {
             "AUTO_UI_ENGINE",
             super::ACE_IMPL_ENV,
             super::AACE_SDK_ROOT_ENV,
+            "AUTO_AACE_SDK",
             "AUTO_AACE_SDK_DIGEST",
+            "AUTO_UI_AACE_PIPELINE",
             super::AACE_CACHE_ROOT_ENV,
             super::ACE_ENTRY_TRACE_ENV,
             "AUTO_UI_AACE_HEADLESS_VERIFY",
@@ -4166,7 +4218,9 @@ mod plan146_package_entry_tests {
 
         super::process_env::EnvGuard::set("AUTO_UI_ENGINE", "ace");
         super::process_env::EnvGuard::set(super::ACE_IMPL_ENV, "auto");
+        super::process_env::EnvGuard::set("AUTO_UI_AACE_PIPELINE", "aav-dispatch");
         super::process_env::EnvGuard::set(super::AACE_SDK_ROOT_ENV, sdk_root.to_str().unwrap());
+        std::env::remove_var("AUTO_AACE_SDK");
         std::env::remove_var("AUTO_AACE_SDK_DIGEST");
         super::process_env::EnvGuard::set(super::AACE_CACHE_ROOT_ENV, cache.to_str().unwrap());
         super::process_env::EnvGuard::set(super::ACE_ENTRY_TRACE_ENV, trace.to_str().unwrap());
