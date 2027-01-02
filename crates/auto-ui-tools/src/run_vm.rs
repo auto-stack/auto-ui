@@ -620,6 +620,98 @@ fn execute_aace_desktop_entry(entry: &Path) -> auto_diagnostics::error::AutoResu
     let cache_ns = cache_dir.to_string_lossy().into_owned();
     let sdk_digest = validated.manifest.sdk_digest.as_str();
 
+    // Native Rust AACE desktop pipeline path (zero Python, zero RACE fallback):
+    // Enabled via `AUTO_UI_AACE_PIPELINE=native` across all three engines:
+    //   `ace` -> AAV, `ac` -> AAC Release, `a2r` -> AA2R Release.
+    if std::env::var("AUTO_UI_AACE_PIPELINE")
+        .map(|v| v.eq_ignore_ascii_case("native"))
+        .unwrap_or(false)
+    {
+        let backend = match engine.as_str() {
+            "ace" => crate::aace_desktop::AaceDesktopBackend::Aav,
+            "ac" => crate::aace_desktop::AaceDesktopBackend::Aac,
+            "a2r" => crate::aace_desktop::AaceDesktopBackend::Aa2r,
+            other => {
+                let err = format!(
+                    "aace.desktop/unsupported: unknown engine `{other}` for native AACE pipeline; no RACE fallback"
+                );
+                record_ace_entry_trace_with_impl(
+                    entry,
+                    None,
+                    "aace_refused",
+                    &["unknown_engine"],
+                    None,
+                    None,
+                    false,
+                    false,
+                    "lane_unsupported",
+                    Some(&err),
+                    "auto",
+                    Some(sdk_digest),
+                    Some(&cache_ns),
+                    0,
+                );
+                return Err(err.into());
+            }
+        };
+        let self_check = std::env::var("AUTO_UI_AACE_HEADLESS_VERIFY").as_deref() == Ok("1");
+        match crate::aace_desktop::execute_native_cached_entry(
+            entry,
+            backend,
+            &validated,
+            &cache_dir,
+            self_check,
+        ) {
+            Ok((summary, stdout)) => {
+                let tag = format!("aace_native_{}", backend.as_str());
+                record_ace_entry_trace_with_impl(
+                    entry,
+                    None,
+                    &tag,
+                    &["pure_rust_aace_pipeline"],
+                    None,
+                    None,
+                    false,
+                    false,
+                    "aace_native_executed",
+                    None,
+                    "auto",
+                    Some(sdk_digest),
+                    Some(&cache_ns),
+                    0,
+                );
+                return Ok(format!(
+                    "aace.native/{}/ok: exe={} sha256={} reused={} race_invocations=0 stdout={}",
+                    backend.as_str(),
+                    summary.executable,
+                    &summary.sha256[..summary.sha256.len().min(12)],
+                    summary.reused,
+                    stdout
+                ));
+            }
+            Err(err) => {
+                let msg = format!("{err}; no RACE fallback");
+                record_ace_entry_trace_with_impl(
+                    entry,
+                    None,
+                    "aace_refused",
+                    &["aace_native_pipeline_failed"],
+                    None,
+                    None,
+                    false,
+                    false,
+                    "aace_native_failed",
+                    Some(&msg),
+                    "auto",
+                    Some(sdk_digest),
+                    Some(&cache_ns),
+                    0,
+                );
+                return Err(msg.into());
+            }
+        }
+    }
+
     // NC-04: AAC desktop lane is scheduled for Wave 3; fail closed with zero RACE calls.
     if engine == "ac" {
         let err = format!(

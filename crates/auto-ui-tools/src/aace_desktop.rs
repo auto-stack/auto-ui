@@ -396,29 +396,33 @@ pub fn parse_args(args: &[String]) -> Result<AaceDesktopArgs, String> {
 }
 
 fn find_ui_root() -> Result<PathBuf, String> {
+    let is_ui_root = |p: &Path| {
+        p.join("crates/auto-ui-runtime/Cargo.toml").is_file()
+            || p.join("scripts/aace_app.py").is_file()
+    };
     // 1. Explicit override for relocatable deployments.
     if let Ok(raw) = std::env::var("AUTO_UI_ROOT") {
         let p = PathBuf::from(raw);
-        if p.join("scripts/aace_app.py").is_file() {
+        if is_ui_root(&p) {
             return Ok(p);
         }
     }
     // 2. Compile-time crate root (works directly in workspace and worktrees).
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(ui_root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        if ui_root.join("scripts/aace_app.py").is_file() {
+        if is_ui_root(ui_root) {
             return Ok(ui_root.to_path_buf());
         }
     }
     // 3. Walk ancestors of current executable.
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors() {
-            if anc.join("scripts/aace_app.py").is_file() {
+            if is_ui_root(anc) {
                 return Ok(anc.to_path_buf());
             }
         }
     }
-    Err("aace.desktop/missing-scripts: unable to locate auto-ui/scripts/aace_app.py (set AUTO_UI_ROOT)".to_owned())
+    Err("aace.desktop/missing-ui-root: unable to locate auto-ui workspace root (set AUTO_UI_ROOT)".to_owned())
 }
 
 fn discover_plan_artifacts(ui_root: &Path) -> Option<PathBuf> {
@@ -723,74 +727,99 @@ fn execute_build(
     }
 
     let target = resolve_target(args.target.as_deref(), ui_root, out);
-    let script = ui_root.join("scripts/aace_app.py");
-    let python = std::env::var("AUTO_AACE_PYTHON").unwrap_or_else(|_| "python3".to_owned());
 
-    // Stage 1: Emit checked AACE IR/code + Cargo project via --stage-only (no Cargo build in Python).
-    let mut cmd = Command::new(&python);
-    cmd.arg(&script)
-        .arg("--source")
-        .arg(source)
-        .arg("--backend")
-        .arg(args.backend.as_str())
-        .arg("--out")
-        .arg(out)
-        .arg("--frontend")
-        .arg(frontend)
-        .arg("--sdk")
-        .arg(&sdk.sdk_root)
-        .arg("--target")
-        .arg(&target)
-        .arg("--jobs")
-        .arg(args.jobs.to_string())
-        .arg("--profile")
-        .arg(args.profile.as_str())
-        .arg("--stage-only");
-    if let Some(vm) = vm_src {
-        cmd.arg("--vm-src").arg(vm);
-    }
-    for (msg_name, fn_name) in &args.async_reads {
-        cmd.arg("--async-read").arg(format!("{msg_name}={fn_name}"));
-    }
-    if cfg!(target_os = "linux")
-        && std::env::var_os("AUTO_UI_LINUX_X11").is_none()
-        && std::env::var_os("WAYLAND_DISPLAY").is_none()
-    {
-        cmd.env("AUTO_UI_LINUX_X11", "1");
-    }
+    // Stage 1: Prefer the native Rust pipeline (zero Python!) unless AUTO_AACE_DRIVER=python.
+    let force_python = std::env::var("AUTO_AACE_DRIVER")
+        .map(|v| v.eq_ignore_ascii_case("python"))
+        .unwrap_or(false);
+    let native_stage = if !force_python {
+        crate::aace_pipeline::try_stage_desktop_native(
+            ui_root,
+            source,
+            args.backend,
+            args.profile,
+            sdk,
+            frontend,
+            vm_src,
+            out,
+            args.jobs,
+            &args.async_reads,
+        )?
+    } else {
+        None
+    };
 
-    let output = cmd.output().map_err(|e| {
-        format!(
-            "aace.desktop/spawn-stager: failed to invoke {python} {}: {e}",
-            script.display()
-        )
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(format!(
-            "aace.desktop/stage-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
-            args.backend.as_str(),
-            output.status.code(),
-            stdout.trim(),
-            stderr.trim()
-        ));
-    }
+    let stage: StageRecord = if let Some(st) = native_stage {
+        st
+    } else {
+        let script = ui_root.join("scripts/aace_app.py");
+        let python = std::env::var("AUTO_AACE_PYTHON").unwrap_or_else(|_| "python3".to_owned());
 
-    // Stage 2: Rust owns offline Cargo linking, binary installation, and SHA-256 provenance.
-    let stage_path = out.join("stage.json");
-    let stage_raw = std::fs::read_to_string(&stage_path).map_err(|e| {
-        format!(
-            "aace.desktop/missing-stage: failed to read {}: {e}",
-            stage_path.display()
-        )
-    })?;
-    let stage: StageRecord = serde_json::from_str(&stage_raw).map_err(|e| {
-        format!(
-            "aace.desktop/invalid-stage: malformed {}: {e}",
-            stage_path.display()
-        )
-    })?;
+        // Fallback to legacy Python stager for Store packages during incremental cutover.
+        let mut cmd = Command::new(&python);
+        cmd.arg(&script)
+            .arg("--source")
+            .arg(source)
+            .arg("--backend")
+            .arg(args.backend.as_str())
+            .arg("--out")
+            .arg(out)
+            .arg("--frontend")
+            .arg(frontend)
+            .arg("--sdk")
+            .arg(&sdk.sdk_root)
+            .arg("--target")
+            .arg(&target)
+            .arg("--jobs")
+            .arg(args.jobs.to_string())
+            .arg("--profile")
+            .arg(args.profile.as_str())
+            .arg("--stage-only");
+        if let Some(vm) = vm_src {
+            cmd.arg("--vm-src").arg(vm);
+        }
+        for (msg_name, fn_name) in &args.async_reads {
+            cmd.arg("--async-read").arg(format!("{msg_name}={fn_name}"));
+        }
+        if cfg!(target_os = "linux")
+            && std::env::var_os("AUTO_UI_LINUX_X11").is_none()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        {
+            cmd.env("AUTO_UI_LINUX_X11", "1");
+        }
+
+        let output = cmd.output().map_err(|e| {
+            format!(
+                "aace.desktop/spawn-stager: failed to invoke {python} {}: {e}",
+                script.display()
+            )
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(format!(
+                "aace.desktop/stage-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
+                args.backend.as_str(),
+                output.status.code(),
+                stdout.trim(),
+                stderr.trim()
+            ));
+        }
+
+        let stage_path = out.join("stage.json");
+        let stage_raw = std::fs::read_to_string(&stage_path).map_err(|e| {
+            format!(
+                "aace.desktop/missing-stage: failed to read {}: {e}",
+                stage_path.display()
+            )
+        })?;
+        serde_json::from_str(&stage_raw).map_err(|e| {
+            format!(
+                "aace.desktop/invalid-stage: malformed {}: {e}",
+                stage_path.display()
+            )
+        })?
+    };
     if stage.schema != "aace.desktop.stage/1" || stage.backend != args.backend.as_str() {
         return Err(format!(
             "aace.desktop/stage-mismatch: schema={} backend={} (expected {})",
@@ -908,53 +937,70 @@ fn execute_shell_pack(
         ));
     }
     let target = resolve_target(args.target.as_deref(), ui_root, out);
-    let script = ui_root.join("scripts/aace_shell_pack.py");
-    let python = std::env::var("AUTO_AACE_PYTHON").unwrap_or_else(|_| "python3".to_owned());
+    let force_python = std::env::var("AUTO_AACE_DRIVER")
+        .map(|v| v.eq_ignore_ascii_case("python"))
+        .unwrap_or(false);
+    if !force_python {
+        crate::aace_pipeline::shell_pack::generate_shell_pack_native(
+            ui_root,
+            shell_dir,
+            args.backend,
+            args.profile,
+            out,
+            frontend,
+            sdk,
+            vm_src,
+            args.jobs,
+        )?;
+    } else {
+        let script = ui_root.join("scripts/aace_shell_pack.py");
+        let python = std::env::var("AUTO_AACE_PYTHON").unwrap_or_else(|_| "python3".to_owned());
 
-    let mut cmd = Command::new(&python);
-    cmd.arg(&script)
-        .arg("--shell-dir")
-        .arg(shell_dir)
-        .arg("--backend")
-        .arg(args.backend.as_str())
-        .arg("--out")
-        .arg(out)
-        .arg("--frontend")
-        .arg(frontend)
-        .arg("--sdk")
-        .arg(&sdk.sdk_root)
-        .arg("--target")
-        .arg(&target)
-        .arg("--jobs")
-        .arg(args.jobs.to_string())
-        .arg("--profile")
-        .arg(args.profile.as_str());
-    if let Some(vm) = vm_src {
-        cmd.arg("--vm-src").arg(vm);
-    }
-    if cfg!(target_os = "linux")
-        && std::env::var_os("AUTO_UI_LINUX_X11").is_none()
-        && std::env::var_os("WAYLAND_DISPLAY").is_none()
-    {
-        cmd.env("AUTO_UI_LINUX_X11", "1");
-    }
+        let mut cmd = Command::new(&python);
+        cmd.arg(&script)
+            .arg("--shell-dir")
+            .arg(shell_dir)
+            .arg("--backend")
+            .arg(args.backend.as_str())
+            .arg("--out")
+            .arg(out)
+            .arg("--frontend")
+            .arg(frontend)
+            .arg("--sdk")
+            .arg(&sdk.sdk_root)
+            .arg("--target")
+            .arg(&target)
+            .arg("--jobs")
+            .arg(args.jobs.to_string())
+            .arg("--profile")
+            .arg(args.profile.as_str());
+        if let Some(vm) = vm_src {
+            cmd.arg("--vm-src").arg(vm);
+        }
+        if cfg!(target_os = "linux")
+            && std::env::var_os("AUTO_UI_LINUX_X11").is_none()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        {
+            cmd.env("AUTO_UI_LINUX_X11", "1");
+        }
 
-    let output = cmd.output().map_err(|e| {
-        format!(
-            "aace.desktop/spawn-shell-pack: failed to invoke {python} {}: {e}",
-            script.display()
-        )
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(format!(
-            "aace.desktop/shell-pack-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
-            args.backend.as_str(),
-            output.status.code(),
-            stdout.trim(),
-            stderr.trim()
-        ));
+        let output = cmd.output().map_err(|e| {
+            format!(
+                "aace.desktop/spawn-shell-pack: failed to invoke {python} {}: {e}",
+                script.display()
+            )
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(format!(
+                "aace.desktop/shell-pack-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
+                args.backend.as_str(),
+                output.status.code(),
+                stdout.trim(),
+                stderr.trim()
+            ));
+        }
     }
 
     let rec = verify_shell_pack_record(out, args.backend)?;
@@ -1080,6 +1126,96 @@ fn execute_shell_pack(
         client_sha256,
         client_link_seconds,
     })
+}
+
+/// Build (with content-addressed cache reuse) and execute an unmodified AutoUI
+/// entry through the pure-Rust AACE desktop pipeline (zero Python, zero RACE).
+///
+/// Called by `run_vm::execute_aace_desktop_entry` when `AUTO_UI_IMPL=auto` and
+/// `AUTO_UI_AACE_PIPELINE=native` across `ace` (AAV), `ac` (AAC), and `a2r` (AA2R).
+pub fn execute_native_cached_entry(
+    entry: &Path,
+    backend: AaceDesktopBackend,
+    sdk: &ValidatedAaceSdk,
+    cache_dir: &Path,
+    self_check: bool,
+) -> Result<(BuildSummary, String), String> {
+    let ui_root = find_ui_root()?;
+    let frontend = resolve_frontend(None, &ui_root)?;
+    let vm_src = resolve_vm_src(backend, None, &ui_root)?;
+
+    // Resolve project root when `entry` is `<project>/src/front/*.at` with a parent `pac.at`.
+    let source = {
+        let mut chosen = entry.to_path_buf();
+        if entry.is_file() {
+            for anc in entry.ancestors().skip(1).take(4) {
+                if anc.join("pac.at").is_file() {
+                    chosen = anc.to_path_buf();
+                    break;
+                }
+            }
+        }
+        std::fs::canonicalize(&chosen)
+            .map_err(|e| format!("aace.desktop/resolve-source {}: {e}", chosen.display()))?
+    };
+
+    let pkg = crate::aace_pipeline::package::resolve_app_package(&ui_root, &source)?;
+    let pkg_sha = pkg["package_sha256"].as_str().unwrap_or("unknown");
+    let pkg_tag = &pkg_sha[..pkg_sha.len().min(16)];
+    let out_dir = cache_dir.join(format!("pkg-{pkg_tag}"));
+
+    let build_args = AaceDesktopArgs {
+        action: AaceDesktopAction::Run,
+        source: source.clone(),
+        backend,
+        profile: AaceHostProfile::Standard,
+        out: Some(out_dir.clone()),
+        sdk: Some(sdk.sdk_root.clone()),
+        frontend: Some(frontend.clone()),
+        vm_src: vm_src.clone(),
+        target: None,
+        jobs: 4,
+        json: false,
+        self_check,
+        reuse: true,
+        verify: false,
+        build_client: false,
+        async_reads: Vec::new(),
+        app_args: Vec::new(),
+    };
+    let summary = execute_build(
+        &build_args,
+        &ui_root,
+        sdk,
+        &frontend,
+        vm_src.as_deref(),
+        &source,
+        &out_dir,
+    )?;
+
+    let mut run_cmd = Command::new(&summary.executable);
+    if self_check {
+        run_cmd.arg("--self-check");
+    }
+    let output = run_cmd.output().map_err(|e| {
+        format!(
+            "aace.desktop/run-native-exe {}: {e}",
+            summary.executable
+        )
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "aace.desktop/native-exe-failed: backend={} exit={:?}\nstdout:\n{}\nstderr:\n{}",
+            backend.as_str(),
+            output.status.code(),
+            stdout.trim(),
+            stderr.trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((summary, stdout))
 }
 
 /// Entry point invoked by `auto-ui-tool aace-desktop ...`. Returns process exit code.

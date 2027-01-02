@@ -410,5 +410,26 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
   6. `crates/auto-ui-runtime/src/ui/code_editor/core/ape.rs`：为 7 处穷举匹配补齐 `Payload::NativeCdylib`，适配 `auto-lang/master` PLAN-1587；同步将 `scripts/verify_autoos_apps.py` 单路编译超时放宽至 `2400 s`（覆盖 `027-file-manager` AA2R 约 `1273 s` 编译）。
 - **回归验证**：`auto-ui` Python 单元测试 82 项（73 ok / 9 skipped，0 失败）、`cargo check --offline -p auto-ui-runtime --lib` 全绿通过，双工作树零符号链接。
 
+### 2027-01-02 · Spark Linux ARM64 试点（r21：`scripts/aace_*.py` 编译管线全量纯 Rust 下沉与替换 RACE 默认路径准备）
+
+在不修改任何 `auto-os/apps/*`、`examples/`、`packages/` 源码与 Cranelift 后端、且保持现有 `AUTO_UI_IMPL=rust` 默认值及全部 PLAN-157 / PLAN-299 / PLAN-300 护栏单测零退化的前提下，将整个 AACE 桌面编译管线由 Python 脚本正式下沉至 `crates/auto-ui-tools/src/aace_pipeline/`，彻底消除 `auto-ui-tool aace-desktop` 运行时对 Python 解释器的依赖：
+
+- **纯 Rust `aace_pipeline` 模块架构（`crates/auto-ui-tools/src/aace_pipeline/`）**：
+  - `sdk_compile.rs`：直接驱动 offline `m8.aace-sdk/1` 的 `aac`（HIR/MIR/AQ01+AR01 `blake3` 桥接协议/ELF64 与 COFF 校验/`ar rcs`）、`aa2r`（含 `project_aac_hir_to_aa2r` 投影）、`aav`（内嵌恢复 VM 与 `ABC_BYTES`），带有限并发 `std::thread::scope` 与 Linux AAC `mn_typed_trap`。
+  - `project_stage.rs`：进程内直调 `auto_ui_compiler::design_tokens::theme_tree` 生成 `palettes.json`（<1 ms，省去外部 `aace-palettes` Cargo 子工程构建）；静态宿主模板（`aace_app_window.rs` / `aace_store_host.rs` / `aace_app_host.rs` / `editor_{bridge,outline,anchor}.rs` / `palette.rs` 等）全部经 `include_str!` 编译内嵌。
+  - `frontend.rs` & `package.rs`：AGE `ui-frontend` 并发解析、Store 语法规范化、>180 KB 超大单文件分块校验、完整 `pac.at` / 主题 / 依赖 / 路由 / 后端端点 / Brick / Rust sidecar 解析（含参数化 `style` 配方）。
+  - `app_ir.rs` & `app_view.rs`：非 Store 桌面 IR 降级、1-hop 叶子去重分区器（非 Store 24 KB / Store 16.5 KB 复用）与 `Component` 生成。
+  - `store_ir.rs` & `store_compile.rs` & `store_view.rs`：Store 全量词法/表达式/声明/多宿主组件属性同步/`try-catch` Arena 检查点/全套 103 项宿主操作码（`Http.*` 本地与远端、`sqlite`/`rand`/`fs`/`file`/`http`/`Term`/`zip`/`image`/`sys`/`code_editor_*`/`engine_*`/`diff_*` 等）/`extern fn` sidecar 桥接/异步只读挂起与 `expr_ref` 零克隆视图优化。
+  - `shell_pack.rs`：纯 Rust 生成 `auto-os/shell/*.at` 5 面同进程库（`Desktop` / `DesktopSurface` / `Switcher` / `NotificationCenter` / `DashboardPanel`）及外置合成器客户端 `aace-shell-client`。
+- **正式 CLI 与 RACE 替换入口准备（`aace_desktop.rs` + `run_vm.rs`）**：
+  - `auto-ui-tool aace-desktop <check|build|run|shell-pack>` 默认全量走纯 Rust 管线（`AUTO_AACE_DRIVER=python` 仅作差分对比回退保留），`find_ui_root` 不再强依赖 `scripts/aace_app.py`。
+  - `run_vm.rs::execute_aace_desktop_entry` 新增 `AUTO_UI_IMPL=auto` + `AUTO_UI_AACE_PIPELINE=native` 路径，将 `AUTO_UI_ENGINE=ace|ac|a2r` 映射为 AACE `aav|aac|aa2r`，在 `cache/aace/<target>/<sdk_digest>/<engine>/pkg-<pkg_sha16>/` 下按包摘要隔离复用产物并记录 `race_invocations=0`、`stage="aace_native_executed"`，零回退 RACE。
+- **零 Python（`AUTO_AACE_PYTHON=/bin/false`）全量实机验证**：
+  - **Rust 单元测试**：`aace_pipeline`（含非 Store `002-counter` 与 Store `013-todo`/`018-book-reader` IR+View 实测）、`aace_desktop`（7/7）、`run_vm::plan157`（4/4）全部绿灯。
+  - **非 Store 5 路**：`002-counter`（AAV / AAC / AA2R 均 `10 view nodes`）、`012-clock`（AAC `28 view nodes`）、`AutoCalc`（AAC 389 函数 `100 view nodes`）全部零 Python 通过 `--self-check`。
+  - **7 款重点 AutoOS 应用 × 3 后端 = 21/21 零 Python 重编与 X11 深层多步交互 E2E 全通**：在 `AUTO_AACE_PYTHON=/bin/false` 下全量重编 `auto-todo`、`auto-notes`、`auto-database`、`auto-explorer`（1.58 MB 单文件）、`auto-term`、`auto-scape`、`auto-reader`（30 模块 + 5 Rust sidecar + `notesfp` Brick）全部 21 份二进制，经 `scripts/test_aace_autoos_deep.py` 在 `DISPLAY=:1` 实窗取得 **21/21 PASS**（报告归档于 `/home/zpm/autostack/plan-artifacts/aace-spark/autoos-deep-e2e-native-rust/report.json`），零 `panicked at`、零 `event aborted`。
+  - **5 面 `shell-pack` 零 Python**：`AUTO_AACE_PYTHON=/bin/false auto-ui-tool aace-desktop shell-pack .../auto-os/shell --backend aac --verify --build-client` 全通，离线 `cargo test --release` 4/4 通过且 `aace-shell-client --self-check` 输出 `aace-shell-client OK backend=aac faces=5`。
+  - **`run-vm` 替换路径零 Python**：`AUTO_AACE_PYTHON=/bin/false AUTO_UI_IMPL=auto AUTO_UI_AACE_PIPELINE=native AUTO_UI_AACE_HEADLESS_VERIFY=1` 下对 `002-counter` 实测 `ace` / `ac` / `a2r` 三路冷构建 + 热缓存复用 6/6 全通，JSONL 轨迹确认 `race_invocations=0` 与 `cache/aace/` 隔离。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。
