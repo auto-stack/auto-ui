@@ -1260,7 +1260,7 @@ class Lower:
                 fn, params = local_call(ref[2], node[2], self.p.package["endpoints"], self.p.names)
                 parsed_cache = {}
                 eval_params = []
-                for x in params:
+                for (_, pty), x in zip(fn.params, params):
                     if isinstance(x, tuple) and x and x[0] == "__json_field__":
                         _, pay_node, fname = x
                         pid = id(pay_node)
@@ -1268,8 +1268,14 @@ class Lower:
                             parsed_cache[pid] = self.temp(api(17, self.value(pay_node)))
                         eval_params.append(api(4, parsed_cache[pid], self.p.literal(fname)))
                     else:
-                        eval_params.append(self.value(x))
-                return fn.symbol + "(" + ", ".join(eval_params) + ")"
+                        v = self.value(x)
+                        if pty in ("int", "i64", "u64"):
+                            v = api(43, v)
+                        eval_params.append(v)
+                call_expr = fn.symbol + "(" + ", ".join(eval_params) + ")"
+                if ref[2] in ("get", "post", "put") and fn.result not in ("str", "Str", "unit"):
+                    return api(18, call_expr)
+                return call_expr
             except ValueError:
                 if ref[2] == "get_json" and len(node[2]) == 1:
                     return api(81, self.value(node[2][0]))
@@ -1532,6 +1538,11 @@ class Lower:
             elif key == "is_digit" and not args:
                 return api(100, 6, self.value(owner))
             elif key == "sort" and not args:
+                if owner[0] in ("member", "index"):
+                    recv = self.temp(self.value(owner))
+                    res = self.temp(api(98, 3, recv))
+                    self.assign(owner, recv)
+                    return res
                 return api(98, 3, self.value(owner))
             elif key == "exec" and len(args) == 1:
                 return api(101, 2, self.value(owner), args[0])
@@ -1551,10 +1562,15 @@ class Lower:
                              "join": (84, 1), "len_bytes": (93, 0), "byte_len": (93, 0),
                              "get": (4, 1), "set": (9, 2)}[key]
                 check(count == len(args), f"incorrect argument count {key}")
+                args = [self.temp(a) if a.count("ahost(") >= 4 else a for a in args]
+                if key in ("push", "remove", "pop", "set") and owner[0] in ("member", "index"):
+                    recv = self.temp(self.value(owner))
+                    res = self.temp(api(op, recv, *args))
+                    self.assign(owner, recv)
+                    return res
                 recv = self.value(owner)
                 if recv.count("ahost(") >= 4:
                     recv = self.temp(recv)
-                args = [self.temp(a) if a.count("ahost(") >= 4 else a for a in args]
                 return api(op, recv, *args)
         elif ref[0] == "id":
             if key == "Some" and len(args) == 1:
@@ -1979,7 +1995,9 @@ class Lower:
                     self.line("return " + self.value(node))
                 else:
                     check(node[0] == "call", f"unexpected expression {node}")
-                    self.line(self.value(node))
+                    val = self.value(node)
+                    if not re.fullmatch(r"v\d+", val):
+                        self.line(val)
             while r.accept(";"):
                 pass
         self.locals = outer

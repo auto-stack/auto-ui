@@ -220,7 +220,7 @@ pub fn admit_package_for_host(
                         ));
                     }
                 }
-                Payload::TreesitterQuery => {
+                Payload::TreesitterQuery | Payload::NativeCdylib => {
                     return Err(auto_ape::Error::Compatibility(package.point().to_string()));
                 }
             }
@@ -256,7 +256,7 @@ pub fn admit_package_for_host(
                         ));
                     }
                 }
-                Payload::TreesitterQuery => {
+                Payload::TreesitterQuery | Payload::NativeCdylib => {
                     return Err(auto_ape::Error::Compatibility(package.point().to_string()));
                 }
             }
@@ -281,7 +281,7 @@ pub fn admit_package_for_host(
                         ));
                     }
                 }
-                Payload::Resource | Payload::TreesitterQuery => {
+                Payload::Resource | Payload::TreesitterQuery | Payload::NativeCdylib => {
                     return Err(auto_ape::Error::Compatibility(package.point().to_string()));
                 }
             }
@@ -1388,7 +1388,7 @@ pub(super) fn run_ape_diff_with_store(
                                 ));
                             }
                         }
-                        Payload::TreesitterQuery => {}
+                        Payload::TreesitterQuery | Payload::NativeCdylib => {}
                     }
                 }
             }
@@ -1582,7 +1582,7 @@ fn resolve_editor_tab_contribution<'a>(
                     return Ok((pkg, contrib, gen, desc));
                 }
             }
-            Payload::TreesitterQuery => {}
+            Payload::TreesitterQuery | Payload::NativeCdylib => {}
         }
     }
     Err(auto_ape::Error::Resource(format!(
@@ -1671,7 +1671,7 @@ pub(super) fn run_ape_tab_open_with_store(
                 )))
             }
         }
-        Payload::TreesitterQuery => {
+        Payload::TreesitterQuery | Payload::NativeCdylib => {
             Some(Err(auto_ape::Error::Compatibility(
                 "treesitter_query not supported".into(),
             )))
@@ -1794,7 +1794,7 @@ pub(super) fn run_ape_tab_event_with_store(
                     ))
                 }
             }
-            Payload::TreesitterQuery => Err(auto_ape::Error::Compatibility(
+            Payload::TreesitterQuery | Payload::NativeCdylib => Err(auto_ape::Error::Compatibility(
                 "treesitter_query not supported".into(),
             )),
         },

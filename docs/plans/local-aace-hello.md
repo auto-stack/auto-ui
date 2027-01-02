@@ -389,5 +389,26 @@ Windows r9 在 4 个原始示例上检查了三路共 12 个程序，含 12 次�
   - `op 100 → 1000` 偏移升级后，对 `017-chat`、`039-syslog`、`014-weather` 进行无缓存全量三路重编与 X11 抽检复验（`plan-artifacts/aace-spark/autoos-apps-op1000-reverify/custom/report.json`），**9/9 全部通过**；`auto-ui` 76/76 与 `auto-lang` 21/21 Python 单元测试全绿通过。
   - **诚实边界**：`auto-musk`（`../auto-musk/front/ace`）在 Spark 尚未检出，记为 `1/32` 未覆盖；`auto-get`、`os-config`、`jade-garden`、`auto-scape` 为独立离线态实窗验证（外部守护进程/远端后端按离线降级路径运行）；`018-book-reader` 的 `reader_assist.rs` 中 WinRT 离线 TTS 在 Linux ARM64 经构建期桩返回 `tts_engine_unavailable`（Windows 侧保持链接原生 `windows` crate），`<doc-surface>` 以原生 AutoUI 容器渲染（零 WebView）。
 
+### 2027-01-02 · Spark Linux ARM64 试点（r20：7 款重点 AutoOS 应用 21/21 深层交互 E2E 闭环与 6 项通用缺陷修复）
+
+在双仓主线合并推送（`auto-lang@8e6db1dfbe`、`auto-ui@5061aca6`）后，跳过尚在开发中的 `auto-musk`，为 7 款重点 AutoOS 应用构建统一多步深层交互 E2E 套件 `scripts/test_aace_autoos_deep.py`（全链路零修改任何应用/示例/包源码与 Cranelift 后端），在 Xorg `DISPLAY=:1` 实窗下强制校验无 `panicked at`、无 `event aborted`、真实磁盘/SQLite 重开持久化及 `AUTOUI_AACE_TRACE` 事件轨迹，取得 **7 款 × 3 后端（AAV / AAC Release / AA2R Release）= 21/21 路全通**（总耗时 `1m24s`，报告与 21 张截屏归档于 `/home/zpm/autostack/plan-artifacts/aace-spark/autoos-deep-e2e/report.json`）：
+
+- **7 款重点应用深层实测覆盖（21/21 PASS）**：
+  1. **`013-todo`**（6 步，AAV `3.74 s` / AAC `3.64 s` / AA2R `3.65 s`，三路截屏 SHA-256 `66cf87fa...` 100% 一致）：空库启动 → 新建任务 1（校验 `todos.db` 与 `VACUUM INTO` 产出 `todos.db.bak` 且无中止）→ 切看板新建任务 2 → 列表视图与搜索过滤 → 关窗另起新进程重开确认 SQLite 两条任务完整恢复。
+  2. **`015-notes`**（6 步，AAV `4.31 s` / AAC `4.30 s` / AA2R `4.30 s`，三路截屏 SHA-256 `dc772b80...` 100% 一致）：空库启动 → 新建并编辑标题/正文保存笔记 1（`inbox.db` 落盘）→ 新建保存笔记 2 → 搜索过滤 → Quick card 切换 → 重开新进程验证两条笔记完整恢复。
+  3. **`026-database`**（7 步，AAV `3.77 s` / AAC `3.75 s` / AA2R `3.76 s`）：连接真实临时 SQLite 库（`users` 3 行 + `projects` 2 行）→ 左侧 TreeView 自动加载表树 → 点击 `users` 核对数据行（`Alice`/`Bob`/`Carol`）→ `Schema` 核对 DDL（`INTEGER`/`TEXT`/`role`）→ `SQL` 执行 `SELECT LIMIT` → `写语句(应拒绝)` 校验只读保护生效且真实库行数未变 → 关闭连接。
+  4. **`027-file-manager`**（7 步，AAV `4.68 s` / AAC `4.63 s` / AA2R `4.65 s`）：隔离临时目录启动 Tick 加载真实目录（`docs`、`alpha.txt`、`beta.md`，默认隐藏 `.hidden_note`）→ 隐藏文件开关（`3 → 4 → 3` 项）→ 搜索过滤 `beta` → Grid/List 视图切换 → 双栏 `面板 R` → 预览与侧栏切换。
+  5. **`auto-term`**（8 步，AAV `3.09 s` / AAC `3.09 s` / AA2R `3.09 s`，三路截屏 SHA-256 `4ba0b969...` 100% 一致）：初始 `pane-1` → `+` 新建标签 `shell 2` → `横分`（2 pane）→ `竖分`（3 pane）→ `Zoom` 放大与还原 → `关Pane`（2 pane）→ 切回 `shell 1` → `◐` 配色切换（`SchemeToggle` 轨迹校验）。
+  6. **`auto-scape`**（6 步，AAV `3.08 s` / AAC `3.07 s` / AA2R `3.07 s`，三路截屏 SHA-256 `429764cb...` 100% 一致）：Gallery 初始态 → 地址栏编辑提交（`EditAddress` + `SubmitAddress`）→ 目录过滤（`FilterCatalog("calendar")`）→ Chrome 按钮（`NewTab`/`FavoriteAdd`/`ToggleFavoritesPanel`/`MenuToggle`）→ 绑定快捷键 `Ctrl+T`/`Ctrl+H`/`Ctrl+L` → `AUTOUI_AACE_TRACE` 校验全部 9 条事件与 `cmd_seq=9`。
+  7. **`018-book-reader`**（8 步，AAV `5.32 s` / AAC `5.34 s` / AA2R `5.24 s`，三路截屏 SHA-256 `0be0798a...` 100% 一致）：书架初始态 → 添加示例书（`AACE Deep Reader Guide` / `AutoStack`）→ 进入阅读页第 1 章（`第 1 / 3 章`）→ `下一章` 翻至第 2 章（`第 2 / 3 章`）→ `← 返回` 进入书籍详情页（`/book/4`，`共 3 章`）→ `我的书架` 返回书架并打开 `阅读统计` → `偏好设置` 切换 `大号` + `紧凑` → 关窗重开新进程核验 `storage.json` 设置持久化。
+- **深层交互暴露并修复的 6 项通用缺陷**：
+  1. `scripts/aace_store_host.rs`：`fs_op`（`sub 13/14/15/16/27/35`）对齐 `auto_native_std::fs` 非中止返回码（`0`/`-1` 或 `bool`），避免 `fs.delete` 清理不存在的 `.bak` 时中止 `013-todo` 事务。
+  2. `scripts/aace_store_host.rs` + `scripts/aace_store_compile.py`：`binary()` 算术由 `i32` 升级为受检 `i64`（溢出再降 `f64`），`valid_fields` 使用 `as_i64().is_some()`，修复 `027-file-manager` 等毫秒时间戳差值类型校验失败。
+  3. `scripts/aace_store_ir.py`：对 `member`/`index` 接收者的可变列表方法（`push`/`remove`/`pop`/`set`/`sort`）执行 `self.assign(owner, recv)` 写回并跳过裸 `v\d+` 语句发射，修复 `026-database` `r.objects.push(oi)` 丢失。
+  4. `scripts/aace_store_view.py`：由 `p.key_bindings` 生成 `Component::key_bindings()` 与大小写兼容的 `key_message()`，打通 `auto-scape` 等应用的 `bind { "Ctrl+..." -> .Msg }` 快捷键派发。
+  5. `scripts/aace_store_ir.py` + `scripts/aace_store_compile.py` + `scripts/aace_store_host.rs`：补齐 `local_call` 非串返回 JSON 序列化（`api(18, ...)`）、URL 路径参数 `int` 强转（`api(43, ...)`）、运行期动态 `GET /api/...` 本地无参端点分派器，以及 `op 3` 数组槽 `V::Null -> []` 与非 `try` 块 `lookup`/`json.parse` 安全空值降级，打通 `018-book-reader` 四页全路由流转。
+  6. `crates/auto-ui-runtime/src/ui/code_editor/core/ape.rs`：为 7 处穷举匹配补齐 `Payload::NativeCdylib`，适配 `auto-lang/master` PLAN-1587；同步将 `scripts/verify_autoos_apps.py` 单路编译超时放宽至 `2400 s`（覆盖 `027-file-manager` AA2R 约 `1273 s` 编译）。
+- **回归验证**：`auto-ui` Python 单元测试 82 项（73 ok / 9 skipped，0 失败）、`cargo check --offline -p auto-ui-runtime --lib` 全绿通过，双工作树零符号链接。
+
 ## 10. 待澄清事项
 正式取号、跨平台及纳入默认入口后置。Hello 的 AV 结果不用于认定 Calc、通用 UI 或 Release 性能已通过。

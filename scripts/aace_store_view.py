@@ -1806,6 +1806,38 @@ class Layout:
         }}{theme_sync}
         if let Some(accent) = self.model["accent_color"].as_str() {{theme::set_accent_name(accent);}}
         if let Some(event) = event {{crate::record_event(&event,self);}}'''
+        key_map_entries = []
+        key_arms = []
+        seen_keys = set()
+        for binding, kmod, khandler in getattr(p, "key_bindings", []):
+            mname = p.name(kmod, khandler)
+            if mname not in p.messages or p.messages[mname]:
+                continue
+            if binding in seen_keys:
+                continue
+            seen_keys.add(binding)
+            key_map_entries.append(f"({quote(binding)}.to_owned(), {quote('.' + khandler)}.to_owned())")
+            variants_k = [binding]
+            if "+" in binding:
+                pfx, tail = binding.rsplit("+", 1)
+                if len(tail) == 1 and tail.isalpha():
+                    alt = pfx + "+" + (tail.lower() if tail.isupper() else tail.upper())
+                    if alt not in seen_keys:
+                        variants_k.append(alt)
+                        seen_keys.add(alt)
+            pats = " | ".join(quote(v) for v in variants_k)
+            key_arms.append(f"{pats} => Some(AppMsg::{mname}),")
+        key_methods = ""
+        if key_map_entries:
+            key_methods = (
+                f"\n    fn key_bindings(&self) -> std::collections::HashMap<String, String> {{\n"
+                f"        std::collections::HashMap::from([{', '.join(key_map_entries)}])\n"
+                f"    }}\n"
+                f"    fn key_message(&self, key: &str) -> Option<Self::Msg> {{\n"
+                f"        match key {{\n            "
+                + "\n            ".join(key_arms)
+                + "\n            _ => None,\n        }\n    }"
+            )
         app = f'''
 use auto_ui_runtime::ui::{{Component, View, style::Style}};
 pub const SENSITIVE_FIELDS: &[&str] = &[{",".join(quote(f) for f in self.sensitive_fields)}];
@@ -1897,7 +1929,7 @@ impl Component for App {{
             {chr(10).join(routes)}
             _ => false,
         }}
-    }}
+    }}{key_methods}
     fn state_snapshot(&self) -> std::collections::HashMap<String,auto_ui_runtime::ui::auto_val::Value> {{
         use auto_ui_runtime::ui::auto_val::Value;
         self.model.as_object().unwrap().iter().map(|(key, value)| (key.clone(), match value {{

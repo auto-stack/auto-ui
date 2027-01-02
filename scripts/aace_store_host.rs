@@ -98,7 +98,7 @@ fn binary(op: i32, a: &V, b: &V) -> Option<V> {
         }
         _ => {}
     }
-    if let (Some(x), Some(y)) = (integer(a), integer(b)) {
+    if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
         return Some(match op {
             24 => V::Bool(x < y),
             25 => V::Bool(x > y),
@@ -1054,10 +1054,10 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>, d: Option<&V>) -
         10 => V::Bool(Path::new(a?.as_str()?).is_dir()),
         11 => V::from(std::fs::metadata(a?.as_str()?).map(|m| m.len() as i64).unwrap_or(-1)),
         12 => V::Bool(Path::new(a?.as_str()?).exists()),
-        13 => { std::fs::create_dir_all(a?.as_str()?).ok()?; V::Null }
-        14 => { std::fs::write(a?.as_str()?, b?.as_str()?).ok()?; V::Null }
-        15 => { std::fs::remove_dir(a?.as_str()?).ok()?; V::Null }
-        16 => { std::fs::remove_file(a?.as_str()?).ok()?; V::Null }
+        13 => V::from(auto_native_std::fs::create_dir(a?.as_str()?)),
+        14 => V::from(if std::fs::write(a?.as_str()?, b?.as_str()?).is_ok() { 0 } else { -1 }),
+        15 => V::Bool(auto_native_std::fs::remove_dir(a?.as_str()?)),
+        16 => V::from(auto_native_std::fs::delete(a?.as_str()?)),
         17 => {
             let ext = Path::new(a?.as_str()?).extension().and_then(|e| e.to_str()).unwrap_or("").to_owned();
             V::String(ext)
@@ -1087,7 +1087,7 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>, d: Option<&V>) -
         24 => V::Array(auto_host_runtime::native_std::fs::read_bytes_list(a?.as_str()?)),
         25 => V::from(auto_host_runtime::native_std::fs::write_bytes_json(a?.as_str()?, b?)),
         26 => { let _ = std::fs::create_dir_all(a?.as_str()?); V::Null }
-        27 => { std::fs::remove_dir_all(a?.as_str()?).ok()?; V::Null }
+        27 => V::Bool(auto_native_std::fs::remove_dir_all(a?.as_str()?)),
         28 => V::String(auto_host_runtime::native_std::fs::versioned_read(a?.as_str()?)),
         29 => V::String(auto_host_runtime::native_std::fs::versioned_write(
             a?.as_str()?, b?.as_str()?, c?.as_str()?, d?.as_str()?,
@@ -1097,7 +1097,7 @@ fn fs_op(sub: i32, a: Option<&V>, b: Option<&V>, c: Option<&V>, d: Option<&V>) -
         32 => V::String(auto_native_std::fs::file_identity(a?.as_str()?)),
         33 => V::String(auto_native_std::hash::file_sha256(a?.as_str()?)),
         34 => V::String(auto_native_std::fs::write_b64_exclusive(a?.as_str()?, b?.as_str()?)),
-        35 => { std::fs::copy(a?.as_str()?, b?.as_str()?).ok()?; V::Null }
+        35 => V::from(auto_native_std::fs::copy(a?.as_str()?, b?.as_str()?)),
         36 => {
             let p = Path::new(a?.as_str()?);
             let par = p.parent().map(|q| q.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1133,11 +1133,24 @@ impl Arena {
             1 => serde_json::from_str(LITERALS.get(x as usize)?).ok()?,
             2 => return self.slots.get(x as usize).copied(),
             3 => {
-                self.get(y)?;
-                *self.slots.get_mut(x as usize)? = y;
-                return Some(y);
+                let mut h = y;
+                let incoming = self.get(y)?;
+                let old_h = *self.slots.get(x as usize)?;
+                if incoming.is_null() && self.get(old_h).is_some_and(|v| v.is_array()) {
+                    h = self.put(V::Array(vec![]));
+                }
+                *self.slots.get_mut(x as usize)? = h;
+                return Some(h);
             }
-            4 => lookup(self.get(x)?, self.get(y)?)?.clone(),
+            4 => {
+                let obj = self.get(x)?;
+                let key = self.get(y)?;
+                if obj.is_null() && key.is_string() && self.checkpoints.is_empty() {
+                    V::Null
+                } else {
+                    lookup(obj, key)?.clone()
+                }
+            }
             5 => V::from(size(self.get(x)?)?),
             6 => V::Array(vec![]),
             7 => {
@@ -1173,7 +1186,11 @@ impl Arena {
             }
             15 => V::String(self.get(x)?.as_str()?.to_lowercase()),
             16 => V::Bool(self.get(x)?.as_str()?.contains(self.get(y)?.as_str()?)),
-            17 => serde_json::from_str(self.get(x)?.as_str()?).ok()?,
+            17 => if self.checkpoints.is_empty() {
+                serde_json::from_str(self.get(x)?.as_str()?).unwrap_or(V::Null)
+            } else {
+                serde_json::from_str(self.get(x)?.as_str()?).ok()?
+            },
             18 => V::String(self.get(x)?.to_string()),
             19 => V::from(TRACK),
             20..=32 => binary(op, self.get(x)?, self.get(y)?)?,
@@ -1659,6 +1676,10 @@ impl Arena {
         if !self.failed && self.steps <= 20_000_000 {
             if let Some(result) = self.apply(op, x, y, z) {
                 return result;
+            }
+            if std::env::var_os("AACE_HOST_DEBUG").is_some() {
+                eprintln!("[aace-host-fail] op={} x={}({:?}) y={}({:?}) z={}({:?}) ckpts={}",
+                    op, x, self.get(x), y, self.get(y), z, self.get(z), self.checkpoints.len());
             }
         }
         self.failed = true;

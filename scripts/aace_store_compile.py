@@ -512,7 +512,7 @@ mod __native_editor_ops {
         if ty in types:
             return " && ".join(valid(t, f'&({var})["{k}"]', mod) for k, t in types[ty].items())
         return dict(str=f'({var}).is_string()', Str=f'({var}).is_string()',
-                    int=f'integer({var}).is_some()', i64=f'({var}).as_i64().is_some()',
+                    int=f'({var}).as_i64().is_some()', i64=f'({var}).as_i64().is_some()',
                     u64=f'({var}).as_u64().is_some()',
                     float=f'({var}).is_number()', bool=f'({var}).is_boolean()')[ty]
 
@@ -533,7 +533,41 @@ mod __native_editor_ops {
             return f"vm::run_abc({unit}, {entry}, &[{params}])"
         return f"abc{unit}::{fn.symbol}({params})"
 
-    lines.append('''fn host(op:i32,x:i32,y:i32,z:i32) -> i32 {
+    local_get_arms = []
+    seen_get_paths = set()
+    for ep in p.package.get("endpoints", []):
+        if ep.get("method") != "GET" or ":" in ep.get("path", ""):
+            continue
+        efn = p.names.get(("back.api", ep["function"]))
+        if efn is None or efn.params or efn.symbol not in units:
+            continue
+        epath = ep["path"]
+        if epath in seen_get_paths:
+            continue
+        seen_get_paths.add(epath)
+        local_get_arms.append(
+            f'{json.dumps(epath)} => {{ let h = {call(efn, [])}; '
+            f'let body = heap(|a| {{ let v = a.get(h).cloned().unwrap_or(V::Null); '
+            f'if let V::String(s) = v {{ s }} else {{ v.to_string() }} }}); '
+            f'return arg(json!({{"status": 200, "body": body}})); }}'
+        )
+    local_get_block = ""
+    if local_get_arms:
+        local_get_block = (
+            '\n        if op == 99 && x == 0 && !heap(|a| a.failed) {\n'
+            '            if let Some(u) = heap(|a| a.get(y).and_then(|v| v.as_str()).map(|s| s.to_owned())) {\n'
+            '                if u.starts_with(\'/\') {\n'
+            '                    let path = u.split(\'?\').next().unwrap_or(&u);\n'
+            '                    match path {\n                        '
+            + '\n                        '.join(local_get_arms)
+            + '\n                        _ => {}\n'
+            '                    }\n'
+            '                }\n'
+            '            }\n'
+            '        }'
+        )
+
+    lines.append('''fn host(op:i32,x:i32,y:i32,z:i32) -> i32 {''' + local_get_block + '''
         if op < 1000 { return heap(|a| a.checked(op, x,y,z)); }
         let more = heap(|a| a.more);'''
         + ('\n        if let Some(res) = async_intercept(op - 1000, x, y, z, more) { return res; }' if async_reads else '')
